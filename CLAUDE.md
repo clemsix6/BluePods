@@ -2,10 +2,11 @@
 
 ## Context Files (IMPORTANT)
 
-Before working on this project, read the two documentation pillars:
+Before working on this project, read the three documents of record:
 
 - **`docs/VISION.md`** for why the project exists: the decentralized-cloud goal, the non-negotiable properties (zero rollback, global atomic composability), the accepted tradeoff, and the positioning against ICP, Sui, Solana, and Ethereum.
 - **`docs/WHITEPAPER.md`** for how it works: object model, consensus, attestation, execution sharding, fees, validators, network, and security.
+- **`docs/ROADMAP.md`** for what comes next, in order: what is not built yet, what each chantier must leave open, the protocol debts, the milestones.
 
 The test environment guide is `test/TESTING.md`.
 
@@ -13,7 +14,7 @@ The test environment guide is `test/TESTING.md`.
 
 When writing or editing the docs:
 
-- One document of record per subject: VISION owns the why, WHITEPAPER owns the how. Never cover the same topic in both.
+- One document of record per subject: VISION owns the why, WHITEPAPER owns the how, ROADMAP owns what is not built yet and in which order. Never cover the same topic in two of them; an entry leaves the roadmap when the whitepaper can describe it.
 - Prose for reasoning, structure (tables, lists) for data. Sentence-case headings, straight quotes, no em dashes, bold only where it earns its place.
 - VISION carries opinion and positioning; the whitepaper stays sober and factual.
 - Edit in place. No files named v2, old, or draft. Dates come from git, so docs do not repeat a last-updated line.
