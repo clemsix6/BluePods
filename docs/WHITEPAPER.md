@@ -751,6 +751,10 @@ These are the problems I know about and have not solved yet:
 
 **Cross-shard composability.** This is probably the hardest open problem. Complex transactions touching many objects with different holder sets will face latency challenges in the attestation phase, since the client has to collect from the union of all holder sets. Patterns for efficient cross-shard composition are not obvious, and this might end up being the ceiling on what kinds of applications BluePods can support.
 
+**Confidentiality.** Everything the protocol handles is visible to every validator: the sender, the owner of each object, the attested content of every replicated object carried in an ATX, the function and its arguments, balances, and the references of every transaction. Any object is readable by ID from any node, and there is no read access control; ownership governs writes only. The stance and the direction, unlinkable ownership, private holder groups under the single order, and threshold committees, are set in VISION and are not part of this document until specified.
+
+**Object creation forces global execution.** A transaction that creates objects is executed by every validator and priced at the full compute ratio, because the parent of a created object comes out of pod output and every node needs it to write the tracker entry (Section 7). Ordinary mutations execute on holders only, so creation is the one common operation that does not shard. Declaring the parent and the exact count of created objects in the header, next to the replication that is already there, would let a non-holder update the tracker without executing and restore holder-only execution for creation.
+
 ---
 
 ## 15. Conclusion
