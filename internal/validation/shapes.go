@@ -140,7 +140,6 @@ var transactionShape = &tableShape{name: "Transaction", fields: []field{
 	blob("pod"),
 	blob("function_name"),
 	blob("args"),
-	scalar("max_create_domains", 2),
 	scalar("max_gas", 8),
 	blob("gas_coin"),
 	blob("fee_payer"),
@@ -148,6 +147,7 @@ var transactionShape = &tableShape{name: "Transaction", fields: []field{
 	scalar("valid_until", 8),
 	blob("deleted_objects"),
 	tables("operations", declaredOpShape),
+	scalar("nonce", 8),
 }}
 
 var quorumProofShape = &tableShape{name: "QuorumProof", fields: []field{

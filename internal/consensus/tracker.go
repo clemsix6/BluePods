@@ -140,22 +140,6 @@ func (ot *objectTracker) advanceVersions(tx *types.Transaction) {
 	}
 }
 
-// wasCommitted reports whether a transaction with the given hash has already
-// been processed at commit.
-func (ot *objectTracker) wasCommitted(txHash Hash) bool {
-	value, err := ot.db.Get(CommittedTxRecord(txHash).Key)
-
-	return err == nil && value != nil
-}
-
-// markCommitted records a transaction hash as processed at commit.
-// TODO: prune committed-tx records past a retention window so the set does not
-// grow without bound over a long-running chain.
-func (ot *objectTracker) markCommitted(txHash Hash) {
-	record := CommittedTxRecord(txHash)
-	_ = ot.db.Set(record.Key, record.Value)
-}
-
 // getVersion returns the current version of an object.
 // Returns 0 if the object is not tracked (matches Go zero-value behavior).
 func (ot *objectTracker) getVersion(objectID Hash) uint64 {

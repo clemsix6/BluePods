@@ -96,6 +96,17 @@ func (l *Ledger) Delete(key []byte) error {
 	return nil
 }
 
+// DeletePrefix removes every key that starts with prefix, which must not be empty. It
+// is one write however many keys there are, and reads none of them.
+func (l *Ledger) DeletePrefix(prefix []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	stopOnFailure("delete", l.current().DeleteRange(prefix, prefixUpperBound(prefix), pebble.NoSync))
+
+	return nil
+}
+
 // SetBatch stores several pairs, all or none.
 func (l *Ledger) SetBatch(pairs []KeyValue) error {
 	l.mu.Lock()

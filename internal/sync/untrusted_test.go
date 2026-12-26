@@ -90,7 +90,7 @@ func TestApplySnapshot_SurvivesEveryAlteredByte(t *testing.T) {
 		[]*consensus.ValidatorInfo{{Pubkey: consensus.Hash{2}, QUICAddr: "127.0.0.1:1"}},
 		[]consensus.VertexEntry{{Round: 1, Data: buildTestVertex(1)}},
 		[]consensus.ObjectTrackerEntry{{ID: object, Version: 1}},
-		[]state.DomainEntry{{Name: "name", ObjectID: object}}, 10, 10, 0, make([]byte, 17), make([]byte, 32))
+		[]state.DomainEntry{{Name: "name", ObjectID: object}}, 10, 10, 0, make([]byte, 17), make([]byte, 40))
 
 	if !applyAndRead(db, whole) {
 		t.Fatal("whole snapshot refused")

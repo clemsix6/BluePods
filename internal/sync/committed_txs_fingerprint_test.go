@@ -22,8 +22,11 @@ func TestComputeFingerprint_CommittedTxsHashed(t *testing.T) {
 		{"one transaction", consensus.Hash{0x01}},
 		{"a second one", consensus.Hash{0x01, 31: 0x01}},
 	} {
-		record := consensus.CommittedTxRecord(tx.hash)
-		if err := db.Set(record.Key, record.Value); err != nil {
+		records, err := consensus.CommittedTxRecords(append(make([]byte, 8), tx.hash[:]...))
+		if err != nil {
+			t.Fatalf("build the record: %v", err)
+		}
+		if err := db.SetBatch(records); err != nil {
 			t.Fatalf("record transaction: %v", err)
 		}
 

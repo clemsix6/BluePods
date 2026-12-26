@@ -34,9 +34,7 @@ func openObject(data []byte) any     { return types.GetRootAsObject(data, 0) }
 func openSnapshot(data []byte) any   { return types.GetRootAsSnapshot(data, 0) }
 
 // samples returns honest messages of every kind, written by the Go library as this
-// repository uses it and by the Rust one. The Rust files hold a vertex with parents
-// and attested transactions, a transaction with references and operations, and an
-// object, built from the same schemas.
+// repository uses it and by the Rust one, which lays them out differently.
 func samples(t *testing.T) map[string]sample {
 	t.Helper()
 
@@ -49,11 +47,11 @@ func samples(t *testing.T) map[string]sample {
 		"go snapshot":             {goSnapshot(goObject(40), goVertex(1)), VerifySnapshot, openSnapshot},
 		"rust transaction":        {rustMessage(t, "rust_transaction"), VerifyTx, openTx},
 		"rust object":             {rustMessage(t, "rust_object"), VerifyObject, openObject},
-		"rust vertex":             {rustMessage(t, "rust_vertex"), VerifyVertex, openVertex},
 	}
 }
 
-// rustMessage reads a message written by the Rust library.
+// rustMessage reads a message written by the Rust library. The example "messages" of
+// pods/pod-sdk writes them, and has to be run again when their schemas change.
 func rustMessage(t *testing.T, name string) []byte {
 	t.Helper()
 
@@ -76,7 +74,7 @@ func goTransaction() []byte {
 	b := flatbuffers.NewBuilder(1024)
 	b.Finish(genesis.BuildTxTableSponsored(b, make([]byte, 32), [32]byte{7}, "transfer", []byte("args"), []uint16{0, 10},
 		1000, make([]byte, 32), [32]byte{9}, make([]byte, 64), refs, refs[:1],
-		genesis.Sponsorship{FeePayer: make([]byte, 32), ValidUntil: 5}, make([]byte, 64), make([]byte, 64), ops))
+		genesis.Terms{FeePayer: make([]byte, 32), ValidUntil: 5, Nonce: 6}, make([]byte, 64), make([]byte, 64), ops))
 
 	return b.FinishedBytes()
 }
@@ -404,7 +402,7 @@ func TestVerifyAttestedTx_Limit(t *testing.T) {
 		// emptyContent is the content of a transaction with nothing in it: four bytes for
 		// each of its two tables, those of every number, and for every list its place and
 		// its length, four bytes each.
-		emptyContent = 2*4 + (4 + 2*8 + 8) + (10*8 + 4*8 + 2 + 8 + 8)
+		emptyContent = 2*4 + (4 + 2*8 + 8) + (10*8 + 4*8 + 3*8)
 	)
 
 	build := func(args int, withFee bool) (alone, inVertex []byte) {

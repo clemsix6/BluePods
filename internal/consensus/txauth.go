@@ -13,7 +13,7 @@ import (
 
 // isSponsored reports whether a transaction carries a fee-payer binding. It is
 // the single predicate gating every sponsorship-sensitive site (sponsor-signature
-// verification, the gas-coin owner check, and the valid_until check), so a
+// verification and the gas-coin owner check), so a
 // malformed (non-32-byte) fee_payer can never be "present" at one site and
 // "absent" at another. A malformed fee_payer is treated as absent, which makes
 // the sponsor-signature path fail closed (the sender's own signature still gates).
@@ -55,7 +55,7 @@ func verifyTxAuthenticity(tx *types.Transaction) error {
 }
 
 // rebuildUnsignedTxBody reconstructs the unsigned transaction bytes via the same
-// shared primitive client ingress uses (genesis.BuildUnsignedTxBytesWithRefs), so
+// shared primitive client ingress uses (genesis.BuildUnsignedTxBytesSponsored), so
 // the builder, ingress validation, and commit-time check cannot drift.
 func rebuildUnsignedTxBody(tx *types.Transaction) []byte {
 	mutableRefs := extractTxRefData(tx, true)
@@ -77,7 +77,7 @@ func rebuildUnsignedTxBody(tx *types.Transaction) []byte {
 		tx.GasCoinBytes(),
 		mutableRefs,
 		readRefs,
-		genesis.Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		genesis.ExtractTerms(tx),
 		tx.DeletedObjectsBytes(),
 		genesis.ExtractOperations(tx),
 	)

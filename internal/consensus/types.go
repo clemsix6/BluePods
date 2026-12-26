@@ -54,9 +54,10 @@ const (
 	FailOwner   FailReason = 3 // FailOwner is a mutable-ref ownership mismatch
 	FailAuth    FailReason = 4 // FailAuth is a failed proof, signature, or hash check, or a refused validator registration
 	FailRevert  FailReason = 5 // FailRevert is a pod execution error
-	FailExpired FailReason = 6 // FailExpired is an expired or unbounded sponsored transaction
+	FailExpired FailReason = 6 // FailExpired is a transaction past its last epoch: it can never commit again
 	FailOps     FailReason = 7 // FailOps is a rejected declared-operation list, a declared deletion of a parented object or outside global execution, or a transaction the commit-path shape gate refuses before any state touch
 	FailStake   FailReason = 8 // FailStake is a refused bond, unbond, delegate or undelegate, which moved no stake
+	FailTooFar  FailReason = 9 // FailTooFar is a transaction whose last epoch is too far ahead: refused for now, the same bytes can commit later
 )
 
 // String returns a short human-readable label for the reason.
@@ -80,6 +81,8 @@ func (r FailReason) String() string {
 		return "ops"
 	case FailStake:
 		return "stake"
+	case FailTooFar:
+		return "valid_until_too_far"
 	default:
 		return "unknown"
 	}
