@@ -103,7 +103,11 @@ func TestWindow_ADroppedRoundTakesItsTransactions(t *testing.T) {
 func TestWindow_DroppingCostsWhatIsDropped(t *testing.T) {
 	cost := func(rounds int) uint64 {
 		w := newTestWindow(func(c *Config) { c.Rounds = rounds })
-		decideRange(w, 1, uint64(rounds), 3)
+		decideRange(w, 1, 1, 3)
+		for round := uint64(1); round <= uint64(rounds); round++ {
+			w.Stored(testVertex(round, 1))
+			decideRange(w, round, round, 3)
+		}
 		before := w.visited
 		decideRange(w, uint64(rounds)+1, uint64(rounds)+1, 3)
 
@@ -112,7 +116,7 @@ func TestWindow_DroppingCostsWhatIsDropped(t *testing.T) {
 
 	few, many := cost(100), cost(9_000)
 	equal(t, "records read by a drop", many, few)
-	equal(t, "records read by a drop", few, 4)
+	equal(t, "records read by a drop", few, 5)
 }
 
 // TestWindow_StartsAtTheOldestVertex checks that the window is never older than the vertices.
@@ -237,14 +241,11 @@ func TestWindow_TwoVerticesOfOneProducerCountOnce(t *testing.T) {
 	equal(t, "signed", round.Signed, 10)
 	equal(t, "vertices", len(round.Vertices), 2)
 
-	last, signed := w.Presence(testHash('p', 1))
-	equal(t, "last", last, 2)
-	equal(t, "rounds signed", signed, 2)
+	decideRange(w, 2, 2, 0)
+	equal(t, "presence", w.Presence(testHash('p', 1)), Presence{First: 1, Last: 2, Signed: 2})
 
-	decideRange(w, 2, 5, 0)
-	last, signed = w.Presence(testHash('p', 1))
-	equal(t, "last once the round is dropped", last, 2)
-	equal(t, "rounds signed once it is dropped", signed, 1)
+	decideRange(w, 3, 5, 0)
+	equal(t, "presence once the round is dropped", w.Presence(testHash('p', 1)), Presence{First: 2, Last: 2, Signed: 1})
 }
 
 // TestWindow_StoredAndDecidedInEitherOrder checks that the second one completes the first.
@@ -359,9 +360,7 @@ func TestWindow_EmptyAnswersNothing(t *testing.T) {
 		t.Fatal("a transaction is found")
 	}
 
-	last, signed := w.Presence(testHash('p', 1))
-	equal(t, "last", last, 0)
-	equal(t, "signed", signed, 0)
+	equal(t, "presence", w.Presence(testHash('p', 1)), Presence{})
 
 	if w.HoldersAt(0) != nil {
 		t.Fatal("holders are found")

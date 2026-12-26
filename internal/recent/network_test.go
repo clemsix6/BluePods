@@ -47,6 +47,9 @@ func newNetwork(seed uint64) *network {
 		c.Rounds = 12 + n.rng.IntN(50)
 		c.Bytes = 150_000 + n.rng.IntN(1_000_000)
 	})
+	n.m.firsts = &firsts{
+		size: uint64(n.w.cfg.Rounds), first: map[consensus.Hash]uint64{}, counted: map[consensus.Hash]map[uint64]bool{},
+	}
 	n.w.now = func() time.Time { return time.UnixMilli(n.clock) }
 
 	return n
@@ -104,6 +107,7 @@ func (n *network) store() {
 		v := n.vertex(n.near(4) + n.rng.Uint64N(4))
 		n.w.Stored(v)
 		n.m.store(v)
+		n.m.follow([]consensus.StoredVertex{v}, v.Round, n.w.Start())
 	}
 
 	if n.chance(100) {
@@ -178,6 +182,7 @@ func (n *network) decide() {
 
 	n.w.Decide(r)
 	n.m.decide(r)
+	n.m.follow(append(n.m.verticesOf(r.Round, n.m.step), r.Vertices...), r.Round, n.w.Start())
 	n.round, n.known = r.Round, append(n.known, r.Txs...)
 }
 
@@ -201,6 +206,7 @@ func (n *network) learn() {
 	if _, held := n.w.Transaction(l.hash); held {
 		n.m.learned = append(n.m.learned, l)
 	}
+	n.m.follow(nil, 0, n.w.Start())
 }
 
 // TestWindow_MatchesAPlainModel compares every answer after every round, on random networks.
@@ -260,11 +266,9 @@ func (n *network) compare(t *testing.T, seed uint64) {
 	n.compareHolders(t, seed, start)
 
 	for producer := range n.producers {
-		last, signed := n.w.Presence(testHash('p', producer))
-		wantLast, wantSigned := n.m.presence(testHash('p', producer), start)
-		if last != wantLast || signed != wantSigned {
-			t.Fatalf("network %d, round %d, producer %d: got %d %d, want %d %d",
-				seed, n.round, producer, last, signed, wantLast, wantSigned)
+		got, want := n.w.Presence(testHash('p', producer)), n.m.presence(testHash('p', producer), start)
+		if got != want {
+			t.Fatalf("network %d, round %d, producer %d: got %+v, want %+v", seed, n.round, producer, got, want)
 		}
 	}
 

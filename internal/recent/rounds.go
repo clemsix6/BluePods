@@ -96,6 +96,7 @@ func (w *Window) fileRound(r *consensus.DecidedRound, set *epochHolders) {
 		entry.State, entry.Clock = RoundCommitted, r.Clock
 	}
 
+	w.countSigners(entry)
 	w.keepHolders(entry, r.Epoch, set)
 
 	for _, v := range r.Vertices {

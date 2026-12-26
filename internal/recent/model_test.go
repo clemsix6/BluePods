@@ -2,6 +2,7 @@ package recent
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 
@@ -17,6 +18,7 @@ type model struct {
 	decided   []*decidedRound // decided holds every decided round
 	learned   []learned       // learned holds what the holders said
 	submitted []submitted     // submitted holds the transactions received
+	firsts    *firsts         // firsts follows the first round of each producer
 	step      int             // step numbers what is told
 }
 
@@ -200,18 +202,82 @@ func (m *model) tellOutcome(tx *Tx) {
 	}
 }
 
-// presence returns the last round a producer signed, and how many, from a round on.
-func (m *model) presence(producer consensus.Hash, from uint64) (last uint64, signed uint32) {
+// presence returns how present a producer was over the decided rounds, from a round on.
+func (m *model) presence(producer consensus.Hash, from uint64) Presence {
 	var rounds []uint64
+	var last uint64
 
 	for _, v := range m.vertices {
-		if v.Producer == producer && v.Round >= from && !slices.Contains(rounds, v.Round) {
+		decided := v.Round <= m.decided[len(m.decided)-1].Round
+		if decided && v.Producer == producer && v.Round >= from && !slices.Contains(rounds, v.Round) {
 			rounds = append(rounds, v.Round)
 			last = max(last, v.Round)
 		}
 	}
 
-	return last, uint32(len(rounds))
+	if len(rounds) == 0 {
+		return Presence{}
+	}
+
+	return Presence{First: max(from, m.firsts.first[producer]), Last: last, Signed: uint32(len(rounds))}
+}
+
+// firsts follows the first decided round each producer signed, forgotten once none it signed
+// is held. It depends on what the window held at each moment, so it is kept as things happen.
+type firsts struct {
+	size    uint64                             // size is the number of rounds the window holds at most
+	start   uint64                             // start is the oldest round held
+	first   map[consensus.Hash]uint64          // first is the first round of a producer
+	counted map[consensus.Hash]map[uint64]bool // counted holds the decided rounds it signed
+}
+
+// follow applies vertices told and the start the window moved to. The highest round told
+// takes its place before they count, and memory is freed after.
+func (f *firsts) follow(told []consensus.StoredVertex, highest, decided, start uint64) {
+	f.forget(min(start, max(f.start, highest+1-min(f.size, highest+1))))
+
+	for _, v := range told {
+		if v.Round < f.start || v.Round > decided {
+			continue
+		}
+		if first, known := f.first[v.Producer]; !known {
+			f.first[v.Producer], f.counted[v.Producer] = v.Round, map[uint64]bool{}
+		} else {
+			f.first[v.Producer] = min(first, v.Round)
+		}
+		f.counted[v.Producer][v.Round] = true
+	}
+
+	f.forget(start)
+}
+
+// forget drops the rounds below a new start.
+func (f *firsts) forget(start uint64) {
+	if start <= f.start {
+		return
+	}
+
+	f.start = start
+	for producer, rounds := range f.counted {
+		maps.DeleteFunc(rounds, func(round uint64, _ bool) bool { return round < start })
+		if len(rounds) == 0 {
+			delete(f.counted, producer)
+			delete(f.first, producer)
+		}
+	}
+}
+
+// follow tells the model where the window starts after what was just told.
+func (m *model) follow(told []consensus.StoredVertex, highest, start uint64) {
+	if len(m.decided) == 0 {
+		return
+	}
+
+	last := m.decided[len(m.decided)-1].Round
+	if len(m.decided) == 1 {
+		m.firsts.start = max(m.firsts.start, last)
+	}
+	m.firsts.follow(told, highest, last, start)
 }
 
 // pending returns whether a transaction is received and not decided, and why a copy was refused.

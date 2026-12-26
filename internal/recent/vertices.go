@@ -43,7 +43,7 @@ func (w *Window) addVertex(told consensus.StoredVertex) {
 	w.makeRoom(entry)
 	entry.Vertices = append(entry.Vertices, Vertex{
 		Hash:     told.Hash,
-		Producer: w.sign(told.Producer, told.Round, signed),
+		Producer: w.sign(told.Producer, entry, signed),
 		At:       told.At,
 		Txs:      told.Txs,
 		weighed:  told.Weight > 0,
