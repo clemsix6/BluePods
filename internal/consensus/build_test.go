@@ -159,7 +159,7 @@ func TestVertexHeader_EndToEnd(t *testing.T) {
 		t.Fatalf("body_hash size = %d, want 32", len(v.BodyHashBytes()))
 	}
 
-	if err := dag.validateSignature(v); err != nil {
+	if err := dag.validateSignature(v, data); err != nil {
 		t.Fatalf("produced vertex does not verify: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestVertexHeader_TamperedTransactionRejected(t *testing.T) {
 	data := dag.buildVertex(0, nil, [][]byte{buildTestATX(t, "anchor_fn", nil, nil, 0)})
 	v := types.GetRootAsVertex(data, 0)
 
-	if err := dag.validateSignature(v); err != nil {
+	if err := dag.validateSignature(v, data); err != nil {
 		t.Fatalf("untampered vertex must verify: %v", err)
 	}
 
@@ -198,7 +198,7 @@ func TestVertexHeader_TamperedTransactionRejected(t *testing.T) {
 		t.Fatal("could not tamper with the transaction")
 	}
 
-	if err := dag.validateSignature(v); err == nil {
+	if err := dag.validateSignature(v, data); err == nil {
 		t.Fatal("a tampered transaction must break validation")
 	} else if !errors.Is(err, errBadSignature) {
 		t.Fatalf("tampering must be a bad_signature rejection, got: %v", err)
@@ -221,7 +221,7 @@ func TestVertexHeader_TamperedIndexRootRejected(t *testing.T) {
 		t.Fatal("could not tamper with index_root")
 	}
 
-	if err := dag.validateSignature(v); err == nil {
+	if err := dag.validateSignature(v, data); err == nil {
 		t.Fatal("a tampered index_root must break validation")
 	} else if !errors.Is(err, errBadSignature) {
 		t.Fatalf("tampering must be a bad_signature rejection, got: %v", err)

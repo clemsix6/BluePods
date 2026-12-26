@@ -23,6 +23,7 @@ var (
 	errBadSignature = errors.New("bad_signature")
 	errWrongEpoch   = errors.New("wrong_epoch")
 	errParentRound  = errors.New("parent_round")
+	errNotCanonical = errors.New("not_canonical")
 	errIndexRoot    = errors.New("index_root")
 )
 
@@ -39,6 +40,8 @@ func classifyRejection(err error) string {
 		return "wrong_epoch"
 	case errors.Is(err, errParentRound):
 		return "parent_round"
+	case errors.Is(err, errNotCanonical):
+		return "not_canonical"
 	default:
 		return "unknown" // defensive fallback; unreachable in practice — a forgotten case must surface as "unknown", never masquerade as a real reason
 	}
@@ -51,8 +54,8 @@ func classifyRejection(err error) string {
 // a vertex set aside on such an answer must already be proven to be the one its
 // producer signed, or a corrupted copy could take the place of the genuine vertex.
 func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
-	// 1. Identity and signature must be valid
-	if err := d.validateSignature(v); err != nil {
+	// 1. Identity, signature and form must be valid
+	if err := d.validateSignature(v, data); err != nil {
 		return err
 	}
 
@@ -182,11 +185,14 @@ func epochWindow(frontierEpoch uint64) (low, high uint64) {
 	return low, frontierEpoch + 1
 }
 
-// validateSignature verifies the Ed25519 signature over the vertex identity, and
-// first re-derives that identity from the vertex's own content: a valid signature
-// over a hash nothing binds to the body would let a producer sign one vertex and
-// ship another.
-func (d *DAG) validateSignature(v *types.Vertex) error {
+// validateSignature verifies that data is the vertex its producer signed: the identity is
+// the hash of the header, the signature covers the identity, and the body is the one the
+// header commits to, in the one form accepted. A valid signature over a hash nothing binds
+// to the body would let a producer sign one vertex and ship another.
+//
+// The body comes after the signature because reading it means rebuilding it: a stranger's
+// forgery must cost one signature check, whatever the size of the body it carries.
+func (d *DAG) validateSignature(v *types.Vertex, data []byte) error {
 	sig := v.SignatureBytes()
 	if len(sig) != ed25519.SignatureSize {
 		return fmt.Errorf("invalid signature size: %d:\n%w", len(sig), errBadSignature)
@@ -202,7 +208,7 @@ func (d *DAG) validateSignature(v *types.Vertex) error {
 		return fmt.Errorf("invalid hash size: %d:\n%w", len(hashBytes), errBadSignature)
 	}
 
-	if err := validateVertexHash(v); err != nil {
+	if err := validateHeaderHash(v); err != nil {
 		return err
 	}
 
@@ -210,26 +216,15 @@ func (d *DAG) validateSignature(v *types.Vertex) error {
 		return fmt.Errorf("invalid signature:\n%w", errBadSignature)
 	}
 
-	return nil
+	return d.validateBody(v, data)
 }
 
-// validateVertexHash re-derives the vertex identity from the body it carries and
-// the header it declares, and requires both to match what the vertex claims. It is
-// what binds the detached header to the body: the declared body_hash must be the
-// body's real hash (or the header a light verifier is served would describe a
-// different vertex), and the identity must be the hash of the declared header (or
-// the parent links and store keys would point at something else entirely).
-func validateVertexHash(v *types.Vertex) error {
-	identity, bodyHash := vertexIdentity(v)
-
-	if bodyHash == malformedBody {
-		return fmt.Errorf("unreadable vertex body:\n%w", errBadSignature)
-	}
-
-	if declared := hashFrom(v.BodyHashBytes()); declared != bodyHash {
-		return fmt.Errorf("body_hash mismatch: declared %x, computed %x:\n%w",
-			declared[:8], bodyHash[:8], errBadSignature)
-	}
+// validateHeaderHash requires the identity a vertex claims to be the hash of the header it
+// declares, body hash included, or the parent links and store keys would point at
+// something else entirely. It reads the header alone.
+func validateHeaderHash(v *types.Vertex) error {
+	header := headerOf(v)
+	identity := header.hash()
 
 	if declared := hashFrom(v.HashBytes()); declared != identity {
 		return fmt.Errorf("header hash mismatch: declared %x, computed %x:\n%w",

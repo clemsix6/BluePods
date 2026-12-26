@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"crypto/ed25519"
 	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -11,9 +10,8 @@ import (
 	"BluePods/internal/types"
 )
 
-// vertexParts is the material both build passes assemble a vertex from. The
-// timestamp and epoch are read once and threaded into BOTH passes with the
-// identical value, so the signed fields match exactly what was hashed and signed.
+// vertexParts is the content production assembles a vertex from. What is hashed and
+// signed is read back from the vertex built with it (see signVertex).
 type vertexParts struct {
 	round         uint64   // round is the DAG round being produced
 	epoch         uint64   // epoch is the producer's live epoch at production
@@ -22,9 +20,6 @@ type vertexParts struct {
 	indexRoot     Hash     // indexRoot is the verifiable index root at frontierRound
 	parents       []Hash   // parents are the round-1 vertices this vertex references
 	txs           [][]byte // txs are the serialized AttestedTransactions to include
-	bodyHash      Hash     // bodyHash is the body commitment (second pass only)
-	hash          Hash     // hash is the header hash, the vertex identity (second pass only)
-	sig           []byte   // sig is the Ed25519 signature over hash (second pass only)
 }
 
 // buildVertex creates a new vertex with the given parameters. The producer signs
@@ -46,16 +41,10 @@ func (d *DAG) buildVertex(round uint64, parents []Hash, txs [][]byte) []byte {
 		txs:           txs,
 	}
 
-	// Build the unsigned vertex first: its body is what bodyHash commits to.
+	// Build the unsigned vertex first: its body is what the body hash commits to.
 	unsigned := d.buildUnsignedVertex(builder, parts)
 
-	parts.hash, parts.bodyHash = vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	parts.sig = ed25519.Sign(d.privKey, parts.hash[:])
-
-	// Rebuild with the header hash, body hash and signature.
-	builder.Reset()
-
-	return d.buildSignedVertex(builder, parts)
+	return signVertex(types.GetRootAsVertex(unsigned, 0), d.privKey)
 }
 
 // committedFrontier returns the (frontier_round, index_root) pair a vertex
@@ -106,39 +95,6 @@ func (d *DAG) buildUnsignedVertex(builder *flatbuffers.Builder, parts vertexPart
 	types.VertexAddTimestamp(builder, parts.timestamp)
 	types.VertexAddFrontierRound(builder, parts.frontierRound)
 	types.VertexAddIndexRoot(builder, indexRootVec)
-
-	vertexOffset := types.VertexEnd(builder)
-	builder.Finish(vertexOffset)
-
-	return builder.FinishedBytes()
-}
-
-// buildSignedVertex creates a complete vertex with its header hash, body hash and
-// signature. Every other field must carry the identical value passed to
-// buildUnsignedVertex, or the vertex no longer matches what was hashed and signed.
-func (d *DAG) buildSignedVertex(builder *flatbuffers.Builder, parts vertexParts) []byte {
-	txsVec := d.buildTxVector(builder, parts.txs)
-	feeSummaryOff := d.buildFeeSummary(builder, parts.txs)
-	hashVec := builder.CreateByteVector(parts.hash[:])
-	sigVec := builder.CreateByteVector(parts.sig)
-	producerVec := builder.CreateByteVector(d.pubKey[:])
-	parentsVec := d.buildParentsVector(builder, parts.parents)
-	indexRootVec := builder.CreateByteVector(parts.indexRoot[:])
-	bodyHashVec := builder.CreateByteVector(parts.bodyHash[:])
-
-	types.VertexStart(builder)
-	types.VertexAddHash(builder, hashVec)
-	types.VertexAddRound(builder, parts.round)
-	types.VertexAddProducer(builder, producerVec)
-	types.VertexAddSignature(builder, sigVec)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, parts.epoch)
-	types.VertexAddFeeSummary(builder, feeSummaryOff)
-	types.VertexAddTimestamp(builder, parts.timestamp)
-	types.VertexAddFrontierRound(builder, parts.frontierRound)
-	types.VertexAddIndexRoot(builder, indexRootVec)
-	types.VertexAddBodyHash(builder, bodyHashVec)
 
 	vertexOffset := types.VertexEnd(builder)
 	builder.Finish(vertexOffset)

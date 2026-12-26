@@ -349,7 +349,7 @@ func buildTestVertexAnchored(t *testing.T, v testValidator, round uint64, parent
 
 	producerVec := builder.CreateByteVector(v.pubKey[:])
 
-	// Build unsigned vertex first
+	// Build the unsigned vertex
 	types.VertexStart(builder)
 	types.VertexAddRound(builder, round)
 	types.VertexAddProducer(builder, producerVec)
@@ -360,52 +360,5 @@ func buildTestVertexAnchored(t *testing.T, v testValidator, round uint64, parent
 	vertexOffset := types.VertexEnd(builder)
 	builder.Finish(vertexOffset)
 
-	unsigned := builder.FinishedBytes()
-	hash, bodyHash := vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	sig := ed25519.Sign(v.privKey, hash[:])
-
-	// Rebuild with hash, body hash and signature
-	builder.Reset()
-
-	hashVec := builder.CreateByteVector(hash[:])
-	bodyHashVec := builder.CreateByteVector(bodyHash[:])
-	sigVec := builder.CreateByteVector(sig)
-	producerVec = builder.CreateByteVector(v.pubKey[:])
-
-	// Rebuild parents
-	parentOffsets = make([]flatbuffers.UOffsetT, len(parents))
-	for i, p := range parents {
-		hVec := builder.CreateByteVector(p[:])
-		pVec := builder.CreateByteVector(make([]byte, 32))
-
-		types.VertexLinkStart(builder)
-		types.VertexLinkAddHash(builder, hVec)
-		types.VertexLinkAddProducer(builder, pVec)
-		parentOffsets[i] = types.VertexLinkEnd(builder)
-	}
-
-	types.VertexStartParentsVector(builder, len(parentOffsets))
-	for i := len(parentOffsets) - 1; i >= 0; i-- {
-		builder.PrependUOffsetT(parentOffsets[i])
-	}
-	parentsVec = builder.EndVector(len(parentOffsets))
-
-	types.VertexStartTransactionsVector(builder, 0)
-	txsVec = builder.EndVector(0)
-
-	types.VertexStart(builder)
-	types.VertexAddHash(builder, hashVec)
-	types.VertexAddRound(builder, round)
-	types.VertexAddProducer(builder, producerVec)
-	types.VertexAddSignature(builder, sigVec)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, epoch)
-	types.VertexAddFrontierRound(builder, frontierRound)
-	types.VertexAddBodyHash(builder, bodyHashVec)
-	vertexOffset = types.VertexEnd(builder)
-
-	builder.Finish(vertexOffset)
-
-	return builder.FinishedBytes()
+	return signVertex(types.GetRootAsVertex(builder.FinishedBytes(), 0), v.privKey)
 }

@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -2071,7 +2070,7 @@ func buildTestVertexWithTx(t *testing.T, v testValidator, round uint64, parents 
 
 	producerVec := builder.CreateByteVector(v.pubKey[:])
 
-	// Build unsigned first for hash
+	// Build the unsigned vertex
 	types.VertexStart(builder)
 	types.VertexAddRound(builder, round)
 	types.VertexAddProducer(builder, producerVec)
@@ -2081,55 +2080,7 @@ func buildTestVertexWithTx(t *testing.T, v testValidator, round uint64, parents 
 	vertexOff := types.VertexEnd(builder)
 	builder.Finish(vertexOff)
 
-	unsigned := builder.FinishedBytes()
-	hash, bodyHash := vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	sig := ed25519.Sign(v.privKey, hash[:])
-
-	// Rebuild with hash, body hash and signature
-	builder.Reset()
-
-	atxOffset = rebuildATXInBuilder(builder, atxBytes)
-
-	parentOffsets = make([]flatbuffers.UOffsetT, len(parents))
-	for i, p := range parents {
-		hVec := builder.CreateByteVector(p[:])
-		pVec := builder.CreateByteVector(make([]byte, 32))
-
-		types.VertexLinkStart(builder)
-		types.VertexLinkAddHash(builder, hVec)
-		types.VertexLinkAddProducer(builder, pVec)
-		parentOffsets[i] = types.VertexLinkEnd(builder)
-	}
-
-	types.VertexStartParentsVector(builder, len(parentOffsets))
-	for i := len(parentOffsets) - 1; i >= 0; i-- {
-		builder.PrependUOffsetT(parentOffsets[i])
-	}
-	parentsVec = builder.EndVector(len(parentOffsets))
-
-	types.VertexStartTransactionsVector(builder, 1)
-	builder.PrependUOffsetT(atxOffset)
-	txsVec = builder.EndVector(1)
-
-	hashVec := builder.CreateByteVector(hash[:])
-	bodyHashVec := builder.CreateByteVector(bodyHash[:])
-	sigVec := builder.CreateByteVector(sig)
-	producerVec = builder.CreateByteVector(v.pubKey[:])
-
-	types.VertexStart(builder)
-	types.VertexAddHash(builder, hashVec)
-	types.VertexAddRound(builder, round)
-	types.VertexAddProducer(builder, producerVec)
-	types.VertexAddSignature(builder, sigVec)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, epoch)
-	types.VertexAddBodyHash(builder, bodyHashVec)
-	vertexOff = types.VertexEnd(builder)
-
-	builder.Finish(vertexOff)
-
-	return builder.FinishedBytes()
+	return signVertex(types.GetRootAsVertex(builder.FinishedBytes(), 0), v.privKey)
 }
 
 // rebuildATXInBuilder parses an ATX and rebuilds it in the given builder.

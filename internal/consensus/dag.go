@@ -94,6 +94,10 @@ type DAG struct {
 	pendingShares   pendingShares          // pendingShares records who names the waiting vertices and bounds what each producer holds
 	pendingVertices map[Hash]*pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
 
+	// onBodyCheck is called each time the body of a received vertex is about to be
+	// read. It lets a test count them and is nil otherwise.
+	onBodyCheck func()
+
 	// Mode flags
 	listenerMode   bool   // listenerMode disables vertex production
 	isBootstrap    bool   // isBootstrap allows producing even with few validators
@@ -1314,7 +1318,7 @@ func (d *DAG) addOwnVertex(data []byte, round uint64) bool {
 		return false
 	}
 
-	if err := d.validateSignature(vertex); err != nil {
+	if err := d.validateSignature(vertex, data); err != nil {
 		logger.Warn("own vertex rejected: invalid signature", "error", err)
 		return false
 	}

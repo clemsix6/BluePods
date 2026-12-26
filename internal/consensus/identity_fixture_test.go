@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"crypto/ed25519"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -26,29 +25,14 @@ const (
 func buildFullVertex(t *testing.T, v testValidator) []byte {
 	t.Helper()
 
-	unsigned := writeFullVertex(flatbuffers.NewBuilder(4096), v.pubKey, vertexParts{
-		round:     fixtureRound,
-		epoch:     fixtureEpoch,
-		timestamp: fixtureTimestamp,
-	})
-
-	parts := vertexParts{
-		round:     fixtureRound,
-		epoch:     fixtureEpoch,
-		timestamp: fixtureTimestamp,
-	}
-
-	parts.hash, parts.bodyHash = vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	parts.sig = ed25519.Sign(v.privKey, parts.hash[:])
-
-	return writeFullVertex(flatbuffers.NewBuilder(4096), v.pubKey, parts)
+	return signVertex(types.GetRootAsVertex(writeFullVertex(v.pubKey), 0), v.privKey)
 }
 
-// writeFullVertex writes every Vertex field into the builder and returns the
-// finished buffer. The hash, body hash and signature are written only when parts
-// carries them, so the same writer produces the unsigned pass the identity is
-// derived from and the signed vertex that ships.
-func writeFullVertex(builder *flatbuffers.Builder, producer Hash, parts vertexParts) []byte {
+// writeFullVertex writes every Vertex field but the ones signing adds, and returns the
+// finished buffer.
+func writeFullVertex(producer Hash) []byte {
+	builder := flatbuffers.NewBuilder(4096)
+
 	txsVec := writeFixtureTxVector(builder)
 	parentsVec := writeFixtureParents(builder)
 	feeSummaryOff := writeFixtureFeeSummary(builder)
@@ -56,29 +40,16 @@ func writeFullVertex(builder *flatbuffers.Builder, producer Hash, parts vertexPa
 	producerVec := builder.CreateByteVector(producer[:])
 	indexRootVec := builder.CreateByteVector(fixtureBytes(0xA0, 32))
 
-	var hashVec, sigVec, bodyHashVec flatbuffers.UOffsetT
-	if parts.sig != nil {
-		hashVec = builder.CreateByteVector(parts.hash[:])
-		sigVec = builder.CreateByteVector(parts.sig)
-		bodyHashVec = builder.CreateByteVector(parts.bodyHash[:])
-	}
-
 	types.VertexStart(builder)
-	types.VertexAddRound(builder, parts.round)
+	types.VertexAddRound(builder, fixtureRound)
 	types.VertexAddProducer(builder, producerVec)
 	types.VertexAddParents(builder, parentsVec)
 	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, parts.epoch)
+	types.VertexAddEpoch(builder, fixtureEpoch)
 	types.VertexAddFeeSummary(builder, feeSummaryOff)
-	types.VertexAddTimestamp(builder, parts.timestamp)
+	types.VertexAddTimestamp(builder, fixtureTimestamp)
 	types.VertexAddFrontierRound(builder, fixtureFrontierRound)
 	types.VertexAddIndexRoot(builder, indexRootVec)
-
-	if parts.sig != nil {
-		types.VertexAddHash(builder, hashVec)
-		types.VertexAddSignature(builder, sigVec)
-		types.VertexAddBodyHash(builder, bodyHashVec)
-	}
 
 	builder.Finish(types.VertexEnd(builder))
 
