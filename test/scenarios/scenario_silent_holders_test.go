@@ -20,8 +20,9 @@ const (
 	silentHoldersObjects = 20
 )
 
-// TestScenarioSilentHolders kills the first two holders a node asks for an object, without a
-// warning. Three of its five copies are left, so a node that holds none must still serve it.
+// TestScenarioSilentHolders kills the two best ranked holders of an object, without a
+// warning. Three of its five copies are left, so a node that holds none must still serve it,
+// and in time for the client.
 func TestScenarioSilentHolders(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -39,7 +40,7 @@ func TestScenarioSilentHolders(t *testing.T) {
 }
 
 // objectToSilence creates objects until node 0 is none of the first holders of one. It
-// returns that object, and all the nodes in the order in which they are asked for it.
+// returns that object, and all the nodes in the order in which they rank for it.
 func objectToSilence(t *testing.T, c *harness.Cluster) ([32]byte, []*harness.Node) {
 	t.Helper()
 
