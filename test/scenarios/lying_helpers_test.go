@@ -126,16 +126,22 @@ func requireNotStored(t *testing.T, c *harness.Cluster, liar *harness.Liar, v ha
 	}
 }
 
-// requireRefused fails the test unless every honest node refuses v for good.
-func requireRefused(t *testing.T, c *harness.Cluster, v harness.Forged) {
+// requireRefused fails the test unless every honest node refuses v for good, and for reason:
+// a lie refused for something else leaves its own check untried.
+func requireRefused(t *testing.T, c *harness.Cluster, v harness.Forged, reason string) {
 	t.Helper()
 
-	waitVerdict(t, c, v, func(n *harness.Node) bool { return refused(n, v) })
-}
+	waitVerdict(t, c, v, func(n *harness.Node) bool {
+		refused := n.Journal().Events("consensus.vertex.rejected", harness.Attr("vertex", hexID(v.Hash)))
+		if len(refused) == 0 {
+			return false
+		}
+		if got := refused[0].Attrs["reason"]; got != reason {
+			t.Fatalf("node %d refused the forged vertex of round %d for %v, want %s", n.Index, v.Round, got, reason)
+		}
 
-// refused reports whether n announced that it refused v.
-func refused(n *harness.Node, v harness.Forged) bool {
-	return len(n.Journal().Events("consensus.vertex.rejected", harness.Attr("vertex", hexID(v.Hash)))) > 0
+		return true
+	})
 }
 
 // requireWaiting fails the test unless every honest node sets v aside. A node announces it
@@ -157,13 +163,6 @@ func requireWaiting(t *testing.T, c *harness.Cluster, v harness.Forged) {
 
 		return false
 	})
-}
-
-// requireJudged fails the test unless v reached every honest node, which stored or refused it.
-func requireJudged(t *testing.T, c *harness.Cluster, liar *harness.Liar, v harness.Forged) {
-	t.Helper()
-
-	waitVerdict(t, c, v, func(n *harness.Node) bool { return refused(n, v) || liar.Holds(n.Index, v.Hash) })
 }
 
 // waitVerdict blocks until reached holds on every honest node, failing the test after
@@ -243,4 +242,52 @@ func committedRound(n *harness.Node) uint64 {
 	round, _ := committed[len(committed)-1].Attrs["round"].(float64)
 
 	return uint64(round)
+}
+
+// anchorOf is what a node committed at a round.
+type anchorOf struct {
+	hash     any // hash is the anchor's identity
+	vertices any // vertices is how many vertices it applied
+}
+
+// committedAfter returns what n committed at each round above after.
+func committedAfter(n *harness.Node, after uint64) map[uint64]anchorOf {
+	anchors := make(map[uint64]anchorOf)
+	for _, e := range n.Journal().Events("consensus.anchor.committed", harness.AttrGE("round", after+1)) {
+		round, _ := e.Attrs["round"].(float64)
+		anchors[uint64(round)] = anchorOf{hash: e.Attrs["anchor"], vertices: e.Attrs["vertices"]}
+	}
+
+	return anchors
+}
+
+// requireSameCommits fails the test unless the honest nodes committed the same rounds above
+// after, up to the last one they all reached, each with the same anchor and as many vertices.
+// It returns the most vertices one of these rounds applied.
+//
+// requireZeroRollback sees two nodes commit different anchors at a round. It does not see one
+// pass over a round that the other commits, nor two apply unlike histories under one anchor.
+func requireSameCommits(t *testing.T, c *harness.Cluster, after uint64) (most uint64) {
+	t.Helper()
+
+	reached := highestCommitted(c)
+	for _, n := range c.Alive() {
+		reached = min(reached, committedRound(n))
+	}
+
+	first := c.Alive()[0]
+	want := committedAfter(first, after)
+
+	for _, n := range c.Alive() {
+		got := committedAfter(n, after)
+		for round := after + 1; round <= reached; round++ {
+			if got[round] != want[round] {
+				t.Fatalf("round %d: node %d committed %v, node %d %v", round, n.Index, got[round], first.Index, want[round])
+			}
+			vertices, _ := got[round].vertices.(float64)
+			most = max(most, uint64(vertices))
+		}
+	}
+
+	return most
 }

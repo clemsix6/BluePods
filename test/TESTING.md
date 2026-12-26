@@ -231,9 +231,11 @@ when it no longer matches the node's.
 
 A lying scenario starts with the impostor telling the truth, and each attack then
 has a budget: the honest nodes commit a fixed number of rounds within a fixed time,
-and agree on a new transaction. An attack must also prove that it arrived, or a lie
-lost on the way would pass for one the nodes resisted. So must the impostor: a lie
-can silence it, and the ones after it would then come from a validator nobody hears.
+and agree on a new transaction. An attack must also prove what the nodes made of it,
+stored, set aside, or refused and for which reason, or a lie lost on the way would pass
+for one they resisted. So must the impostor prove that it is heard: a lie can silence
+it, and the ones after it would then come from a validator nobody hears. An attack on
+the history itself compares what each node committed with `requireSameCommits`.
 Ask the node with `Holds` rather than reading its events: a vertex set aside on
 arrival is not announced when it is stored or refused later.
 
@@ -271,6 +273,7 @@ what to do when the checker is right to fail.
 | `(*Liar) Forge(round, parents...)` / `ForgeHeavy(round, size, parents...)` / `Graft(root)` | Sign any vertex, fill it, or tie it to the rounds in progress |
 | `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
 | `(*Liar) Skip(rounds)` / `SkipAfterEach(rounds)` | Stay silent for the next rounds, once or after each vertex, and never sign them |
+| `(*Liar) TellTwoStories() [2]Forged` | Sign two vertices for the next round, each told to half of the honest nodes |
 | `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
 | `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
 | `(*Cluster) AddMutePeers(i, count) (asked func() int64)` | Connect to node `i` strangers that never answer, and count what they were asked |

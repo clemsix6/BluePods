@@ -50,16 +50,20 @@ func addMutePeer(n *Node, taken *atomic.Int64) (leave func(), err error) {
 		return nil, fmt.Errorf("a mute peer never answers")
 	})
 
+	leave = func() {
+		close(done)
+		_ = mesh.Close()
+	}
+
 	if err := mesh.Start(); err != nil {
+		leave()
 		return nil, fmt.Errorf("listen:\n%w", err)
 	}
 
 	if _, err := mesh.Connect(n.QUICAddr); err != nil {
+		leave()
 		return nil, fmt.Errorf("connect to node %d:\n%w", n.Index, err)
 	}
 
-	return func() {
-		close(done)
-		_ = mesh.Close()
-	}, nil
+	return leave, nil
 }

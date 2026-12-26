@@ -24,7 +24,7 @@ const (
 	// liarFetchPause separates two requests for the rounds a Liar missed.
 	liarFetchPause = 200 * time.Millisecond
 
-	// graftTimeout bounds how long a graft waits for a round to be tied to.
+	// graftTimeout bounds how long a lie told in an expected vertex waits for its round.
 	graftTimeout = 30 * time.Second
 )
 
@@ -52,6 +52,8 @@ type Liar struct {
 	spoken uint64            // spoken is the last round it signed an expected vertex for, or skipped
 	gap    uint64            // gap is how many rounds it skips after each vertex it signs
 	graft  *graft            // graft is the lie waiting for the next expected vertex, if any
+
+	stories chan [2]Forged // stories receives the two vertices to sign for the next round instead of one, if any
 }
 
 // liarTarget is one node a Liar speaks to.
@@ -104,23 +106,33 @@ func newLiar(t *testing.T, n *Node, honest []*Node) (*Liar, error) {
 	l := &Liar{t: t, key: key, net: mesh, done: make(chan struct{}), heard: make(map[uint64][]Link), spoken: lastProduced(n)}
 	mesh.OnMessage(func(_ *network.Peer, data []byte) { l.hear(data) })
 
-	if err := mesh.Start(); err != nil {
-		return nil, fmt.Errorf("listen as node %d:\n%w", n.Index, err)
+	if err := l.enter(n, honest); err != nil {
+		_ = mesh.Close()
+		return nil, err
+	}
+
+	return l, nil
+}
+
+// enter opens the Liar's place in the mesh as n and connects it to every node of honest.
+func (l *Liar) enter(n *Node, honest []*Node) error {
+	if err := l.net.Start(); err != nil {
+		return fmt.Errorf("listen as node %d:\n%w", n.Index, err)
 	}
 
 	for _, node := range honest {
 		pubkey, err := nodePubkey(node)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
-		if _, err := mesh.Connect(node.QUICAddr); err != nil {
-			return nil, fmt.Errorf("connect to node %d:\n%w", node.Index, err)
+		if _, err := l.net.Connect(node.QUICAddr); err != nil {
+			return fmt.Errorf("connect to node %d:\n%w", node.Index, err)
 		}
 		l.targets = append(l.targets, liarTarget{node: node, pubkey: pubkey[:]})
 	}
 
-	return l, nil
+	return nil
 }
 
 // lastProduced returns the last round n signed a vertex for. The Liar starts above it: a
@@ -210,6 +222,10 @@ func (l *Liar) speak() {
 		return
 	}
 
+	if l.toldTwice(round, parents) {
+		return
+	}
+
 	if pending != nil {
 		top := pending.root
 		for top.Round < round-1 {
@@ -232,6 +248,29 @@ func (l *Liar) speak() {
 	}
 
 	pending.tied <- v
+}
+
+// toldTwice signs two vertices for round when a test asked for it, and tells each to half of
+// the honest nodes. It reports whether it did.
+func (l *Liar) toldTwice(round uint64, parents []Link) bool {
+	l.mu.Lock()
+	told := l.stories
+	l.stories = nil
+	l.mu.Unlock()
+
+	if told == nil {
+		return false
+	}
+
+	stories := [2]Forged{l.sign(round, parents...), l.sign(round, parents...)}
+	for i, target := range l.targets {
+		l.tell(target, stories[i%2])
+	}
+
+	l.hear(stories[0].Data)
+	told <- stories
+
+	return true
 }
 
 // nextRound returns the round to sign an expected vertex for, with its parents and the
@@ -280,13 +319,18 @@ func (l *Liar) content(round uint64, parents []Link) vertexContent {
 	return vertexContent{round: round, timestamp: l.clock, anchor: l.anchor, parents: parents}
 }
 
-// broadcast sends a vertex to every honest node. A node that is gone or too slow misses
-// it, as it would miss an honest validator's.
+// broadcast tells a vertex to every honest node.
 func (l *Liar) broadcast(v Forged) {
 	for _, target := range l.targets {
-		if peer := l.net.GetPeer(target.pubkey); peer != nil {
-			_ = peer.Send(v.Data)
-		}
+		l.tell(target, v)
+	}
+}
+
+// tell sends a vertex to one node. A node that is gone or too slow misses it, as it would
+// miss an honest validator's.
+func (l *Liar) tell(target liarTarget, v Forged) {
+	if peer := l.net.GetPeer(target.pubkey); peer != nil {
+		_ = peer.Send(v.Data)
 	}
 }
 

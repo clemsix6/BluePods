@@ -48,7 +48,7 @@ func (l *Liar) SkipAfterEach(rounds uint64) {
 	l.gap = rounds
 }
 
-// Round returns the highest round heard from an honest node.
+// Round returns the highest round heard, from an honest node or in the Liar's own vertices.
 func (l *Liar) Round() uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -56,7 +56,7 @@ func (l *Liar) Round() uint64 {
 	return l.round
 }
 
-// Heard returns the vertices received at round, in the order they came.
+// Heard returns the vertices known at round, the Liar's own included, in the order they came.
 func (l *Liar) Heard(round uint64) []Link {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,6 +103,26 @@ func (l *Liar) Graft(root Forged) Forged {
 	case <-time.After(graftTimeout):
 		l.t.Fatalf("the honest nodes completed no round in %v: nothing to tie the vertex to", graftTimeout)
 		return Forged{}
+	}
+}
+
+// TellTwoStories makes the Liar sign two vertices for its next round instead of one, and
+// tell each to half of the honest nodes. It returns them.
+func (l *Liar) TellTwoStories() [2]Forged {
+	l.t.Helper()
+
+	told := make(chan [2]Forged, 1)
+
+	l.mu.Lock()
+	l.stories = told
+	l.mu.Unlock()
+
+	select {
+	case stories := <-told:
+		return stories
+	case <-time.After(graftTimeout):
+		l.t.Fatalf("the honest nodes completed no round in %v: nothing to tell two stories of", graftTimeout)
+		return [2]Forged{}
 	}
 }
 

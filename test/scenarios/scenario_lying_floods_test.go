@@ -14,28 +14,32 @@ func TestScenarioEquivocation(t *testing.T) {
 		t.Skip("scenario")
 	}
 
-	const flood = 300
-
 	c := harness.NewCluster(t, lyingScenarioSize)
 	liar := c.Impersonate(liarIndex)
 
 	t.Run("tells_the_truth", func(t *testing.T) { requireTrusted(t, c, liar) })
 
-	lie(t, c, liar, "tells_two_stories", func(t *testing.T) {
-		round, below := inProgress(liar)
-		one, other := liar.Forge(round, below...), liar.Forge(round, below...)
+	// The round must be one the liar leads: the nodes then have to agree on which story, if
+	// any, they commit.
+	lie(t, c, liar, "tells_two_stories_of_a_round_it_leads", func(t *testing.T) {
+		before := highestCommitted(c)
 
-		for i, n := range c.Alive() {
-			liar.SendTo(n.Index, []harness.Forged{one, other}[i%2])
+		for _, story := range twoStories(t, c, liar) {
+			requireStored(t, c, liar, story)
 		}
 
-		requireJudged(t, c, liar, one)
-		requireJudged(t, c, liar, other)
 		requireHonestProgress(t, c)
+		requireSameCommits(t, c, before)
 	})
 
 	lie(t, c, liar, "signs_hundreds_in_a_round", func(t *testing.T) {
+		const flood = 300
+
+		before := highestCommitted(c)
 		round, below := inProgress(liar)
+		for _, parent := range below {
+			requireStored(t, c, liar, harness.Forged{Link: parent, Round: round - 1})
+		}
 
 		vertices := make([]harness.Forged, flood)
 		for i := range vertices {
@@ -43,11 +47,41 @@ func TestScenarioEquivocation(t *testing.T) {
 		}
 		liar.Send(vertices...)
 
-		requireJudged(t, c, liar, vertices[flood-1])
+		// Their round also holds the vertex every node expects from this validator.
+		waitVerdict(t, c, vertices[0], func(n *harness.Node) bool {
+			return len(n.Journal().Events("consensus.vertex.received",
+				harness.Attr("producer", hexID(liar.Pubkey())), harness.Attr("round", round))) > flood
+		})
 		requireHonestProgress(t, c)
+		requireSameCommits(t, c, before)
 	})
 
 	requireZeroRollback(t, c)
+}
+
+// twoStories returns two vertices the liar signed for one round it leads, each told to half of
+// the honest nodes. Who leads a round is drawn from its number, so the liar tells two stories
+// of one round after another until it leads one.
+func twoStories(t *testing.T, c *harness.Cluster, liar *harness.Liar) [2]harness.Forged {
+	t.Helper()
+
+	const attempts = 60
+
+	for range attempts {
+		stories := liar.TellTwoStories()
+
+		advanced, err := c.Node(0).WaitEvent(stepCtx(t), "consensus.round.advanced", harness.Attr("round", stories[0].Round))
+		requireNoErr(t, err)
+
+		if advanced.Attrs["designated"] == hexID(liar.Pubkey()) {
+			t.Logf("the liar told two stories of round %d, which it leads", stories[0].Round)
+			return stories
+		}
+	}
+
+	t.Fatalf("the liar led none of %d rounds", attempts)
+
+	return [2]harness.Forged{}
 }
 
 // TestScenarioInventedParentFlood fills the honest nodes with vertices that can never be
