@@ -683,10 +683,10 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// Lifetime: a transaction names the last epoch it may commit in. Outside its
 	// window it has no effect and costs nothing. Its hash is not recorded either, so
 	// charging for it would let anyone who kept a copy charge for it again and again.
-	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != "" {
+	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != FailNone {
 		logger.Warn("tx outside its lifetime", "func", funcName, "reason", refusal)
-		d.emitTransaction(tx, false, FailExpired)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
+		d.emitTransaction(tx, false, refusal)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String())
 		return FeeSplit{}
 	}
 

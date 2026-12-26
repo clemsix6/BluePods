@@ -468,6 +468,21 @@ func TestCommittedTxs(t *testing.T) {
 	}
 }
 
+// TestForgetCommitted_WholeEpoch closes an epoch that saw thousands of transactions:
+// none may be left, or a snapshot would carry them for good.
+func TestForgetCommitted_WholeEpoch(t *testing.T) {
+	ot := newObjectTracker(newTrackerTestStorage(t))
+	for i := range uint64(5000) {
+		ot.markCommitted(3, Hash(binary.BigEndian.AppendUint64(make([]byte, 24), i)))
+	}
+
+	ot.forgetCommitted(3)
+
+	if left, err := CommittedTxs(ot.db); err != nil || len(left) != 0 {
+		t.Errorf("%d transactions still remembered (%v)", len(left)/committedTxSize, err)
+	}
+}
+
 // TestGetParent_Legacy18ByteValueDecodesAsFrozenKeyRoot verifies a
 // pre-migration 18-byte tracker value (version+replication+fees only, no
 // parent/child-count fields) decodes as KeyRoot with a zero parent and never

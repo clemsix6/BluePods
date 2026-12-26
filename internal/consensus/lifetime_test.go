@@ -90,13 +90,13 @@ func TestLifetime_Window(t *testing.T) {
 	_, sponsor, _ := ed25519.GenerateKey(nil)
 
 	for round, epoch := range map[uint64]uint64{19: 1, 20: 1, 21: 2, 29: 2, 30: 2, 31: 3} {
-		for validUntil, want := range map[uint64]string{
-			0:                                 "expired",
-			epoch - 1:                         "expired",
-			epoch:                             "",
-			epoch + genesis.MaxTxLifetime:     "",
-			epoch + genesis.MaxTxLifetime + 1: "valid_until_too_far",
-			math.MaxUint64:                    "valid_until_too_far",
+		for validUntil, want := range map[uint64]FailReason{
+			0:                                 FailExpired,
+			epoch - 1:                         FailExpired,
+			epoch:                             FailNone,
+			epoch + genesis.MaxTxLifetime:     FailNone,
+			epoch + genesis.MaxTxLifetime + 1: FailTooFar,
+			math.MaxUint64:                    FailTooFar,
 		} {
 			sponsored := sponsoredTestTx(t, sender, sponsor, Hash{0x55}, validUntil)
 			selfPaid := types.GetRootAsAttestedTransaction(genesis.WrapInATX(
@@ -104,7 +104,7 @@ func TestLifetime_Window(t *testing.T) {
 
 			for name, tx := range map[string]*types.Transaction{"sponsored": sponsored, "self-paid": selfPaid} {
 				if got := dag.lifetimeRefusal(tx, round); got != want {
-					t.Errorf("round %d, valid until epoch %d, %s: got %q, want %q", round, validUntil, name, got, want)
+					t.Errorf("round %d, valid until epoch %d, %s: got %v, want %v", round, validUntil, name, got, want)
 				}
 			}
 		}
@@ -123,7 +123,7 @@ func TestLifetime_RefusalLeavesNoTrace(t *testing.T) {
 
 	for range 2 {
 		rig.requireNoTrace(t, round, expired, FailExpired)
-		rig.requireNoTrace(t, round, tooFar, FailExpired)
+		rig.requireNoTrace(t, round, tooFar, FailTooFar)
 	}
 
 	// The refusal was not final: the same bytes stand once their window opens.

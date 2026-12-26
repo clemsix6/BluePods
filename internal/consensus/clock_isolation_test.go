@@ -43,12 +43,12 @@ func TestMoneyNeverReadsTheVertexClock(t *testing.T) {
 	}
 
 	expired := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 1)
-	if dag.lifetimeRefusal(expired, round) == "" {
+	if dag.lifetimeRefusal(expired, round) == FailNone {
 		t.Error("expiry must follow epochs (valid_until 1 < commit epoch 2), not a clock")
 	}
 
 	live := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 2)
-	if dag.lifetimeRefusal(live, round) != "" {
+	if dag.lifetimeRefusal(live, round) != FailNone {
 		t.Error("a tx valid through the commit epoch must hold regardless of any clock")
 	}
 }

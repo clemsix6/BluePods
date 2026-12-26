@@ -294,8 +294,9 @@ func (c *Client) submitSigned(sign func(terms genesis.Terms) ([]byte, [32]byte))
 }
 
 // newTerms draws the terms of a transaction to sign now. The epoch its lifetime starts
-// from is the node's, and a wrong one is harmless: the transaction is refused, or
-// stands for no longer than the network allows any other to.
+// from is the node's word, not a proof. A node that announces one far ahead obtains a
+// transaction the network refuses at first and accepts once that epoch comes near: a
+// refusal for a last epoch too far ahead does not mean the transaction is dead.
 func (c *Client) newTerms() (genesis.Terms, error) {
 	status, err := c.Status()
 	if err != nil {

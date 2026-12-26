@@ -334,7 +334,9 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 epoch, checked against the epoch of the committing round: already over, or further
 ahead than the network allows. Nothing is charged and the hash is not remembered.
 Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
-before that boundary and `expired` after it.
+before that boundary and `expired` after it. `expired` is final. A transaction
+refused as `valid_until_too_far` can still commit, once its last epoch is near
+enough, so the two carry distinct failure reasons in a status query as well.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field, or
