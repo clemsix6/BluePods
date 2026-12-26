@@ -1,6 +1,9 @@
 package aggregation
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"BluePods/internal/storage"
@@ -70,5 +73,31 @@ func TestSigStoreMiss(t *testing.T) {
 
 	if _, _, ok := GetObjectSig(db, id); ok {
 		t.Fatal("expected miss for absent object")
+	}
+}
+
+// TestSigStoreLayoutIsDescribed checks that a stored signature has the sizes a data
+// directory is named after. The test that writes that description cannot see signatures.
+func TestSigStoreLayoutIsDescribed(t *testing.T) {
+	db := newSigTestStorage(t)
+	if err := PutObjectSig(db, [32]byte{1}, 7, make([]byte, BLSSignatureSize)); err != nil {
+		t.Fatal(err)
+	}
+
+	var line string
+	err := db.IteratePrefix([]byte(sigKeyPrefix), func(key, value []byte) error {
+		line = fmt.Sprintf("# %s keys [%d] values [%d]\n", sigKeyPrefix, len(key), len(value))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	layout, err := os.ReadFile("../storage/layout.txt")
+	if err != nil {
+		t.Fatalf("read the layout: %v", err)
+	}
+	if !strings.Contains(string(layout), line) {
+		t.Errorf("internal/storage/layout.txt must say %q", line)
 	}
 }

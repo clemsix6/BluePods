@@ -1,0 +1,52 @@
+# What a node stores, one line per kind of entry: the sizes in bytes of its keys and
+# values, as the history of the crash test writes them.
+#
+# A data directory carries the hash of this file, and a node refuses any other. After a
+# change of what is stored, write the file again:
+#   UPDATE_LAYOUT=1 go test ./internal/consensus -run TestStoredLayout
+#
+# When stored bytes change their meaning but not their size, the test cannot see it. Add
+# a line that says so at the end of this header.
+#
+# Written outside that history, and checked by the aggregation package:
+# objsig: keys [39] values [104]
+
+c: keys [34] values [1]
+d: keys [6 7] values [72]
+fault/ keys [38] values [216]
+m:coins_total keys [13] values [8]
+m:commitCursor keys [14] values [8]
+m:commitFloor keys [13] values [8]
+m:committedMembers keys [18] values [132 164]
+m:currentEpoch keys [14] values [8]
+m:eligibleHolders keys [17] values [4 132]
+m:epochAdditions keys [16] values [4 36]
+m:epochFees keys [11] values [20 36]
+m:epochHolders keys [14] values [400 510]
+m:epochRoundsProduced keys [21] values [60 180 236 356]
+m:issuanceRate keys [14] values [8]
+m:latestRound keys [13] values [8]
+m:liveValidators keys [16] values [528 670]
+m:nextEligibleHolders keys [21] values [4 132]
+m:nextEpochHolders keys [18] values [4 400 510]
+m:pendingRemovals keys [17] values [4 36]
+m:prevEligibleHolders keys [21] values [4 132]
+m:prevEpochHolders keys [18] values [4 400 510]
+m:producedMembers keys [17] values [36 132]
+m:stateAdopted keys [14] values [1]
+m:strictStartRound keys [18] values [8]
+m:supply keys [8] values [8]
+o: keys [34] values [136 152 172]
+r: keys [42] values [32]
+t: keys [34] values [55]
+v: keys [34] values [244 616 928 1008 1024 1032 1040 1056 1064 1096 1104 1136 1144]
+vc/ keys [35] values [1]
+vq/ keys [35] values [1]
+object field Id []uint8
+object field Version uint64
+object field Owner []uint8
+object field Replication uint16
+object field Content []uint8
+object field Fees uint64
+object field ParentKind uint8
+object field Kind types.ObjectKind

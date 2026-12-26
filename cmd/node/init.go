@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"os"
 
@@ -9,6 +10,7 @@ import (
 
 	"BluePods/internal/aggregation"
 	"BluePods/internal/consensus"
+	"BluePods/internal/events"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
@@ -17,15 +19,16 @@ import (
 	"BluePods/internal/storage"
 )
 
-// initStorage initializes the Pebble storage.
+// reasonDataFormat is the node.stopping reason for a start over a data directory that
+// another version of the node wrote.
+const reasonDataFormat = "data_format"
+
+// initStorage opens the data directory.
 func (n *Node) initStorage() error {
-	dbPath := n.cfg.DataPath + "/db"
-
-	if err := os.MkdirAll(n.cfg.DataPath, 0755); err != nil {
-		return fmt.Errorf("create data directory:\n%w", err)
+	db, err := storage.OpenDirectory(n.cfg.DataPath)
+	if errors.Is(err, storage.ErrOtherFormat) {
+		events.NodeStopping(reasonDataFormat)
 	}
-
-	db, err := storage.New(dbPath)
 	if err != nil {
 		return fmt.Errorf("init storage:\n%w", err)
 	}
