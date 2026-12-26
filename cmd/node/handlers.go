@@ -93,7 +93,7 @@ func (n *Node) handleVertexMessage(peer *network.Peer, data []byte) {
 func (n *Node) relayVertex(data []byte) {
 	if n.network != nil {
 		// Use smaller fanout for relay to avoid amplification
-		_ = n.network.Gossip(data, 20)
+		_ = n.network.Gossip(data, 10)
 	}
 }
 

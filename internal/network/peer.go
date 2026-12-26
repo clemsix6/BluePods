@@ -319,7 +319,7 @@ func (p *Peer) handleUniStream(stream *quic.ReceiveStream) {
 		return
 	}
 
-	logger.Debug("uni data received", "peer", p.address, "bytes", len(data))
+	logger.Debug("one-way message received", "peer", p.address, "bytes", len(data))
 
 	// Blocked-peer drop MUST run before the dedup check: marking a blocked
 	// message as seen would poison the dedup cache, so identical traffic sent
