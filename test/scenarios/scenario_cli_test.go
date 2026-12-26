@@ -140,29 +140,37 @@ func testCLIDomains(t *testing.T, c *harness.Cluster, alice, bob, reader bpctl, 
 }
 
 // testCLIRefusals checks that a command that does nothing says so: it exits with an
-// error instead of announcing a success.
+// error and the reason, instead of announcing a success.
 func testCLIRefusals(t *testing.T, alice, bob, reader bpctl, gas string) {
 	notBobs := alice.createObject(t, reader, "not bob's", gas)
 	bobsGas := bob.faucet(t, reader)
+	bobsKey := bob.pubkey(t)
 
-	refused := map[string][]string{
-		"unknown command":           {"nothing"},
-		"missing arguments":         {"object", "set", notBobs},
-		"replication out of range":  {"object", "create", "--replication", "65537", "--gas-coin", bobsGas},
-		"someone else's coin":       {"coin", "transfer", gas, bob.pubkey(t)},
-		"someone else's object":     {"object", "transfer", notBobs, bob.pubkey(t), bobsGas},
-		"someone else's object set": {"object", "set", notBobs, "stolen", bobsGas},
-		"name of no one":            {"domain", "renew", "nowhere", cliLeaseTerm, bobsGas},
+	const byNetwork = "refused by the network"
+	refused := []struct {
+		name   string   // name says what is wrong
+		reason string   // reason is what the command must print
+		args   []string // args is the command
+	}{
+		{"unknown command", "unknown command", []string{"nothing"}},
+		{"missing argument", "usage:", []string{"object", "set", notBobs}},
+		{"replication out of range", "at most", []string{"object", "create", "--replication", "65537", "--gas-coin", bobsGas}},
+		{"coin of another", byNetwork, []string{"coin", "transfer", gas, bobsKey}},
+		{"object of another, transferred", byNetwork, []string{"object", "transfer", notBobs, bobsKey, bobsGas}},
+		{"object of another, changed", byNetwork, []string{"object", "set", notBobs, "stolen", bobsGas}},
+		{"name nobody registered", byNetwork, []string{"domain", "renew", "nowhere", cliLeaseTerm, bobsGas}},
 	}
 
-	for name, args := range refused {
-		t.Run(name, func(t *testing.T) {
-			out, err := bob.output(stepCtx(t), args...)
-			if err == nil {
-				t.Errorf("bpctl %s announced a success:\n%s", strings.Join(args, " "), out)
+	for _, r := range refused {
+		t.Run(r.name, func(t *testing.T) {
+			out, err := bob.output(stepCtx(t), r.args...)
+			if err == nil || !strings.Contains(out, r.reason) {
+				t.Errorf("bpctl %s: want an error saying %q, got (%v):\n%s", strings.Join(r.args, " "), r.reason, err, out)
 			}
 		})
 	}
+
+	reader.eventually(t, "content:     not bob's\n", "object", "show", notBobs)
 }
 
 // newBpctl compiles bpctl and returns it with a key file of its own.
