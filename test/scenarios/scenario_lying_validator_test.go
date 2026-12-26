@@ -88,7 +88,8 @@ func TestScenarioLyingValidator(t *testing.T) {
 
 	t.Run("lies_about_who_signed_a_parent", func(t *testing.T) {
 		round, below := inProgress(liar)
-		v := liar.Forge(round, harness.Link{Hash: below[0].Hash, Producer: liar.Pubkey()})
+		other := slices.IndexFunc(below, func(l harness.Link) bool { return l.Producer != liar.Pubkey() })
+		v := liar.Forge(round, harness.Link{Hash: below[other].Hash, Producer: liar.Pubkey()})
 		liar.Send(v)
 		requireJudged(t, c, liar, v)
 		requireHonestProgress(t, c)

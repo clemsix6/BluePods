@@ -70,6 +70,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioEquivocation` | 5 |
 | adversarial | `TestScenarioInventedParentFlood` | 5 |
 | adversarial | `TestScenarioLaggingNode` | 5 |
+| adversarial | `TestScenarioSkippedRounds` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -266,6 +267,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Impersonate(i) *Liar` | Replace node `i` with a validator that signs what the test tells it to |
 | `(*Liar) Forge(round, parents...)` / `ForgeHeavy(round, size, parents...)` / `Graft(root)` | Sign any vertex, fill it, or tie it to the rounds in progress |
 | `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
+| `(*Liar) Skip(rounds)` | Stay silent for the next rounds, and never sign them |
 | `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
 | `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
 | `(*Cluster) AddMutePeers(count)` | Connect strangers that never answer a request |

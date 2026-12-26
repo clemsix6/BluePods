@@ -21,6 +21,9 @@ const (
 	// liarRequestTimeout bounds one question a Liar asks a node.
 	liarRequestTimeout = 5 * time.Second
 
+	// liarFetchPause separates two requests for the rounds a Liar missed.
+	liarFetchPause = 200 * time.Millisecond
+
 	// graftTimeout bounds how long a graft waits for a round to be tied to.
 	graftTimeout = 30 * time.Second
 )
@@ -30,8 +33,9 @@ const (
 // it speaks to them through the real network layer.
 //
 // It runs no consensus, but between two lies it does what is expected of a validator: one
-// vertex per round, naming what it heard. A silent validator is another fault than a lying
-// one, and the honest nodes would be judged on both at once.
+// vertex for every round, in order, naming what it heard. That includes the rounds that
+// passed while it took its place. A validator that skips rounds is at fault, and the honest
+// nodes would be judged on that fault and on the lie at once.
 type Liar struct {
 	t       *testing.T         // t is the owning test
 	key     ed25519.PrivateKey // key is the impersonated validator's
@@ -142,12 +146,56 @@ func (l *Liar) leave() {
 func (l *Liar) takePart() {
 	defer l.parted.Done()
 
+	var fetched time.Time
+
 	for {
 		select {
 		case <-l.done:
 			return
 		case <-time.After(liarPoll):
 			l.speak()
+		}
+
+		if from, to, late := l.missed(); late && time.Since(fetched) > liarFetchPause {
+			l.fetch(from, to)
+			fetched = time.Now()
+		}
+	}
+}
+
+// missed returns the rounds the Liar still has to hear before it signs its next vertex,
+// when the honest nodes are already past them.
+func (l *Liar) missed() (from, to uint64, late bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.spoken, l.round, l.round > l.spoken+1
+}
+
+// fetch asks every honest node for the vertices of a span of rounds. One that does not
+// answer is passed over: the others hold the same rounds.
+func (l *Liar) fetch(from, to uint64) {
+	request := network.EncodeGetVertexRange(&network.GetVertexRangeRequest{From: from, To: to})
+
+	for _, target := range l.targets {
+		peer := l.net.GetPeer(target.pubkey)
+		if peer == nil {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), liarRequestTimeout)
+		data, err := peer.Request(ctx, request)
+		cancel()
+		if err != nil {
+			continue
+		}
+
+		resp, err := network.DecodeGetVertexRangeResp(data)
+		if err != nil {
+			continue
+		}
+		for _, v := range resp.Vertices {
+			l.hear(v)
 		}
 	}
 }
@@ -172,6 +220,7 @@ func (l *Liar) speak() {
 	}
 
 	v := l.sign(round, parents...)
+	l.hear(v.Data)
 	l.broadcast(v)
 
 	if pending != nil {
@@ -180,22 +229,19 @@ func (l *Liar) speak() {
 }
 
 // nextRound returns the round to sign an expected vertex for, with its parents and the
-// graft to tie to it. It returns round zero when no round is ready.
+// graft to tie to it. It returns round zero while too few validators were heard below it.
 func (l *Liar) nextRound() (round uint64, parents []Link, pending *graft) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for below := l.round; below >= l.spoken && below > 0; below-- {
-		if !l.quorumLocked(below) {
-			continue
-		}
-
-		l.spoken, pending, l.graft = below+1, l.graft, nil
-
-		return below + 1, append([]Link{}, l.heard[below]...), pending
+	below := l.spoken
+	if !l.quorumLocked(below) {
+		return 0, nil, nil
 	}
 
-	return 0, nil, nil
+	l.spoken, pending, l.graft = below+1, l.graft, nil
+
+	return below + 1, append([]Link{}, l.heard[below]...), pending
 }
 
 // quorumLocked reports whether more than two thirds of the committee were heard at round,
@@ -238,8 +284,8 @@ func (l *Liar) broadcast(v Forged) {
 	}
 }
 
-// hear records a vertex received from an honest node, the Liar's own included when a node
-// relays it. Gossiped transactions are ignored.
+// hear records a vertex, received from an honest node or signed by the Liar as expected of
+// it. Gossiped transactions are ignored.
 func (l *Liar) hear(data []byte) {
 	if _, isTx := network.DecodeGossipTx(data); isTx {
 		return
@@ -264,122 +310,4 @@ func (l *Liar) hear(data []byte) {
 			indexRoot:     [32]byte(v.IndexRootBytes()),
 		}
 	}
-}
-
-// Pubkey returns the identity of the validator the Liar passes for.
-func (l *Liar) Pubkey() [32]byte {
-	return [32]byte(l.key.Public().(ed25519.PublicKey))
-}
-
-// Forge signs a vertex at round naming parents, whatever they are. Nothing is sent.
-func (l *Liar) Forge(round uint64, parents ...Link) Forged {
-	return l.sign(round, parents...)
-}
-
-// ForgeHeavy signs a vertex like Forge, filled with a transaction of size bytes that no
-// node will execute.
-func (l *Liar) ForgeHeavy(round uint64, size int, parents ...Link) Forged {
-	content := l.content(round, parents)
-	content.filler = make([]byte, size)
-
-	return forge(l.key, content)
-}
-
-// Round returns the highest round heard from an honest node.
-func (l *Liar) Round() uint64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.round
-}
-
-// Heard returns the vertices received at round, in the order they came.
-func (l *Liar) Heard(round uint64) []Link {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return append([]Link{}, l.heard[round]...)
-}
-
-// Send sends the vertices to every honest node, in order.
-func (l *Liar) Send(vertices ...Forged) {
-	l.t.Helper()
-
-	for _, target := range l.targets {
-		l.SendTo(target.node.Index, vertices...)
-	}
-}
-
-// SendTo sends the vertices to node index alone. A lie that does not leave proves nothing,
-// so a failed send fails the test.
-func (l *Liar) SendTo(index int, vertices ...Forged) {
-	l.t.Helper()
-
-	for _, v := range vertices {
-		if err := l.peer(index).Send(v.Data); err != nil {
-			l.t.Fatalf("send a vertex of round %d to node %d: %v", v.Round, index, err)
-		}
-	}
-}
-
-// Graft pulls root into the history the honest nodes are building. It sends root, a chain
-// of single-parent vertices on top of it up to the round in progress, and names the top of
-// the chain in the vertex every node expects from this validator. It returns that vertex.
-func (l *Liar) Graft(root Forged) Forged {
-	l.t.Helper()
-
-	g := &graft{root: root, tied: make(chan Forged, 1)}
-
-	l.mu.Lock()
-	l.graft = g
-	l.mu.Unlock()
-
-	select {
-	case v := <-g.tied:
-		return v
-	case <-time.After(graftTimeout):
-		l.t.Fatalf("the honest nodes completed no round in %v: nothing to tie the vertex to", graftTimeout)
-		return Forged{}
-	}
-}
-
-// Holds reports whether node index has stored a vertex, by asking it. A node announces a
-// vertex it stores at once, but not one it first set aside, so its events cannot tell.
-func (l *Liar) Holds(index int, hash [32]byte) bool {
-	l.t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), liarRequestTimeout)
-	defer cancel()
-
-	data, err := l.peer(index).Request(ctx, network.EncodeGetVertex(&network.GetVertexRequest{Hash: hash}))
-	if err != nil {
-		l.t.Fatalf("ask node %d for a vertex: %v", index, err)
-	}
-
-	resp, err := network.DecodeGetVertexResp(data)
-	if err != nil {
-		l.t.Fatalf("read the answer of node %d: %v", index, err)
-	}
-
-	return resp.Found
-}
-
-// peer returns the connection to node index, failing the test when there is none.
-func (l *Liar) peer(index int) *network.Peer {
-	l.t.Helper()
-
-	for _, target := range l.targets {
-		if target.node.Index != index {
-			continue
-		}
-
-		if peer := l.net.GetPeer(target.pubkey); peer != nil {
-			return peer
-		}
-		l.t.Fatalf("the liar lost its connection to node %d", index)
-	}
-
-	l.t.Fatalf("node %d is not one the liar speaks to", index)
-
-	return nil
 }
