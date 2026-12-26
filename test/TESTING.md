@@ -45,6 +45,10 @@ cache, which would otherwise report a stale PASS for a scenario whose
 non-deterministic outcome (see "Bug triage protocol" below) can differ
 between runs.
 
+A cluster's directories, with every node's logs and database, are removed when
+the test ends. Add `-artifacts -outputdir <dir>` to keep them: a disagreement
+between nodes can rarely be explained, or reproduced, without them.
+
 Every scenario checks `testing.Short()` first and skips itself, so
 `go test -short ./...` (the fast path for the rest of the repository) never
 runs the corpus. The current corpus:
@@ -176,7 +180,7 @@ provisioned out of band. Every join after the cluster is up is verified.
 
 The harness parses every JSON stdout line carrying an `event` key into a
 per-node, thread-safe journal; every raw line also lands in a per-node
-`stdout.log` under the test's temp directory for post-mortem reading. A
+`stdout.log` in the cluster's directory for post-mortem reading. A
 journal spans process runs: each `Restart` opens a new segment.
 
 ```go
