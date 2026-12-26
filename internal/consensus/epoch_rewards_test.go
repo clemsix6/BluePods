@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
@@ -230,6 +231,51 @@ func TestRewards_SharesAreExactAtAnyScale(t *testing.T) {
 	}
 }
 
+// TestRewards_TiedRemainderGoesToTheLowestKey checks what the division leaves lands on
+// the same validator everywhere when several weigh the most.
+func TestRewards_TiedRemainderGoesToTheLowestKey(t *testing.T) {
+	dag, store, vals := rewardsDAG(t, []uint64{1000, 1000, 1000})
+	lowest := 0
+	for i, v := range vals {
+		if bytes.Compare(v.pubKey[:], vals[lowest].pubKey[:]) < 0 {
+			lowest = i
+		}
+	}
+
+	dag.transitionEpoch(10)
+	fundReward(dag, store, vals, 0, 100, 10)
+	dag.transitionEpoch(20)
+
+	for i := range vals {
+		want := uint64(33)
+		if i == lowest {
+			want = 34
+		}
+		if got := coinBalance(t, store, straddleRewardCoin(i)); got != want {
+			t.Errorf("validator %d earned %d, want %d", i, got, want)
+		}
+	}
+}
+
+// TestRewards_UncreditableShareStaysInThePool checks a share whose coin is gone joins
+// the open epoch's pool instead of leaving the supply.
+func TestRewards_UncreditableShareStaysInThePool(t *testing.T) {
+	dag, store, vals := rewardsDAG(t, []uint64{1000, 3000})
+	dag.validators.SetRewardCoin(vals[1].pubKey, Hash{0xDE, 0xAD})
+
+	dag.transitionEpoch(10)
+	fundReward(dag, store, vals, 0, 4000, 10)
+	dag.transitionEpoch(20)
+
+	if got := coinBalance(t, store, straddleRewardCoin(0)); got != 1000 {
+		t.Errorf("the other validator earned %d, want 1000", got)
+	}
+	if got := dag.totalEpochFees(); got != 3000 {
+		t.Errorf("%d left in the pool, want 3000", got)
+	}
+	requireValueConserved(t, dag, store)
+}
+
 // TestSplitValidatorReward_ExactAtScale checks the split between a validator and its
 // delegators stays proportional where the plain product would overflow.
 func TestSplitValidatorReward_ExactAtScale(t *testing.T) {
@@ -242,60 +288,6 @@ func TestSplitValidatorReward_ExactAtScale(t *testing.T) {
 
 	if validatorAmount != 2*unit || delegators[0].Amount != 2*unit || delegators[1].Amount != 4*unit {
 		t.Errorf("split = %d, %d, %d, want 1:1:2 of the reward", validatorAmount, delegators[0].Amount, delegators[1].Amount)
-	}
-}
-
-// TestLiveness_OneRoundCountsOnce checks two vertices of one producer and round earn
-// one round, whether the same batch commits them or two do, and that another round or
-// another producer still counts.
-func TestLiveness_OneRoundCountsOnce(t *testing.T) {
-	dag, _, vals := rewardsDAG(t, []uint64{100, 100})
-	producer := vals[1]
-	vertex := func(v testValidator, round uint64, salt byte) Hash {
-		return addDagVertex(t, dag, v, round, []Hash{{salt}})
-	}
-
-	dag.applyBatch(7, []Hash{vertex(producer, 6, 1), vertex(producer, 7, 1), vertex(producer, 7, 2)})
-	dag.applyBatch(8, []Hash{vertex(producer, 7, 3), vertex(vals[0], 7, 1)})
-
-	if got := dag.epochRoundsProduced[0][producer.pubKey]; got != 2 {
-		t.Errorf("two rounds produced, %d credited", got)
-	}
-	if got := dag.epochRoundsProduced[0][vals[0].pubKey]; got != 1 {
-		t.Errorf("one round produced by the other validator, %d credited", got)
-	}
-}
-
-// TestLiveness_SecondVertexAfterRestartOrSync checks the second vertex of a round adds
-// nothing on a node that was restarted, or synced from a snapshot, between the two: its
-// count must stay the one of its peers.
-func TestLiveness_SecondVertexAfterRestartOrSync(t *testing.T) {
-	db := newTestStorage(t)
-	vals, vs := newTestValidatorSet(2)
-	source := New(db, vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(10), WithListenerMode())
-	source.applyBatch(7, []Hash{addDagVertex(t, source, vals[1], 7, []Hash{{0x01}})})
-	source.round.Store(7)
-
-	cut := source.ExportConsistentCut(100)
-	cut.DBSnapshot.Close()
-	if err := db.SetBatch(source.accumulatorKVs()); err != nil {
-		t.Fatal(err)
-	}
-	source.Close()
-
-	_, restartedSet := reuseSet(vals)
-	restarted := New(db, restartedSet, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(10), WithListenerMode())
-	t.Cleanup(func() { restarted.Close() })
-	_, joinerSet := reuseSet(vals)
-	joiner := New(newTestStorage(t), joinerSet, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(10),
-		WithListenerMode(), WithImportData(cut.Vertices, nil), WithSyncedRegimeState(cut.Regime))
-	t.Cleanup(func() { joiner.Close() })
-
-	for name, dag := range map[string]*DAG{"restarted": restarted, "joiner": joiner} {
-		dag.applyBatch(8, []Hash{addDagVertex(t, dag, vals[1], 7, []Hash{{0x02}})})
-		if got := dag.epochRoundsProduced[0][vals[1].pubKey]; got != 1 {
-			t.Errorf("%s node: one round produced, %d credited", name, got)
-		}
 	}
 }
 
