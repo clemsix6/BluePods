@@ -3,6 +3,8 @@ package consensus
 import (
 	"strings"
 	"testing"
+
+	"BluePods/internal/genesis"
 )
 
 // TestGasBudget_StopsThePod runs the same call under a budget it exceeds and under
@@ -80,6 +82,34 @@ func TestGasBudget_OutOfBoundsRefused(t *testing.T) {
 				if verdict := rig.commit(t, rig.sign(call)); !verdict.Success {
 					t.Fatalf("max_gas %d is within bounds, got %+v", budget, verdict)
 				}
+			}
+		})
+	}
+}
+
+// TestGasBudget_CallWithoutObjectsPaysForEveryNode sends calls whose references say
+// nothing of who runs them: none at all, or only a domain name. The first runs on every
+// node, holder or not, so it pays its whole budget like any call that does.
+func TestGasBudget_CallWithoutObjectsPaysForEveryNode(t *testing.T) {
+	const funded, budget = 500_000, 2000
+
+	key, owner := newAccount(t)
+	gas := Hash{0xF4}
+
+	for name, mutable := range map[string][]genesis.ObjectRefData{
+		"no reference":  nil,
+		"a domain name": {{Domain: "some.name"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, holds := range []bool{true, false} {
+				rig := newCommitRig(t, holds)
+				rig.fund(gas, owner, funded)
+
+				rig.commit(t, rig.sign(rigTx{key: key, fn: "nothing", gasCoin: gas[:], mutable: mutable, maxGas: budget}))
+				if paid := funded - rigBalance(t, rig, gas); paid != budget*DefaultFeeParams().GasPrice {
+					t.Errorf("holder=%v: paid %d for a budget of %d", holds, paid, budget)
+				}
+				rig.requireConserved(t, funded, gas)
 			}
 		})
 	}
