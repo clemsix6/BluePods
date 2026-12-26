@@ -322,6 +322,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 	// is out of this task's scope), so the point of wiring it symmetrically is
 	// that fixing that panic cannot silently resurrect a divergent node class.
 	n.initAggregation(validators)
+	n.dag.Start()
 
 	return nil
 }
@@ -377,6 +378,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
+	n.dag.Start()
 
 	return nil
 }

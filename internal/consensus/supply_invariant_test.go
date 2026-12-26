@@ -210,12 +210,8 @@ func assertSupplyInvariant(t *testing.T, db *storage.Storage, st *state.State) {
 
 	var coinSum, feeSum uint64
 
-	err := db.Iterate(func(key, value []byte) error {
-		if len(key) != 32 {
-			return nil // skip consensus/meta keys
-		}
-
-		obj := types.GetRootAsObject(value, 0)
+	err := state.IterateObjects(db, func(_ [32]byte, data []byte) error {
+		obj := types.GetRootAsObject(data, 0)
 		if content := obj.ContentBytes(); len(content) >= 8 {
 			coinSum += binary.LittleEndian.Uint64(content[:8])
 		}
