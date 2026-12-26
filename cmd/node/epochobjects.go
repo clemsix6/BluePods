@@ -32,14 +32,22 @@ func (n *Node) attests(id [32]byte, replication uint16) bool {
 		return true
 	}
 
+	return slices.Contains(n.formerHolders(id, replication), n.myPubkey())
+}
+
+// formerHolders returns the validators that held an object in the epoch before.
+func (n *Node) formerHolders(id [32]byte, replication uint16) []consensus.Hash {
 	epoch := n.dag.Epoch()
 	if epoch == 0 {
-		return false
+		return nil
 	}
 
 	previous, ok := n.dag.HoldersForEpoch(epoch - 1)
+	if !ok {
+		return nil
+	}
 
-	return ok && slices.Contains(attest.ComputeHolders(previous, id, int(replication)), n.myPubkey())
+	return attest.ComputeHolders(previous, id, int(replication))
 }
 
 // startObjectScan starts the search, in the background, for the objects the given
@@ -177,6 +185,29 @@ func (n *Node) adoptObject(ctx context.Context, previous *consensus.ValidatorSet
 		n.state.SetObject(data)
 		events.ObjectAdopted(id, version)
 	})
+}
+
+// fetchFromFormerHolder returns the copy of an object that one of its holders of the epoch
+// before still has at the committed version, or nil. It lets a client read the object
+// while those that replace them are getting their copy.
+func (n *Node) fetchFromFormerHolder(id [32]byte, request []byte) []byte {
+	version, replication, tracked := n.dag.TrackedObject(id)
+	if !tracked {
+		return nil
+	}
+
+	for _, holder := range n.formerHolders(id, replication) {
+		if holder == n.myPubkey() {
+			continue
+		}
+
+		data := n.requestObjectFrom(context.Background(), holder, request)
+		if isObject(data, id) && types.GetRootAsObject(data, 0).Version() >= version {
+			return data
+		}
+	}
+
+	return nil
 }
 
 // attestedHash asks every holder what it holds under the given ID and version, and

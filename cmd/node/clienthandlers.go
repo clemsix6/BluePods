@@ -292,8 +292,8 @@ func copyHash(hash []byte) []byte {
 
 // handleGetObject answers an object read. A local-only probe replies strictly
 // from local state. A routed read trusts the local copy only when this node
-// currently holds the object; otherwise it probes the holders, which carry the
-// object's current version, and never serves a possibly-stale local copy.
+// currently holds the object, or still has it at its committed version; otherwise it
+// probes the holders, and never serves a possibly-stale local copy.
 func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 	req, err := network.DecodeGetObject(data)
 	if err != nil {
@@ -308,12 +308,12 @@ func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 		return encodeObjectResp(local), nil
 	}
 
-	// A routed read trusts the local copy only when this node currently holds the
-	// object (or the object is a singleton every validator holds). A node that has
-	// lost holdership keeps its copy lazily past epoch transitions, so that copy
-	// can lag the holders after an ownership change. In that case the holders carry
-	// the truth and are probed for the current version.
-	if local != nil && n.holdsObjectLocally(req.ObjectID, local) {
+	// A routed read trusts the local copy when this node currently holds the object (or
+	// the object is a singleton every validator holds). A node that has lost holdership
+	// keeps its copy lazily past epoch transitions, so that copy can lag the holders
+	// after an ownership change: it is trusted only at the committed version. Those that
+	// replace this node may not have theirs yet.
+	if local != nil && (n.holdsObjectLocally(req.ObjectID, local) || n.hasCurrentCopy(req.ObjectID)) {
 		return encodeObjectResp(local), nil
 	}
 
@@ -364,7 +364,8 @@ func encodeObjectResp(data []byte) []byte {
 
 // fetchObjectFromHolder fetches an object from one of its computed holders over
 // the persistent QUIC mesh. It asks each holder for the object locally (the
-// remote handler returns not-found rather than re-routing), preventing cascades.
+// remote handler returns not-found rather than re-routing), preventing cascades. Those of
+// the epoch before are asked when none of the current ones has it.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	if n.rendezvous == nil || n.dag == nil {
 		return nil
@@ -384,7 +385,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 		}
 	}
 
-	return nil
+	return n.fetchFromFormerHolder(id, reqBytes)
 }
 
 // isObject reports whether data is a well-formed object with the given ID. A holder's
