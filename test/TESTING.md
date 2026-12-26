@@ -217,10 +217,10 @@ network layer. Nothing in the node binary knows about it. Between two lies the
 `Liar` signs the vertex expected of it at each round, so a scenario measures a
 lying validator and not a missing one.
 
-`Forge` signs any vertex, `Send` and `SendTo` deliver it to all nodes or to one,
-and `Graft` ties it to the rounds in progress through a private chain, which is how
-an old or orphan vertex gets into the history honest nodes commit. A node refuses
-a vertex whose bytes are not in the one form it writes, whatever the vertex says:
+`Forge` signs any vertex, and `Graft` ties it to the rounds in progress through a
+private chain, which is how an old or orphan vertex gets into the history honest
+nodes commit. A node refuses a vertex whose bytes are not in the one form it
+writes, whatever the vertex says:
 `forge.go` is the only file that knows that form, and `TestForge` fails when it
 no longer matches the node's.
 
@@ -256,7 +256,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) Impersonate(i) *Liar` | Replace node `i` with a validator that signs what the test tells it to |
-| `(*Liar) Forge(round, parents...) Forged` / `Send(v...)` / `SendTo(i, v...)` / `Graft(root) Forged` | Sign any vertex, deliver it, or tie it to the rounds in progress |
+| `(*Liar) Forge(round, parents...) Forged` / `Graft(root) Forged` | Sign any vertex, and tie it to the rounds in progress |
 | `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
