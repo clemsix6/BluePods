@@ -4,6 +4,7 @@ package main
 type cout struct {
 	Instr, Blocs, Vars, Prof, Octets, Appels, Virgules, Charges int
 	Phi                                                         int // Phi compte, pour chaque bloc où plusieurs chemins se rejoignent, les variables écrites dedans
+	Boucles, Poids                                              int // Boucles est la plus grande profondeur de boucles, Poids la somme sur les blocs des boucles qui les entourent
 	Valeurs                                                     int // Valeurs compte les instructions qui rendent une valeur nouvelle
 }
 
@@ -101,6 +102,14 @@ func (m *module) lisCorps(l *lecteur, fin int, f *fonction) {
 			f.c.Blocs++
 			pile = append(pile, cadre{op: op, mort: haut.mort, ecrit: map[uint32]bool{}, rend: rend})
 			f.c.Prof = max(f.c.Prof, len(pile))
+			b := 0
+			for _, c := range pile {
+				if c.op == 0x03 {
+					b++
+				}
+			}
+			f.c.Boucles = max(f.c.Boucles, b)
+			f.c.Poids += 1 + b
 			if op != 0x02 && !haut.mort {
 				nouveau(op == 0x03)
 			}

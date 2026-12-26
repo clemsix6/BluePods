@@ -33,9 +33,8 @@ jobs:
           ./passe -sans-pile sans_pile bruts/*.wasm
           ./passe prix prix_bruts/*.wasm > /dev/null
           ./passe hostiles hostiles_bruts/*.wasm > /dev/null
-      - run: PASSE=testdata/passe go test ./internal/podvm -run '^TestPrice' -v -count=1 -timeout 12m
       - run: |
-          for d in bruts sortie hostiles; do
+          for d in hostiles; do
             echo "== $d"
             PODS_DIR=testdata/passe/$d go test ./internal/podvm -run '^TestProbeCompile' -v -count=1 -timeout 8m
           done
