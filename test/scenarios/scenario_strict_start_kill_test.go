@@ -18,6 +18,7 @@ func TestScenarioStrictStartKill(t *testing.T) {
 	const victim = 4
 
 	c := harness.NewCluster(t, 5)
+	dumpDAGOnFailure(t, c)
 	cli := c.Client(0)
 	w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 5_000_000)
 
