@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/types"
 )
 
@@ -24,10 +24,10 @@ import (
 // fresh buffer, restoring the previous default on test cleanup. internal/logger
 // also routes through slog.Default(), so the buffer carries both plain log lines
 // (Info/Warn) and typed event records; eventsNamed filters for the latter.
-func captureEvents(t *testing.T) *bytes.Buffer {
+func captureEvents(t *testing.T) *eventstest.Buffer {
 	t.Helper()
 
-	var buf bytes.Buffer
+	var buf eventstest.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
@@ -38,7 +38,7 @@ func captureEvents(t *testing.T) *bytes.Buffer {
 // eventsNamed decodes one JSON object per captured line and returns those whose
 // reserved events.Key attribute equals name, in emission order. Non-event log
 // lines (no events.Key attribute) are silently skipped.
-func eventsNamed(t *testing.T, buf *bytes.Buffer, name string) []map[string]any {
+func eventsNamed(t *testing.T, buf *eventstest.Buffer, name string) []map[string]any {
 	t.Helper()
 
 	var out []map[string]any
@@ -63,7 +63,7 @@ func eventsNamed(t *testing.T, buf *bytes.Buffer, name string) []map[string]any 
 // assertSingleTxCommitted asserts exactly one tx.committed event was captured,
 // carrying the given round/success/reason and naming vertexHash — the
 // propagation this task threads through executeTx as its new last parameter.
-func assertSingleTxCommitted(t *testing.T, buf *bytes.Buffer, round uint64, success bool, reason string, vertexHash Hash) {
+func assertSingleTxCommitted(t *testing.T, buf *eventstest.Buffer, round uint64, success bool, reason string, vertexHash Hash) {
 	t.Helper()
 
 	recs := eventsNamed(t, buf, events.EvTxCommitted)
@@ -95,7 +95,7 @@ func buildATXWithOneProof(t *testing.T, funcName string) []byte {
 	builder := flatbuffers.NewBuilder(512)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -289,7 +289,7 @@ func TestExecuteTx_EmitsTxCommitted_FeeRejected(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	atxBytes := buildFeeTestATX(t, sender, gasCoinID, 50, nil) // max_gas=50 < MinGas=100
@@ -313,7 +313,7 @@ func TestExecuteTx_EmitsTxCommitted_Ownership(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	owner := Hash{0x02}
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
@@ -342,6 +342,7 @@ func TestExecuteTx_EmitsTxCommitted_NonHolderSkip(t *testing.T) {
 	dag.isHolder = func(objectID [32]byte, replication uint16) bool { return false }
 
 	otherObj := Hash{0x20}
+	dag.tracker.trackObject(otherObj, 0, 50, 0, keyRootKind, Hash{})
 	atxBytes := buildTestATXWithObjects(t, "test_func",
 		[]objectRef{{id: otherObj, version: 0}},
 		[]testObject{{id: otherObj, replication: 50}},
@@ -433,7 +434,7 @@ func TestDeductFees_EmitsFeesDeducted_Covered(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -477,7 +478,7 @@ func TestDeductFees_EmitsFeesDeducted_Partial(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 10, sender, 0)) // far below the fee
 

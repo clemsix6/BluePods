@@ -46,25 +46,13 @@ type ObjectTrackerEntry struct {
 // bookkeeping from committed transactions. Persisted to Pebble with "t:"
 // prefix. Replaces the in-memory versionTracker.
 type objectTracker struct {
-	db *storage.Storage // db is the underlying Pebble storage
+	db *storage.Ledger // db is the ledger entries are stored in
 }
 
-// newObjectTracker creates an object tracker backed by the given storage.
+// newObjectTracker creates an object tracker backed by the given storage. It
+// writes through the ledger, so a round's effects land whole or not at all.
 func newObjectTracker(db *storage.Storage) *objectTracker {
-	return &objectTracker{db: db}
-}
-
-// checkAndUpdate verifies expected versions and increments mutable objects.
-// Returns true if all versions match, false if conflict detected.
-func (ot *objectTracker) checkAndUpdate(tx *types.Transaction) bool {
-	if !ot.checkVersions(tx) {
-		logger.Debug("version check failed")
-		return false
-	}
-
-	ot.incrementMutableObjects(tx)
-
-	return true
+	return &objectTracker{db: db.Ledger()}
 }
 
 // checkVersions verifies all object versions match expected values.
@@ -124,10 +112,14 @@ func (ot *objectTracker) checkRefList(tx *types.Transaction, mutable bool) bool 
 	return true
 }
 
-// incrementMutableObjects increments version for each mutable object,
-// preserving its existing parent reference. An object's parent changes only
-// through setParent, never as a side effect of a version bump.
-func (ot *objectTracker) incrementMutableObjects(tx *types.Transaction) {
+// advanceVersions moves each mutable object one past the version the transaction
+// declares, preserving its existing parent reference. The caller has already
+// matched the declared versions against the tracker (checkVersions). Counting
+// from the declared version, as the state layer does for the stored body, keeps
+// the two in step even when a transaction names the same object twice. An
+// object's parent changes only through setParent, never as a side effect of a
+// version bump.
+func (ot *objectTracker) advanceVersions(tx *types.Transaction) {
 	var ref types.ObjectRef
 
 	for i := 0; i < tx.MutableRefsLength(); i++ {
@@ -147,11 +139,10 @@ func (ot *objectTracker) incrementMutableObjects(tx *types.Transaction) {
 		var objectID Hash
 		copy(objectID[:], idBytes)
 
-		version := ot.getVersion(objectID)
 		replication := ot.getReplication(objectID)
 		fees := ot.getFees(objectID)
 		kind, parent, _ := ot.getParent(objectID)
-		ot.trackObject(objectID, version+1, replication, fees, kind, parent)
+		ot.trackObject(objectID, ref.Version()+1, replication, fees, kind, parent)
 	}
 }
 
@@ -341,7 +332,18 @@ func (ot *objectTracker) deleteObject(objectID Hash) {
 func (ot *objectTracker) Export() []ObjectTrackerEntry {
 	var entries []ObjectTrackerEntry
 
-	_ = ot.db.IteratePrefix(trackerKeyPrefix, func(key, value []byte) error {
+	_ = ot.each(func(entry ObjectTrackerEntry) error {
+		entries = append(entries, entry)
+		return nil
+	})
+
+	return entries
+}
+
+// each calls fn for every tracked object, in ID order. It stops at the first error
+// fn returns, and returns it.
+func (ot *objectTracker) each(fn func(entry ObjectTrackerEntry) error) error {
+	return ot.db.IteratePrefix(trackerKeyPrefix, func(key, value []byte) error {
 		if len(key) != len(trackerKeyPrefix)+32 || len(value) < 10 {
 			return nil
 		}
@@ -368,12 +370,8 @@ func (ot *objectTracker) Export() []ObjectTrackerEntry {
 			entry.ChildCount = binary.LittleEndian.Uint32(value[51:55])
 		}
 
-		entries = append(entries, entry)
-
-		return nil
+		return fn(entry)
 	})
-
-	return entries
 }
 
 // Import loads tracker entries from snapshot data, writing each entry's

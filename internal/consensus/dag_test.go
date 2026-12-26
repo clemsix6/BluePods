@@ -57,6 +57,10 @@ func newTestValidator() testValidator {
 // testSystemPod is a dummy system pod hash for testing.
 var testSystemPod = Hash{0x01, 0x02, 0x03}
 
+// testSender signs the transactions of tests that do not care who does. It is not a
+// small-order key, which the shape gate refuses.
+var testSender = Hash{0xA0}
+
 // newTestValidatorSet creates n test validators and returns their set.
 func newTestValidatorSet(n int) ([]testValidator, *ValidatorSet) {
 	validators := make([]testValidator, n)

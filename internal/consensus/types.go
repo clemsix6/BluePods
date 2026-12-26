@@ -52,10 +52,10 @@ const (
 	FailVersion FailReason = 1 // FailVersion is a version conflict on a referenced object
 	FailFee     FailReason = 2 // FailFee is a missing, unowned, or underfunded gas coin, or below min_gas
 	FailOwner   FailReason = 3 // FailOwner is a mutable-ref ownership mismatch
-	FailAuth    FailReason = 4 // FailAuth is a failed proof, signature, or hash check
+	FailAuth    FailReason = 4 // FailAuth is a failed proof, signature, or hash check, or a refused validator registration
 	FailRevert  FailReason = 5 // FailRevert is a pod execution error
 	FailExpired FailReason = 6 // FailExpired is an expired or unbounded sponsored transaction
-	FailOps     FailReason = 7 // FailOps is a rejected declared-operation list, a declared deletion of a parented object, or a transaction the commit-path shape gate refuses before any state touch
+	FailOps     FailReason = 7 // FailOps is a rejected declared-operation list, a declared deletion of a parented object or outside global execution, or a transaction the commit-path shape gate refuses before any state touch
 )
 
 // String returns a short human-readable label for the reason.
@@ -85,6 +85,7 @@ func (r FailReason) String() string {
 // CommittedTx represents a finalized transaction from the DAG.
 type CommittedTx struct {
 	Hash     Hash       // Hash is the transaction hash
+	Round    uint64     // Round is the committed round that decided the transaction
 	Success  bool       // Success is true if executed, false if it failed
 	Reason   FailReason // Reason explains a failure; FailNone on success
 	Function string     // Function is the function name (e.g., "register_validator")

@@ -73,9 +73,6 @@ func (n *Node) runValidator() error {
 	// Connect to existing validators from snapshot to form mesh network
 	n.connectToExistingValidators()
 
-	// Start processing committed transactions
-	go n.processCommitted()
-
 	// Register as validator by sending raw tx to bootstrap
 	if err := n.registerAsValidator(); err != nil {
 		return fmt.Errorf("register validator:\n%w", err)
@@ -122,9 +119,6 @@ func (n *Node) runListener() error {
 	if err := n.performSync(peer, false); err != nil {
 		return fmt.Errorf("sync failed:\n%w", err)
 	}
-
-	// Process committed transactions
-	go n.processCommitted()
 
 	return n.serve()
 }
@@ -217,9 +211,7 @@ func (n *Node) performSync(peer *network.Peer, asValidator bool) error {
 	// The mark is written strictly after the gate, so the directory a REFUSED
 	// join leaves behind — the source's snapshot, already applied here — stays
 	// foreign and faces the gate again on the next start.
-	if err := consensus.MarkStateAdopted(n.storage); err != nil {
-		return fmt.Errorf("mark state adopted:\n%w", err)
-	}
+	n.dag.AdoptState()
 
 	logger.Info("sync complete", "round", n.dag.Round())
 	events.SyncCompleted(n.dag.Round())
@@ -309,6 +301,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (synced-listener construction site). A listener
 	// commits the ordered log too, so it needs active recovery for liveness.
@@ -327,6 +320,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 	// is out of this task's scope), so the point of wiring it symmetrically is
 	// that fixing that panic cannot silently resurrect a divergent node class.
 	n.initAggregation(validators)
+	n.dag.Start()
 
 	return nil
 }
@@ -369,6 +363,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (synced-validator construction site).
 	n.dag.SetVertexFetcher(n.newVertexFetcher())
@@ -381,6 +376,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
+	n.dag.Start()
 
 	return nil
 }

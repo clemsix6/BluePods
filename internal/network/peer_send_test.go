@@ -95,66 +95,89 @@ func TestPeerSendDoesNotBlockOnStalledReceiver(t *testing.T) {
 	}
 }
 
-// TestBroadcastCostsOneTimeoutNotOnePerStalledPeer asserts a fan-out to several
-// stalled peers costs about one send timeout, not one per peer.
-//
-// Each peer's Send is bounded on its own, but a serial fan-out adds those bounds
-// up, so the caller pays sendStreamTimeout times the number of peers that are not
-// keeping up. The mesh calls this from the client's own request goroutine
-// (handleSubmitTx gossips the transaction inline), where the sum overran the
-// client's request deadline while each individual send was well inside its bound.
-// The peers are independent, so the fan-out is bounded by the slowest of them.
-func TestBroadcastCostsOneTimeoutNotOnePerStalledPeer(t *testing.T) {
-	const stalledPeers = 3
+// connectClosedPeer connects to n a peer that accepts no message at all: it grants no
+// unidirectional stream, which any peer is free to do. It returns n's side of the
+// connection.
+func connectClosedPeer(t *testing.T, n *Node) *Peer {
+	t.Helper()
 
-	sender, err := NewNode(Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+	closed := startTestNode(t)
+	config := closed.quicConfig.Clone()
+	config.MaxIncomingUniStreams = -1
+
+	conn, err := Dial(context.Background(), n.Addr(), closed.tlsConfig, config)
 	if err != nil {
-		t.Fatalf("create sender: %v", err)
+		t.Fatalf("connect the closed peer: %v", err)
+	}
+	t.Cleanup(func() { conn.CloseWithError(0, "") })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for n.GetPeer(closed.PublicKey()) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the closed peer never joined the mesh")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
-	if err := sender.Start(); err != nil {
-		t.Fatalf("start sender: %v", err)
+	return n.GetPeer(closed.PublicKey())
+}
+
+// TestGossip_WaitsForNoPeer asserts that a peer accepting no message neither slows the
+// caller nor keeps the message from the others. The callers are the production loop, the
+// relay and the requests of clients.
+func TestGossip_WaitsForNoPeer(t *testing.T) {
+	source, listening := startTestNode(t), startTestNode(t)
+
+	received := make(chan string, 2)
+	listening.OnMessage(func(_ *Peer, data []byte) { received <- string(data) })
+	if _, err := source.Connect(listening.Addr()); err != nil {
+		t.Fatalf("connect: %v", err)
 	}
-	defer sender.Close()
+	connectClosedPeer(t, source)
 
-	for i := 0; i < stalledPeers; i++ {
-		receiver, err := NewNode(Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
-		if err != nil {
-			t.Fatalf("create receiver %d: %v", i, err)
-		}
-
-		if err := receiver.Start(); err != nil {
-			t.Fatalf("start receiver %d: %v", i, err)
-		}
-		defer receiver.Close()
-
-		peer, err := sender.Connect(receiver.Addr())
-		if err != nil {
-			t.Fatalf("connect receiver %d: %v", i, err)
-		}
-
-		saturateStreamCredit(t, peer)
+	sends := map[string]func(data []byte){
+		"gossip":    func(data []byte) { source.Gossip(data, 2) },
+		"broadcast": func(data []byte) { source.Broadcast(data) },
 	}
 
-	done := make(chan time.Duration, 1)
-	go func() {
+	for name, send := range sends {
 		start := time.Now()
-		_ = sender.Broadcast([]byte("vertex"))
-		done <- time.Since(start)
-	}()
-
-	// One timeout plus slack: two would already mean the bounds are being added up.
-	bound := sendStreamTimeout + sendStreamTimeout/2
-
-	select {
-	case d := <-done:
-		if d > bound {
-			t.Fatalf("broadcast over %d stalled peers took %v, want at most %v (one send timeout, not one per peer)",
-				stalledPeers, d, bound)
+		send([]byte(name))
+		if took := time.Since(start); took > sendStreamTimeout/4 {
+			t.Errorf("%s took %v because of a peer that accepts nothing", name, took)
 		}
 
-	case <-time.After(sendStreamTimeout*stalledPeers + 5*time.Second):
-		t.Fatalf("broadcast over %d stalled peers never returned", stalledPeers)
+		select {
+		case got := <-received:
+			if got != name {
+				t.Errorf("received %q, want %q", got, name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("the other peer never received the %s", name)
+		}
+	}
+}
+
+// TestGossip_KeepsLittleForAPeerThatAcceptsNothing asserts that what waits for such a
+// peer is bounded however much is gossiped, and given up in the end.
+func TestGossip_KeepsLittleForAPeerThatAcceptsNothing(t *testing.T) {
+	source := startTestNode(t)
+	peer := connectClosedPeer(t, source)
+
+	for range 3 * maxPendingSends {
+		source.Broadcast([]byte("vertex"))
+	}
+
+	if waiting := peer.pending.Load(); waiting == 0 || waiting > maxPendingSends {
+		t.Errorf("%d messages wait for the peer, want some and at most %d", waiting, maxPendingSends)
+	}
+
+	deadline := time.Now().Add(sendStreamTimeout + 5*time.Second)
+	for peer.pending.Load() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d messages still wait for a peer that accepts nothing", peer.pending.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

@@ -166,6 +166,11 @@ func (d *DAG) applyRegimeState(blob []byte) {
 	// accumulators.
 	d.readEpochAccumulators(rest)
 
+	// None of this is on this node's disk yet, and an ordinary round only rewrites
+	// what it changes: the first round committed here must take the whole state with
+	// its cursor, or a restart would resume the cursor in the genesis epoch.
+	d.regimeDirty = true
+
 	// Publish the synced quad. This runs at construction, in the options loop
 	// (see WithSyncedRegimeState), strictly before the commit loop or any
 	// other goroutine starts, so there is nothing to race.

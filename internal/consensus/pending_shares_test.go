@@ -271,8 +271,8 @@ func TestPendingShares_RegistrationNamesAtOnce(t *testing.T) {
 	key := testRegistrationBLSKey(t, newcomer.pubKey)
 	atx := buildRegisterATX(t, newcomer.pubKey, testSystemPod, "quic://newcomer:9090",
 		key.PublicKeyBytes(), key.ProveKeyPossession(newcomer.pubKey))
-	if !dag.handleRegisterValidator(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil), 1) {
-		t.Fatal("setup: the registration was refused")
+	if reason := dag.handleRegisterValidator(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil), 1); reason != "" {
+		t.Fatalf("setup: the registration was refused: %s", reason)
 	}
 
 	deadline := time.Now().Add(livenessTimeout / 2)

@@ -50,14 +50,28 @@ func EncodeRegisterValidatorArgs(quicAddr, blsPubkey, blsPoP []byte, rewardCoin 
 	return buf
 }
 
+// MaxAddressLength is the longest network address a validator may publish, in bytes.
+// It fits the longest domain name and a port. Every node keeps the address of every
+// validator, and a validator record is persisted with a bounded address length.
+const MaxAddressLength = 260
+
 // DecodeRegisterValidatorArgs decodes register_validator arguments from Borsh
 // format. Returns the QUIC address, the claimed BLS public key, and the proof of
-// possession behind it. Returns empty/nil values if data is malformed; a field
-// absent from the args decodes as nil, and a nil proof is what makes a claimed
-// key unverifiable, hence refused at commit.
-func DecodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP []byte) {
-	quicAddr, blsPubkey, blsPoP, _ = decodeRegisterValidatorArgs(data)
-	return quicAddr, blsPubkey, blsPoP
+// possession behind it. ok is false unless the args are exactly what
+// EncodeRegisterValidatorArgs writes: the three fields, whole, then nothing or a
+// reward coin. An empty address, key or proof still decodes: whether
+// it may register is for the commit path to say.
+func DecodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP []byte, ok bool) {
+	quicAddr, blsPubkey, blsPoP, rewardCoin := decodeRegisterValidatorArgs(data)
+
+	fields := 4 + len(quicAddr) + 4 + len(blsPubkey) + 4 + len(blsPoP)
+	if rewardCoin != nil {
+		fields += 4 + len(rewardCoin)
+	}
+
+	coinOK := rewardCoin == nil || len(rewardCoin) == 32
+
+	return quicAddr, blsPubkey, blsPoP, blsPoP != nil && coinOK && len(data) == fields
 }
 
 // DecodeRegisterValidatorRewardCoin decodes the optional reward-coin designation
@@ -79,45 +93,47 @@ func DecodeRegisterValidatorRewardCoin(data []byte) (rewardCoin [32]byte, ok boo
 // register_validator args. Each field after the address is an independent Borsh
 // Vec<u8> (u32 length prefix + bytes); a missing field yields a nil slice.
 func decodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP, rewardCoin []byte) {
-	if len(data) < 4 {
+	addr, rest, ok := readBorshVec(data)
+	if !ok {
 		return "", nil, nil, nil
 	}
+	quicAddr = string(addr)
 
-	quicLen := binary.LittleEndian.Uint32(data[0:4])
-	if len(data) < int(4+quicLen) {
-		return "", nil, nil, nil
-	}
-	quicAddr = string(data[4 : 4+quicLen])
-
-	offset := 4 + quicLen
-	blsPubkey, offset, ok := readBorshVec(data, offset)
+	blsPubkey, rest, ok = readBorshVec(rest)
 	if !ok {
 		return quicAddr, nil, nil, nil
 	}
 
-	blsPoP, offset, ok = readBorshVec(data, offset)
+	blsPoP, rest, ok = readBorshVec(rest)
 	if !ok {
 		return quicAddr, blsPubkey, nil, nil
 	}
 
-	rewardCoin, _, _ = readBorshVec(data, offset)
+	rewardCoin, _, _ = readBorshVec(rest)
 	return quicAddr, blsPubkey, blsPoP, rewardCoin
 }
 
-// readBorshVec reads a Borsh Vec<u8> (u32 little-endian length + bytes) at offset.
-// It returns the bytes, the offset past the field, and ok=false when the field is
-// absent or truncated.
-func readBorshVec(data []byte, offset uint32) (value []byte, next uint32, ok bool) {
-	if uint32(len(data)) < offset+4 {
-		return nil, offset, false
+// readBorshVec reads a Borsh Vec<u8> (u32 little-endian length + bytes) from the
+// front of data. It returns the bytes, what follows them, and ok=false when the
+// field is absent or truncated. The declared length comes from a transaction
+// anyone can write, so it is compared to the bytes actually there before it
+// slices or allocates anything, in a type no u32 can overflow.
+func readBorshVec(data []byte) (value, rest []byte, ok bool) {
+	const prefix = 4
+
+	if len(data) < prefix {
+		return nil, nil, false
 	}
 
-	length := binary.LittleEndian.Uint32(data[offset : offset+4])
-	if uint32(len(data)) < offset+4+length {
-		return nil, offset, false
+	length := uint64(binary.LittleEndian.Uint32(data))
+	data = data[prefix:]
+
+	if uint64(len(data)) < length {
+		return nil, nil, false
 	}
 
 	value = make([]byte, length)
-	copy(value, data[offset+4:offset+4+length])
-	return value, offset + 4 + length, true
+	copy(value, data)
+
+	return value, data[length:], true
 }

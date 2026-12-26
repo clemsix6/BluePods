@@ -94,7 +94,13 @@ func (d *DAG) commitNextRound() bool {
 		return false
 	}
 
+	// From here to the cursor, everything the round writes lands at once. A round
+	// that turns out to be stalled has written nothing.
+	d.store.ledger.Begin()
+
 	if status.kind == anchorCommit && !d.commitAnchorBatch(round, status.anchor) {
+		d.store.ledger.Commit()
+
 		// Anchor decided, but its causal history is not fully local. Gossip and the
 		// pending buffer retry passively; after two consecutive stalled ticks, ask
 		// mesh peers for the missing ancestry.
@@ -108,6 +114,7 @@ func (d *DAG) commitNextRound() bool {
 
 	d.clearStall()
 	d.advanceCommitCursor(round)
+	d.store.ledger.Commit()
 	d.setIndexFrontier(round)
 	return true
 }
@@ -245,13 +252,11 @@ func (d *DAG) fetchMissing(hashes []Hash) {
 }
 
 // advanceCommitCursor moves the persisted commit cursor past the decided round and,
-// when that round is an epoch boundary, transitions the epoch and persists the new
-// epoch state atomically WITH the cursor in one batch. Bundling them closes the crash
-// window where a cursor advanced past the boundary would be restored beside a stale
-// holder set (cursor says epoch k, holders say k-1). Off a boundary the epoch state
-// is unchanged, so the cursor is written alone. A crash before the batch leaves the
-// old cursor and old epoch state; the decided round's committed vertices are already
-// flagged, so re-deciding it yields an empty (idempotent) batch and re-transitions.
+// when that round is an epoch boundary, transitions the epoch. It runs inside the
+// ledger round commitNextRound opened, so the cursor lands together with everything
+// the round changed: a crash leaves either the old cursor and the old state, or both
+// new ones, never a cursor in epoch k beside the holders of k-1. Off a boundary the
+// epoch state is unchanged, so it is not rewritten.
 func (d *DAG) advanceCommitCursor(round uint64) {
 	d.lastCommitted = round + 1
 
@@ -260,11 +265,12 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// collapsing to the founder's bare genesis self-stake. A committed bond or delegate
 	// off a boundary mutates the set on an ordinary round, so persisting it only at
 	// boundaries or on a regime change would lose those mutations across a restart.
-	live := d.liveValidatorsKV()
-
+	// It is encoded after the transition, which removes validators and restakes
+	// rewards: encoded before, a node restarting on the boundary would bring a
+	// removed validator back for good.
 	if d.isEpochBoundary(round) {
 		d.transitionEpoch(round)
-		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), live))
+		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV()))
 		d.regimeDirty = false
 		d.producedDirty = false
 		return
@@ -277,7 +283,7 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// would make the next freeze derive a different eligible set than the rest of
 	// the network.
 	if d.regimeDirty || d.producedDirty {
-		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), live))
+		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV()))
 		d.regimeDirty = false
 		d.producedDirty = false
 		return
@@ -288,7 +294,7 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// and per-validator liveness, and committed flags prevent re-deriving them by
 	// replay, so persisting them with the cursor keeps a restart's reward mint exact
 	// (C-2). The holder snapshots are unchanged here, so they are not rewritten.
-	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.accumulatorKVs(), live))
+	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.accumulatorKVs(), d.liveValidatorsKV()))
 }
 
 // commitAnchorBatch applies the anchor's causal batch in deterministic order and
@@ -513,23 +519,27 @@ func (d *DAG) collectRoundProofs(hashes []Hash) []*types.AttestedTransaction {
 				continue
 			}
 
-			// Mirror executeTx exactly: an ATX with a nil transaction returns
-			// before the proof check, and an ATX with no proofs skips it, so
-			// neither is part of the batch. Keeping these predicates identical
-			// keeps the verdict cursor aligned with the apply loop.
-			if atx.Transaction(nil) == nil {
-				continue
+			if reachesProofCheck(atx) {
+				atxs = append(atxs, atx)
 			}
-
-			if atx.ProofsLength() == 0 {
-				continue
-			}
-
-			atxs = append(atxs, atx)
 		}
 	}
 
 	return atxs
+}
+
+// reachesProofCheck reports whether executeTx gets as far as consuming a proof verdict
+// for atx. It mirrors executeTx exactly: a missing transaction, a refused shape and an
+// overfull wrapper all return before the proof check, and an ATX with no proofs skips
+// it. Keeping the predicates identical keeps the verdict cursor aligned with the apply
+// loop.
+func reachesProofCheck(atx *types.AttestedTransaction) bool {
+	tx := atx.Transaction(nil)
+	if tx == nil || atx.ProofsLength() == 0 {
+		return false
+	}
+
+	return validation.ValidateShape(tx) == nil && validation.ValidateWrapper(atx) == nil
 }
 
 // processTransactions handles committed transactions from a vertex. h is the
@@ -585,7 +595,36 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	funcName := string(tx.FunctionName())
 	logger.Debug("processing tx", "func", funcName)
 
-	// Verify BLS quorum proofs first (skip genesis/singletons/creates_objects with
+	// Shape gate: the rules every transaction must satisfy are re-checked here, on
+	// every node, through the very functions client ingress runs. Ingress binds
+	// polite clients only — a byzantine producer includes what it likes, and a forged
+	// submission arrives wrapped in an ATX — so the rules have to hold where every
+	// node agrees or they hold nowhere. It runs per transaction and never at vertex
+	// level: producers include gossiped transactions without validating them, so
+	// rejecting a whole vertex over one malformed body would hand any client a
+	// lever to get honest vertices dropped.
+	//
+	// Nothing is charged. No honest node would have accepted this shape, so it
+	// buys neither block space nor a version bump, and the sender's coin is not
+	// touched. That is also why the gate comes first: a refusal costs its author
+	// nothing, so it must not cost every node a round of signature checks.
+	if err := validation.ValidateShape(tx); err != nil {
+		logger.Warn("tx shape rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
+		return FeeSplit{}
+	}
+
+	// The wrapper is not signed, so an overfull one is refused like a bad proof:
+	// free of charge, and without recording the hash.
+	if err := validation.ValidateWrapper(atx); err != nil {
+		logger.Warn("tx wrapper rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailAuth)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+		return FeeSplit{}
+	}
+
+	// Verify BLS quorum proofs (skip genesis/singletons/creates_objects with
 	// no proofs). This runs before the commit-once guard on purpose: a proof or
 	// epoch failure depends on the attested-transaction wrapper (its proofs and
 	// attestation epoch), not on the inner transaction, so a client that recollects
@@ -616,27 +655,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
-	// Shape gate: the rules a declared-operation transaction must satisfy are
-	// re-checked here, on every node, through the very function client ingress
-	// runs. Ingress binds polite clients only — a byzantine producer includes
-	// what it likes, and a forged submission arrives wrapped in an ATX — so the
-	// exclusivity clauses and the operation bound have to hold where every node
-	// agrees or they hold nowhere. It runs per transaction and never at vertex
-	// level: producers include gossiped transactions without validating them, so
-	// rejecting a whole vertex over one malformed body would hand any client a
-	// lever to get honest vertices dropped.
-	//
-	// Nothing is charged. No honest node would have accepted this shape, so it
-	// buys neither block space nor a version bump, and the sender's coin is not
-	// touched. The gate sits after the proof verdict so the round's batch cursor
-	// stays aligned, and before every state touch below.
-	if err := validation.ValidateShape(tx); err != nil {
-		logger.Warn("tx shape rejected", "func", funcName, "error", err)
-		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
-		return FeeSplit{}
-	}
-
 	// Sponsored-transaction expiry: a sponsor bounds its exposure to a stale signed
 	// artifact with valid_until (in epochs). This runs before fee deduction so an
 	// expired sponsorship never charges the sponsor's coin. A non-sponsored tx is
@@ -654,18 +672,38 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// object creation, fees, and validator changes are never applied twice. The
 	// hash covers the mutable refs (with versions), so a legitimate retry against a
 	// newer version has a different hash and is not blocked.
-	if txCommit, ok := txCommitHash(tx); ok {
-		if d.tracker.wasCommitted(txCommit) {
-			logger.Debug("duplicate tx skipped", "func", funcName)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+	txCommit, hashed := txCommitHash(tx)
+	if hashed && d.tracker.wasCommitted(txCommit) {
+		logger.Debug("duplicate tx skipped", "func", funcName)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		return FeeSplit{}
+	}
+
+	// The versions are only checked here. They advance once every check a node can
+	// make without executing has passed: advancing them earlier would let anyone
+	// invalidate an object they do not own by naming it in a doomed transaction.
+	current := d.tracker.checkVersions(tx)
+
+	// The attached copies are what the pod executes on, so they must be the
+	// replicated objects the transaction names, under the proofs verified above.
+	// Like a proof failure, a mismatch is a defect of the wrapper, which the sender
+	// never signed: anyone can wrap a transaction badly, so it returns before the
+	// hash is recorded and leaves the sender free to submit it again. A version
+	// conflict comes from the signed transaction itself and keeps its own verdict.
+	if current {
+		if err := d.checkAttachedObjects(atx, tx); err != nil {
+			logger.Warn("attached objects rejected", "func", funcName, "error", err)
+			d.emitTransaction(tx, false, FailAuth)
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
 			return FeeSplit{}
 		}
+	}
 
+	if hashed {
 		d.tracker.markCommitted(txCommit)
 	}
 
-	// Check and update versions atomically
-	if !d.tracker.checkAndUpdate(tx) {
+	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
@@ -683,6 +721,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return feeSplit
 	}
 
+	// A transaction that fails from here on creates no object, so nothing will lock
+	// the storage deposit deductFees already debited: every failure pools it, and
+	// the debited fee stays accounted.
+	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
+
 	// Declared protocol operations (reparent, transfer, delete) apply here, on
 	// every node, without pod execution, and never fall through to a pod call.
 	// Routing before the ownership check is deliberate: these operations answer
@@ -693,25 +736,49 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	}
 
 	// Ownership check: sender must own all mutable_ref objects
-	if !d.validateMutableRefOwnership(atx, tx) {
+	if !d.validateMutableRefOwnership(tx) {
 		logger.Warn("mutable_ref ownership rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOwner)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership")
-		return feeSplit
+		return failedSplit
 	}
 
-	// Handle system transactions. A registration claiming a BLS public key it
-	// cannot prove possession of fails the whole transaction here, before any
-	// state is touched: the claim is the only thing the transaction does, and
-	// admitting an unproven key is what makes an aggregated attestation forgeable
-	// (verifiedRegistrationBLSKey). The verdict comes from committed bytes alone,
-	// so every node reaches it identically.
-	if !d.handleRegisterValidator(tx, commitRound) {
-		logger.Warn("registration rejected: BLS key without a valid proof of possession", "func", funcName)
-		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, reasonBLSPoPInvalid)
-		return feeSplit
+	// A declared deletion of an object that still has tracked children fails the
+	// whole transaction before it touches anything, so the pod carve-out channel
+	// can never orphan a child.
+	if d.deletesParentedObject(tx) {
+		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
+		return failedSplit
 	}
+
+	// A declared deletion only stands if the pod succeeds, which only the nodes that
+	// execute learn. So it needs every node to execute, or the object would survive
+	// on some and not on others. A replicated object is deleted by a declared
+	// operation, which takes no pod.
+	if tx.DeletedObjectsLength() > 0 && !d.executedByAll(tx) {
+		logger.Debug("declared deletion outside global execution rejected", "func", funcName)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_not_global")
+		return failedSplit
+	}
+
+	// Handle system transactions. A refused registration fails the whole
+	// transaction here, before any state is touched: joining the validator set is
+	// the only thing the transaction does. The verdict comes from committed bytes
+	// alone, so every node reaches it identically.
+	if refusal := d.handleRegisterValidator(tx, commitRound); refusal != "" {
+		logger.Warn("registration rejected", "func", funcName, "reason", refusal)
+		d.emitTransaction(tx, false, FailAuth)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
+		return failedSplit
+	}
+
+	// Nothing can reject the transaction from here on, except the pod itself.
+	// Only the nodes that execute learn that a pod failed, so the versions advance
+	// whatever its verdict, and State.Execute keeps the stored bodies in step.
+	d.tracker.advanceVersions(tx)
 
 	d.handleDeregisterValidator(tx, commitRound)
 	if d.handleBond(tx) {
@@ -725,23 +792,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	d.handleUnbond(tx)
 	d.handleDelegate(tx)
 	d.handleUndelegate(tx)
-
-	// Deletion accounting runs here, on EVERY node, before the execution-sharding
-	// skip below: a replicated object lives only on its holders and a non-holder
-	// never executes, so releasing the storage deposit, refunding the gas coin, and
-	// burning the remainder must happen in the commit loop from the declared
-	// deletion set and the network-uniform tracker deposit — exactly as fee
-	// deduction does. Placing it before the skip is what keeps coins_total,
-	// deposits, and total_supply identical across holders and non-holders. Physical
-	// content removal stays holder-only in the execution path. A declared
-	// deletion of an object that still has tracked children is rejected here,
-	// so the pod carve-out channel can never orphan a child either.
-	if !d.settleDeclaredDeletions(tx, txHash) {
-		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
-		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
-		return feeSplit
-	}
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
@@ -777,15 +827,15 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	logger.Debug("tx completed", "func", funcName, "success", success)
 
-	// A failed execution created no object, so nothing locks the storage deposit
-	// deductFees already debited; pool it so the debited fee stays accounted.
-	if !success {
-		feeSplit = poolUnlockedStorage(feeSplit, storageDeposit)
-	}
-
 	reason := FailNone
-	if !success {
+	if success {
+		// Every node reaches this point with the same verdict when the transaction
+		// deletes or creates anything, so the accounting below is the same everywhere.
+		d.settleDeclaredDeletions(tx, txHash)
+		feeSplit = poolUnlockedStorage(feeSplit, d.unusedStorage(tx, txHash, storageDeposit))
+	} else {
 		reason = FailRevert
+		feeSplit = failedSplit
 	}
 	d.emitTransaction(tx, success, reason)
 
@@ -801,14 +851,15 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // poolUnlockedStorage folds a storage deposit that was debited but never locked
 // into a fee split's epoch pool. A created-object transaction pays its storage
 // deposit up front, withheld from the pool in anticipation of locking it against
-// the object the pod creates. When execution fails no object is created, so
-// nothing locks the withheld storage: pooling it like the consumed portion keeps
-// the full debited fee accounted, so the supply identity does not leak the
-// storage component in the deflationary direction. The verdict is
-// network-uniform: a created-object transaction's declared replication forces
-// every validator to execute it, and its pod input is the attested transaction
-// plus the singleton gas coin every node debited identically, so the pod's
-// success or failure is the same on every node.
+// the object the pod creates. When the transaction is refused, its execution fails
+// or the pod creates fewer objects than declared, nothing locks it: pooling it
+// like the consumed portion keeps the full debited fee accounted, so the supply
+// identity does not leak the storage component in the deflationary direction.
+//
+// The verdict must be the same on every node. A transaction that creates objects is
+// executed by all of them, on singletons they all hold and on the attached copies of
+// everything else: checkAttachedObjects refuses one that names a replicated object
+// without attaching it, which its holders alone could hand to the pod.
 func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	split.Total = safeAdd(split.Total, storage)
 	split.Epoch = safeAdd(split.Epoch, storage)
@@ -816,36 +867,81 @@ func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	return split
 }
 
+// unusedStorage returns the part of a withheld storage deposit that no object
+// locked: a transaction pays for every object it declares, and its pod may create
+// fewer. The tracker holds each created object's deposit, on every node. A free
+// transaction withholds nothing, so its declared creations, whose number only the size
+// of the transaction bounds, are not looked up.
+func (d *DAG) unusedStorage(tx *types.Transaction, txHash Hash, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+
+	var locked uint64
+	for i := 0; i < tx.CreatedObjectsReplicationLength(); i++ {
+		locked = safeAdd(locked, d.tracker.getFees(types.CreatedObjectID(txHash, uint32(i))))
+	}
+
+	if locked >= withheld {
+		return 0
+	}
+
+	return withheld - locked
+}
+
 // settleDeclaredDeletions runs the deposit accounting for every object the
 // transaction declares deleted, once per object, on every node. The declared set
 // (tx.deleted_objects) is intersected with the mutable_refs validateMutableRefOwnership
 // already verified are owned by the sender, so only an owned, referenced object is
 // settled — a tampered ID for an object the sender does not reference is ignored.
-// Every such object must have no tracked children: a pod-driven delete of a
-// parented object rejects the whole transaction, exactly as the declared-operation
-// delete would, so neither channel can orphan a child. It returns false when a
-// parented object is present (nothing is settled) and true otherwise (including
-// the no-op cases: nothing declared, or no coin store wired).
-func (d *DAG) settleDeclaredDeletions(tx *types.Transaction, txHash Hash) bool {
-	targets := ownedDeletedRefs(tx)
-	if len(targets) == 0 {
-		return true
-	}
-
-	for _, id := range targets {
-		if d.tracker.childCount(id) != 0 {
-			return false
-		}
-	}
-
+// The caller has already refused a deletion that would orphan a child
+// (deletesParentedObject) or that some nodes could not observe (executedByAll), and
+// runs this once the pod has succeeded: a failed call deletes nothing.
+func (d *DAG) settleDeclaredDeletions(tx *types.Transaction, txHash Hash) {
 	if d.coinStore == nil {
-		return true
+		return
 	}
 
 	gasCoinID, hasGasCoin := txGasCoinID(tx)
-	for _, id := range targets {
+	for _, id := range ownedDeletedRefs(tx) {
 		refund := d.settleDeletion(id, gasCoinID, hasGasCoin)
 		events.ObjectDeleted(id, txHash, refund)
+	}
+}
+
+// deletesParentedObject reports whether the transaction declares deleted an
+// object that still has tracked children. Such a deletion rejects the whole
+// transaction, exactly as the declared-operation delete does, so neither channel
+// can orphan a child.
+func (d *DAG) deletesParentedObject(tx *types.Transaction) bool {
+	for _, id := range ownedDeletedRefs(tx) {
+		if d.tracker.childCount(id) != 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// executedByAll reports whether every node executes the transaction, whatever it
+// holds: the transaction creates objects, or names nothing but singletons as
+// mutable. A reference by domain name says nothing of its target's replication, so
+// it does not qualify. The state layer holds the deletions a pod returns to the
+// same rule.
+func (d *DAG) executedByAll(tx *types.Transaction) bool {
+	if tx.CreatedObjectsReplicationLength() > 0 {
+		return true
+	}
+
+	var ref types.ObjectRef
+	for i := 0; i < tx.MutableRefsLength(); i++ {
+		if !tx.MutableRefs(&ref, i) {
+			return false
+		}
+
+		if id, ok := mutableRefID(&ref); !ok || d.tracker.getReplication(id) > 0 {
+			return false
+		}
 	}
 
 	return true
@@ -1160,35 +1256,28 @@ func (d *DAG) validateGasCoin(tx *types.Transaction, gasCoinID [32]byte) error {
 // validateMutableRefOwnership checks that all mutable refs are owned by the sender.
 // Returns false if any mutable ref is not owned by the sender.
 //
-// The verdict must be identical on every node, so each ref's owner is read from
-// the source every node holds identically at commit. A replicated object
-// (replication > 0) lives only on its holders, so its owner is read from the
-// attested copy every node commits in the ATX. A singleton is held by every
-// node, so its owner is read from local content — unchanged, and still catching
-// a non-owner mutation of a singleton uniformly. This removes the former
-// holdership-dependent split where holders validated a replicated object from
-// local content while non-holders, lacking that content, rejected the same
-// committed transaction.
-func (d *DAG) validateMutableRefOwnership(atx *types.AttestedTransaction, tx *types.Transaction) bool {
+// The verdict decides whether versions advance, so it must be identical on every
+// node. Each ref's owner is therefore read from the tracker, which every node
+// maintains for every object, and never from an object body: a replicated body
+// lives only on its holders, and the copy a transaction carries is whatever its
+// submitter put there.
+func (d *DAG) validateMutableRefOwnership(tx *types.Transaction) bool {
 	count := tx.MutableRefsLength()
 	if count == 0 || d.coinStore == nil {
 		return true
 	}
 
-	senderBytes := tx.SenderBytes()
-	if len(senderBytes) != 32 {
+	sender, ok := hash32(tx.SenderBytes())
+	if !ok {
 		return false
 	}
-
-	var sender Hash
-	copy(sender[:], senderBytes)
 
 	var ref types.ObjectRef
 
 	for i := 0; i < count; i++ {
 		tx.MutableRefs(&ref, i)
 
-		if !d.mutableRefOwnedBy(atx, &ref, sender) {
+		if !d.mutableRefOwnedBy(&ref, sender) {
 			return false
 		}
 	}
@@ -1196,26 +1285,24 @@ func (d *DAG) validateMutableRefOwnership(atx *types.AttestedTransaction, tx *ty
 	return true
 }
 
-// mutableRefOwnedBy reports whether one mutable ref is owned by sender. A domain
-// ref carries no object ID and is accepted (its ownership is enforced elsewhere).
-// An object ref is checked against the owner from its network-uniform source.
-func (d *DAG) mutableRefOwnedBy(atx *types.AttestedTransaction, ref *types.ObjectRef, sender Hash) bool {
-	idBytes := ref.IdBytes()
-	if len(idBytes) != 32 {
+// mutableRefOwnedBy reports whether one mutable ref is rooted directly at
+// sender's key. A domain ref carries no object ID and is accepted (its ownership
+// is enforced elsewhere). An object nested under another object is refused, even
+// to the key its parent chain ends at: a pod call reaches top-level objects only.
+func (d *DAG) mutableRefOwnedBy(ref *types.ObjectRef, sender Hash) bool {
+	objectID, ok := mutableRefID(ref)
+	if !ok {
 		// Domain refs have no ID — nothing to own here.
 		return len(ref.Domain()) > 0
 	}
 
-	var objectID Hash
-	copy(objectID[:], idBytes)
-
-	owner, ok := d.mutableRefOwner(atx, objectID)
-	if !ok {
+	kind, owner, tracked := d.tracker.getParent(objectID)
+	if !tracked {
 		logger.Warn("mutable ref not found", "id_prefix", objectID[:4])
 		return false
 	}
 
-	if owner != sender {
+	if kind != keyRootKind || owner != sender {
 		logger.Warn("mutable ref ownership mismatch",
 			"id_prefix", objectID[:4],
 			"owner_prefix", owner[:4],
@@ -1225,69 +1312,6 @@ func (d *DAG) mutableRefOwnedBy(atx *types.AttestedTransaction, ref *types.Objec
 	}
 
 	return true
-}
-
-// mutableRefOwner resolves the owner to validate a mutable ref against, from the
-// source every node reads identically at commit. A replicated object (present in
-// the ATX with replication > 0) is resolved from its attested copy; a singleton
-// is resolved from local content, which every node holds. Returns ok=false when
-// the object is found in neither.
-func (d *DAG) mutableRefOwner(atx *types.AttestedTransaction, objectID Hash) (Hash, bool) {
-	if owner, ok := attestedReplicatedOwner(atx, objectID); ok {
-		return owner, true
-	}
-
-	data := d.coinStore.GetObject(objectID)
-	if data == nil {
-		return Hash{}, false
-	}
-
-	owner, err := readCoinOwner(data)
-	if err != nil {
-		logger.Warn("mutable ref invalid owner", "error", err)
-		return Hash{}, false
-	}
-
-	return owner, true
-}
-
-// attestedReplicatedOwner returns the owner of a replicated object as carried in
-// the ATX's attested Objects vector. Only objects with replication > 0 are
-// matched: singletons are never carried in the ATX and keep the local-content
-// check. Returns ok=false when no such attested object is present.
-//
-// This owner is authenticated: the BLS quorum proof binds it (the attestation
-// hash covers content, version, AND owner), so the proof verified at commit fails
-// unless this owner is the one the holders attested. A submitter therefore cannot
-// rewrite it to steal the object — reading it here is safe.
-func attestedReplicatedOwner(atx *types.AttestedTransaction, objectID Hash) (Hash, bool) {
-	var obj types.Object
-
-	for i := 0; i < atx.ObjectsLength(); i++ {
-		if !atx.Objects(&obj, i) {
-			continue
-		}
-
-		if obj.Replication() == 0 {
-			continue
-		}
-
-		if !bytes.Equal(obj.IdBytes(), objectID[:]) {
-			continue
-		}
-
-		ownerBytes := obj.OwnerBytes()
-		if len(ownerBytes) != 32 {
-			return Hash{}, false
-		}
-
-		var owner Hash
-		copy(owner[:], ownerBytes)
-
-		return owner, true
-	}
-
-	return Hash{}, false
 }
 
 // calculateTxFee computes the total fee from transaction header fields.
@@ -1484,30 +1508,36 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // The validator pubkey is taken from tx.Sender (matching the Rust pod behavior).
 // Network addresses are parsed from tx.Args.
 //
-// It returns false only for a registration the whole transaction must be failed
-// for: one claiming a BLS public key it does not prove possession of
-// (verifiedRegistrationBLSKey). Every other outcome, including "this is not a
-// registration at all", returns true and leaves the transaction's fate to the
-// rest of the commit path.
-func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) bool {
+// It returns the reason the whole transaction must be failed for: args that are
+// not a registration's, or an address that is empty or too long (a validator
+// nobody can reach would still be elected to hold objects), or no BLS public key
+// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// the address is judged: how an address parses depends on the version of the
+// library, and every node must reach the same verdict. Every other outcome,
+// including "this is not a registration at all", returns an empty reason and leaves
+// the transaction's fate to the rest of the commit path.
+func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
-		return true
+		return ""
 	}
 
 	sender := tx.SenderBytes()
 	if len(sender) != 32 {
-		return true
+		return ""
 	}
 
 	var pubkey Hash
 	copy(pubkey[:], sender)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
-	quicAddr, blsPubkeyBytes, blsPoP := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
+	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
+		return reasonMalformedArgs
+	}
 
 	blsPubkey, proven := verifiedRegistrationBLSKey(pubkey, blsPubkeyBytes, blsPoP)
 	if !proven {
-		return false
+		return reasonBLSPoPInvalid
 	}
 
 	// Read committed membership BEFORE recordCommittedMember below admits pubkey
@@ -1560,7 +1590,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 		d.enterTransition(commitRound)
 	}
 
-	return true
+	return ""
 }
 
 // setRewardCoinFromArgs designates the validator's reward coin from committed,
@@ -1964,7 +1994,10 @@ func txCommitHash(tx *types.Transaction) (Hash, bool) {
 	return hash, true
 }
 
-// emitTransaction sends a committed transaction to the output channel.
+// emitTransaction sends a committed transaction to the output channel. It runs
+// under commitMu and waits when the channel is full, so whoever reads the channel
+// must never take that lock: everything a reader needs travels with the
+// transaction.
 func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailReason) {
 	var txHash Hash
 	if hashBytes := tx.HashBytes(); len(hashBytes) == 32 {
@@ -1978,6 +2011,7 @@ func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailRe
 
 	committed := CommittedTx{
 		Hash:     txHash,
+		Round:    d.lastCommitted,
 		Success:  success,
 		Reason:   reason,
 		Function: string(tx.FunctionName()),

@@ -122,7 +122,7 @@ func TestDomainRegisterFee_RentReachesEpochPool(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	const startBalance = 1_000_000
 	env.coins.SetObject(buildTestCoinObject(gasCoin, startBalance, sender, 0))
@@ -312,7 +312,7 @@ func (e *opsFeeEnv) atx(t *testing.T, spec opsFeeTx) []byte {
 	t.Helper()
 
 	if spec.sender == (Hash{}) {
-		spec.sender = Hash{0x01}
+		spec.sender = testSender
 	}
 	if spec.gasCoin == (Hash{}) {
 		spec.gasCoin = Hash{0xCC}

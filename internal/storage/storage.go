@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"bytes"
+	"errors"
 	"sync"
 	"time"
 
@@ -22,8 +24,14 @@ type KeyValue struct {
 // Storage provides a simple key-value store backed by Pebble.
 // Writes are non-blocking (NoSync) and a background goroutine
 // periodically syncs the WAL to disk for durability.
+//
+// A failing disk stops the node (see stopOnFailure), whether a read or a write
+// hit it: no caller ever has to decide what a storage error means, so the errors
+// its methods return are always nil, except the ones a caller's own iteration
+// function returns.
 type Storage struct {
 	db       *pebble.DB    // db is the underlying Pebble database
+	ledger   *Ledger       // ledger is the part of the storage written one round at a time
 	stopSync chan struct{} // stopSync signals the sync goroutine to stop
 	wg       sync.WaitGroup
 }
@@ -35,13 +43,15 @@ func New(path string) (*Storage, error) {
 }
 
 // open creates a Storage over the given filesystem, so tests can run it on one
-// that simulates a power loss.
+// that simulates a power loss or a failing disk.
 func open(path string, fs vfs.FS) (*Storage, error) {
 	opts := &pebble.Options{
 		FS:                          fs,
 		Cache:                       pebble.NewCache(32 << 20), // 32 MB cache
 		MemTableSize:                16 << 20,                  // 16 MB memtable
 		MemTableStopWritesThreshold: 2,
+		Logger:                      pebbleLogger{},
+		EventListener:               stopOnBackgroundFailures(),
 	}
 
 	db, err := pebble.Open(path, opts)
@@ -51,6 +61,7 @@ func open(path string, fs vfs.FS) (*Storage, error) {
 
 	s := &Storage{
 		db:       db,
+		ledger:   &Ledger{db: db},
 		stopSync: make(chan struct{}),
 	}
 
@@ -59,42 +70,41 @@ func open(path string, fs vfs.FS) (*Storage, error) {
 	return s, nil
 }
 
+// Ledger returns the part of the storage written one round at a time. Every
+// caller gets the same one, so all of a round's writes land together.
+func (s *Storage) Ledger() *Ledger {
+	return s.ledger
+}
+
 // Get retrieves the value for the given key.
 // Returns nil if the key does not exist.
 func (s *Storage) Get(key []byte) ([]byte, error) {
-	value, closer, err := s.db.Get(key)
-	if err == pebble.ErrNotFound {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer closer.Close()
-
-	// Copy the value since it's invalid after closer.Close()
-	result := make([]byte, len(value))
-	copy(result, value)
-
-	return result, nil
+	return getFrom(s.db, key), nil
 }
 
 // Set stores a key-value pair.
 // The write is buffered and synced periodically by the background goroutine.
 func (s *Storage) Set(key, value []byte) error {
-	return s.db.Set(key, value, pebble.NoSync)
+	stopOnFailure("write", s.db.Set(key, value, pebble.NoSync))
+
+	return nil
 }
 
 // Delete removes a key from the store.
 // The write is buffered and synced periodically by the background goroutine.
 func (s *Storage) Delete(key []byte) error {
-	return s.db.Delete(key, pebble.NoSync)
+	stopOnFailure("delete", s.db.Delete(key, pebble.NoSync))
+
+	return nil
 }
 
 // SetBatch atomically stores multiple key-value pairs.
 // Either all pairs are written or none.
 // The write is buffered and synced periodically by the background goroutine.
 func (s *Storage) SetBatch(pairs []KeyValue) error {
-	return s.writeBatch(pairs, pebble.NoSync)
+	writeBatch(s.db, pairs, pebble.NoSync)
+
+	return nil
 }
 
 // SetBatchSync atomically stores multiple key-value pairs and returns only once
@@ -102,75 +112,46 @@ func (s *Storage) SetBatch(pairs []KeyValue) error {
 // sync, so it is reserved for what must survive a crash before the node acts on
 // it, such as a signed message about to be broadcast.
 func (s *Storage) SetBatchSync(pairs []KeyValue) error {
-	return s.writeBatch(pairs, pebble.Sync)
+	writeBatch(s.db, pairs, pebble.Sync)
+
+	return nil
 }
 
-// writeBatch commits pairs as one atomic batch under the given durability.
-func (s *Storage) writeBatch(pairs []KeyValue, opts *pebble.WriteOptions) error {
+// Replace drops everything the storage holds and stores the given pairs instead,
+// in one atomic write: a crash leaves either the old content or the new one. The
+// caller must be the only one writing.
+func (s *Storage) Replace(pairs []KeyValue) error {
 	batch := s.db.NewBatch()
-	defer batch.Close()
-
-	for _, kv := range pairs {
-		if err := batch.Set(kv.Key, kv.Value, nil); err != nil {
-			return err
-		}
+	if last := s.lastKey(); last != nil {
+		stopOnFailure("replace", batch.DeleteRange(nil, append(last, 0), nil))
 	}
+	addTo(batch, pairs)
 
-	return batch.Commit(opts)
+	stopOnFailure("replace", batch.Commit(pebble.NoSync))
+	stopOnFailure("replace", batch.Close())
+
+	return nil
 }
 
-// Iterate calls fn for each key-value pair in the database.
-// If fn returns an error, iteration stops and the error is returned.
-// Keys are visited in lexicographic order.
-func (s *Storage) Iterate(fn func(key, value []byte) error) error {
+// lastKey returns the greatest key stored, or nil when there is none.
+func (s *Storage) lastKey() []byte {
 	iter, err := s.db.NewIter(nil)
-	if err != nil {
-		return err
+	stopOnFailure("iteration", err)
+
+	var last []byte
+	if iter.Last() {
+		last = bytes.Clone(iter.Key())
 	}
-	defer iter.Close()
+	stopOnFailure("iteration", iter.Close())
 
-	for iter.First(); iter.Valid(); iter.Next() {
-		key := iter.Key()
-		value, err := iter.ValueAndErr()
-		if err != nil {
-			return err
-		}
-
-		if err := fn(key, value); err != nil {
-			return err
-		}
-	}
-
-	return iter.Error()
+	return last
 }
 
-// IteratePrefix calls fn for each key-value pair with the given prefix.
-// Uses Pebble's iterator bounds for efficient prefix scanning.
+// IteratePrefix calls fn for each key-value pair with the given prefix, in key
+// order. An empty prefix visits everything. If fn returns an error, iteration
+// stops and the error is returned.
 func (s *Storage) IteratePrefix(prefix []byte, fn func(key, value []byte) error) error {
-	upperBound := prefixUpperBound(prefix)
-
-	iter, err := s.db.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: upperBound,
-	})
-	if err != nil {
-		return err
-	}
-	defer iter.Close()
-
-	for iter.First(); iter.Valid(); iter.Next() {
-		key := iter.Key()
-		value, err := iter.ValueAndErr()
-		if err != nil {
-			return err
-		}
-
-		if err := fn(key, value); err != nil {
-			return err
-		}
-	}
-
-	return iter.Error()
+	return iterate(s.db, prefix, prefixUpperBound(prefix), fn)
 }
 
 // Snapshot is a consistent read-only view of the database at the instant it was
@@ -187,31 +168,11 @@ func (s *Storage) Snapshot() *Snapshot {
 	return &Snapshot{snap: s.db.NewSnapshot()}
 }
 
-// Iterate calls fn for each key-value pair in the snapshot, in lexicographic key
-// order. If fn returns an error, iteration stops and the error is returned.
-func (s *Snapshot) Iterate(fn func(key, value []byte) error) error {
-	iter, err := s.snap.NewIter(nil)
-	if err != nil {
-		return err
-	}
-	defer iter.Close()
-
-	return iterateWith(iter, fn)
-}
-
 // IteratePrefix calls fn for each key-value pair in the snapshot with the given
-// prefix, using Pebble's iterator bounds for an efficient prefix scan.
+// prefix, in key order. If fn returns an error, iteration stops and the error is
+// returned.
 func (s *Snapshot) IteratePrefix(prefix []byte, fn func(key, value []byte) error) error {
-	iter, err := s.snap.NewIter(&pebble.IterOptions{
-		LowerBound: prefix,
-		UpperBound: prefixUpperBound(prefix),
-	})
-	if err != nil {
-		return err
-	}
-	defer iter.Close()
-
-	return iterateWith(iter, fn)
+	return iterate(s.snap, prefix, prefixUpperBound(prefix), fn)
 }
 
 // Close releases the snapshot's pinned resources.
@@ -219,24 +180,61 @@ func (s *Snapshot) Close() error {
 	return s.snap.Close()
 }
 
-// iterateWith drives a Pebble iterator, calling fn for each live pair in order.
-func iterateWith(iter *pebble.Iterator, fn func(key, value []byte) error) error {
+// getFrom reads a copy of the value stored under key, or nil when there is none.
+func getFrom(r pebble.Reader, key []byte) []byte {
+	value, closer, err := r.Get(key)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil
+	}
+	stopOnFailure("read", err)
+
+	// Copy the value since it's invalid after closer.Close()
+	result := make([]byte, len(value))
+	copy(result, value)
+	stopOnFailure("read", closer.Close())
+
+	return result
+}
+
+// writeBatch commits pairs as one atomic batch under the given durability.
+func writeBatch(db *pebble.DB, pairs []KeyValue, opts *pebble.WriteOptions) {
+	batch := db.NewBatch()
+	addTo(batch, pairs)
+
+	stopOnFailure("batch write", batch.Commit(opts))
+	stopOnFailure("batch write", batch.Close())
+}
+
+// addTo stages pairs in batch.
+func addTo(batch *pebble.Batch, pairs []KeyValue) {
+	for _, kv := range pairs {
+		stopOnFailure("batch write", batch.Set(kv.Key, kv.Value, nil))
+	}
+}
+
+// iterate calls fn for each pair of r between two keys, lower included and upper
+// excluded, in key order. It stops at the first error fn returns, and returns it.
+func iterate(r pebble.Reader, lower, upper []byte, fn func(key, value []byte) error) error {
+	iter, err := r.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
+	stopOnFailure("iteration", err)
+
 	for iter.First(); iter.Valid(); iter.Next() {
 		value, err := iter.ValueAndErr()
-		if err != nil {
-			return err
-		}
+		stopOnFailure("iteration", err)
 
 		if err := fn(iter.Key(), value); err != nil {
+			stopOnFailure("iteration", iter.Close())
 			return err
 		}
 	}
 
-	return iter.Error()
+	stopOnFailure("iteration", iter.Close())
+
+	return nil
 }
 
 // prefixUpperBound computes the exclusive upper bound for a prefix scan.
-// Increments the last byte; returns nil if prefix is all 0xFF (full range).
+// Increments the last byte; returns nil (unbounded) if prefix is empty or all 0xFF.
 func prefixUpperBound(prefix []byte) []byte {
 	upper := make([]byte, len(prefix))
 	copy(upper, prefix)
@@ -251,16 +249,18 @@ func prefixUpperBound(prefix []byte) []byte {
 	return nil // all 0xFF → unbounded
 }
 
-// Close stops the sync goroutine and closes the database.
-// It performs a final sync before closing to ensure durability.
+// Close stops the sync goroutine and closes the database. It performs a final
+// sync before closing to ensure durability.
+//
+// A round still open is dropped, as a crash would drop it, provided whoever writes it
+// has stopped: what a loop still running writes after that belongs to no round, and
+// can reach the disk.
 func (s *Storage) Close() error {
 	close(s.stopSync)
 	s.wg.Wait()
 
-	// Final sync before closing
-	if err := s.sync(); err != nil {
-		return err
-	}
+	s.ledger.discard()
+	s.sync()
 
 	return s.db.Close()
 }
@@ -278,7 +278,7 @@ func (s *Storage) startSyncLoop() {
 		for {
 			select {
 			case <-ticker.C:
-				_ = s.sync()
+				s.sync()
 			case <-s.stopSync:
 				return
 			}
@@ -287,6 +287,6 @@ func (s *Storage) startSyncLoop() {
 }
 
 // sync forces a WAL sync to disk.
-func (s *Storage) sync() error {
-	return s.db.LogData(nil, pebble.Sync)
+func (s *Storage) sync() {
+	stopOnFailure("disk sync", s.db.LogData(nil, pebble.Sync))
 }

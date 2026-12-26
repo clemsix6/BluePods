@@ -71,8 +71,8 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 
 // collectSingletons reads the full bytes of every singleton (replication == 0)
 // object from the cut's storage snapshot, sorted by ID. Tracker entries decide
-// which IDs are singletons; the snapshot is scanned once, skipping consensus
-// keys, to recover their stored bytes.
+// which IDs are singletons; the objects are scanned once to recover their stored
+// bytes.
 func collectSingletons(snap *storage.Snapshot, entries []consensus.ObjectTrackerEntry) []singletonEntry {
 	singletonIDs := make(map[[32]byte]bool, len(entries))
 	for _, e := range entries {
@@ -83,22 +83,10 @@ func collectSingletons(snap *storage.Snapshot, entries []consensus.ObjectTracker
 
 	var out []singletonEntry
 
-	_ = snap.Iterate(func(key, value []byte) error {
-		if len(key) != objectKeySize || isConsensusKey(key) {
-			return nil
+	_ = state.IterateObjects(snap, func(id [32]byte, data []byte) error {
+		if singletonIDs[id] {
+			out = append(out, singletonEntry{id: id, data: bytes.Clone(data)})
 		}
-
-		var id [32]byte
-		copy(id[:], key)
-
-		if !singletonIDs[id] {
-			return nil
-		}
-
-		data := make([]byte, len(value))
-		copy(data, value)
-
-		out = append(out, singletonEntry{id: id, data: data})
 
 		return nil
 	})

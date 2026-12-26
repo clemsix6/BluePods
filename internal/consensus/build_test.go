@@ -274,14 +274,13 @@ func TestVertexHeader_EpochIsTheLiveEpoch(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(1)
 
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithEpochLength(10))
+	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithEpochLength(10),
+		WithIndexer(&anchorIndexer{frontier: 31}))
 	defer dag.Close()
 
 	// The live epoch and the anchored frontier both come from the commit state,
 	// so an honest producer's pair is consistent: a commit cursor inside epoch 3
 	// is what moved the live epoch to 3.
-	dag.SetIndexer(&anchorIndexer{frontier: 31})
-
 	dag.commitMu.Lock()
 	dag.setCurrentEpoch(3)
 	dag.commitMu.Unlock()
@@ -364,9 +363,8 @@ func TestBuildVertex_AnchorsCommittedFrontier(t *testing.T) {
 		// now.
 		mgr.ApplyEdge([32]byte{0x22}, index.KeyRootKind, [32]byte{0x02})
 
-		dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
+		dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithIndexer(presetIndexer{mgr}))
 		defer dag.Close()
-		dag.SetIndexer(mgr)
 
 		return types.GetRootAsVertex(dag.buildVertex(8, nil, nil), 0), mgr
 	}
@@ -405,7 +403,7 @@ func TestBuildVertex_AnchorsCommittedFrontier(t *testing.T) {
 }
 
 // TestBuildVertex_ZeroAnchorWhenIndexerUnset verifies a DAG built without
-// SetIndexer (tests, tools, any pre-index construction) anchors the zero
+// WithIndexer (tests, tools, any pre-index construction) anchors the zero
 // frontier and the zero root rather than panicking or leaking a stale value.
 func TestBuildVertex_ZeroAnchorWhenIndexerUnset(t *testing.T) {
 	db := newTestStorage(t)

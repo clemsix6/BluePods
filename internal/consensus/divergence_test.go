@@ -78,7 +78,7 @@ func buildMutableRef(builder *flatbuffers.Builder, objID [32]byte) flatbuffers.U
 // and mutable-refs vector, and returns its offset.
 func buildTaggedTx(builder *flatbuffers.Builder, txHash [32]byte, idx int, mutVec flatbuffers.UOffsetT) flatbuffers.UOffsetT {
 	hashVec := builder.CreateByteVector(txHash[:])
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(fmt.Sprintf("t%d", idx))
 

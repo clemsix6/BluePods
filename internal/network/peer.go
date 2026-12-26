@@ -3,9 +3,7 @@ package network
 import (
 	"context"
 	"crypto/ed25519"
-	"errors"
 	"fmt"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +23,11 @@ const (
 	// peer is to drop the message rather than wait.
 	sendStreamTimeout = 2 * time.Second
 
+	// maxPendingSends bounds the messages sendLater keeps waiting for one peer. A peer
+	// that keeps up has a handful at most, a burst of catch-up included; one that does
+	// not would otherwise gather all that is gossiped until each send times out.
+	maxPendingSends = 1024
+
 	// uniStreamReadTimeout bounds how long handleUniStream waits for a gossip
 	// message to finish arriving. Gossip messages are small, so a peer that
 	// keeps up finishes in microseconds; the bound is only ever reached by a
@@ -32,15 +35,14 @@ const (
 	// goroutine and stream slot are freed rather than parked on it forever.
 	uniStreamReadTimeout = 30 * time.Second
 
-	// streamAbortCode is the QUIC application error code used to abort a
-	// stream that has stalled past its deadline, on either side: CancelWrite
-	// (RESET_STREAM) on a send that timed out, CancelRead (STOP_SENDING) on a
-	// receive that timed out. Neither is gated on the stream's own
-	// flow-control credit the way a clean Close (FIN) is, so both complete the
-	// stream immediately even when the peer is not reading or not writing;
-	// Close on a write that failed for that reason would instead queue the FIN
-	// behind the very data that is blocked, so the stream never finishes and
-	// its slot is never reclaimed.
+	// streamAbortCode is the QUIC application error code used to abandon one
+	// direction of a stream: CancelWrite (RESET_STREAM) on a send that timed out,
+	// CancelRead (STOP_SENDING) on a receive that timed out or needs nothing more.
+	// Neither is gated on the stream's own flow-control credit the way a clean
+	// Close (FIN) is, so both complete the stream immediately even when the peer
+	// is not reading or not writing; Close on a write that failed for that reason
+	// would instead queue the FIN behind the very data that is blocked, so the
+	// stream never finishes and its slot is never reclaimed.
 	streamAbortCode quic.StreamErrorCode = 1
 )
 
@@ -49,9 +51,11 @@ type Peer struct {
 	publicKey ed25519.PublicKey // publicKey is the remote node's ed25519 public key
 	address   string            // address is the remote address (for reconnection)
 	conn      *quic.Conn        // conn is the underlying QUIC connection
+	dialed    bool              // dialed is whether this node opened the connection, rather than the peer
 	node      *Node             // node is the parent node
 	closed    atomic.Bool       // closed indicates if the peer is closed
 	sendSlot  chan struct{}     // sendSlot serialises Send, one holder at a time, acquired under the send deadline
+	pending   atomic.Int64      // pending counts the messages sendLater has not finished with
 }
 
 // PublicKey returns the remote node's ed25519 public key.
@@ -130,8 +134,29 @@ func (p *Peer) Send(data []byte) error {
 
 	// Close (FIN) here is verified non-blocking: writeMessage already
 	// succeeded, so the receiver has already granted (and is consuming) the
-	// window this stream needed.
-	return stream.Close()
+	// window this stream needed. Its only error says the receiver has abandoned
+	// the stream, which it does once it has read the whole message or refused it:
+	// either way nothing is left to send.
+	stream.Close()
+
+	return nil
+}
+
+// sendLater sends a message without making the caller wait. The message is dropped when
+// too many are already waiting for this peer, as it is when a send times out.
+func (p *Peer) sendLater(data []byte) {
+	if p.pending.Add(1) > maxPendingSends {
+		p.pending.Add(-1)
+		return
+	}
+
+	go func() {
+		defer p.pending.Add(-1)
+
+		if err := p.Send(data); err != nil {
+			logger.Debug("send failed", "peer", p.address, "error", err)
+		}
+	}()
 }
 
 // acquireSend takes this peer's single send slot, giving up when ctx ends. It
@@ -175,7 +200,7 @@ func (p *Peer) Request(ctx context.Context, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open stream:\n%w", err)
 	}
-	defer stream.Close()
+	defer releaseStream(stream)
 
 	// Set deadline from context
 	deadline, ok := ctx.Deadline()
@@ -186,6 +211,7 @@ func (p *Peer) Request(ctx context.Context, data []byte) ([]byte, error) {
 
 	// Write request
 	if err := writeMessage(stream, data); err != nil {
+		stream.CancelWrite(streamAbortCode)
 		return nil, fmt.Errorf("write request:\n%w", err)
 	}
 
@@ -196,6 +222,15 @@ func (p *Peer) Request(ctx context.Context, data []byte) ([]byte, error) {
 	}
 
 	return response, nil
+}
+
+// releaseStream ends both directions of a request stream, so its slot returns to the
+// connection's budget. Messages are length-prefixed, so neither side ever reads up to
+// the end of the stream. Closing the write side alone would leave the read side open,
+// and the stream counted, for the life of the connection.
+func releaseStream(stream *quic.Stream) {
+	stream.CancelRead(streamAbortCode)
+	stream.Close()
 }
 
 // receiveLoop accepts incoming streams and processes messages.
@@ -242,7 +277,7 @@ func (p *Peer) acceptBidiStreams(ctx context.Context) {
 // peer is dropped without reading or responding: the requester simply sees no
 // response and times out, matching how an unreachable peer behaves.
 func (p *Peer) handleBidiStream(stream *quic.Stream) {
-	defer stream.Close()
+	defer releaseStream(stream)
 
 	if p.node.isBlocked(p.publicKey) {
 		return
@@ -268,19 +303,18 @@ func (p *Peer) handleBidiStream(stream *quic.Stream) {
 //
 // The read is bounded by uniStreamReadTimeout: without a deadline, a peer that
 // opens a stream and then never finishes writing parks this goroutine and its
-// maxIncomingUniStreams slot forever, and the mesh tier grants that budget per
-// connection, so a single half-writing peer can hold up to 4096 of them open.
+// maxIncomingUniStreams slot forever.
+//
+// The stream is abandoned as soon as the message is read, or refused. QUIC returns
+// a stream's slot once its end has been read, and the message is length-prefixed,
+// so nothing here ever reads that end when it arrives after the last byte. Left
+// open, such streams use up the connection's budget and its gossip stops.
 func (p *Peer) handleUniStream(stream *quic.ReceiveStream) {
 	stream.SetReadDeadline(time.Now().Add(uniStreamReadTimeout))
 
 	data, err := readMessage(stream)
+	stream.CancelRead(streamAbortCode)
 	if err != nil {
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			// CancelRead reclaims the stream and its slot immediately; without
-			// it the half-written stream stays open (and counted) past the
-			// deadline this was meant to bound.
-			stream.CancelRead(streamAbortCode)
-		}
 		logger.Debug("stream read error", "peer", p.address, "error", err)
 		return
 	}
