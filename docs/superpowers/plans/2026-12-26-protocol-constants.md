@@ -26,7 +26,7 @@
 | 3 | Values written several times | 7 | Network | #27, #35 | |
 | 4 | Prices and shared settings in the network file | 7 | Validators | #33 whole, #40, #44, #54 | `review`, complex |
 | 5 | New unit and new prices | 4 | Transactions | batch 4, in a quiet window | `review`, complex |
-| 6 | Minimum copies | 4, 6 | Transactions | batch 5, the signatures study | |
+| 6 | Minimum copies | 4 | Transactions | batch 5, the content hash in the state | |
 | 7 | Gas per validator and per round | 4 | Transactions, with Consensus | #16, batch 4 | own spec first |
 | 8 | Return of a stake after 21 days | 3, 4 | Validators | network time, staked entry | complex |
 
@@ -111,7 +111,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 ### Task 5.2: The unit and the amounts (complex)
 
 - [ ] One token is 1,000,000 units: `genesis.Token`, used by `bpctl` to read and print amounts. The default supply is 100 million tokens, and the default minimum stake is a thousandth of it.
-- [ ] Prices, in units: gas 1, minimum 100, object referenced 50, entry 800. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
+- [ ] Prices, in units: gas 1, minimum 100, object referenced 25, entry 900. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
 - [ ] **The price of a name is not here.** 13,700 a day needs leases counted in days, and comes with them (#74). Charged by epoch, a name would cost 120 tokens a year at rest and 800 under load, instead of 5. Until then the rate per epoch stays.
 - [ ] A payment declares 100 gas in the client, where it declares 1,000 today. Without this, it costs ten times the approved price. The constant is shared, so each call gets its own budget:
 
@@ -139,7 +139,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 ### Task 5.4: Relations of the prices, and the documents (integration)
 
 - [ ] In `internal/genesis`, on the default values:
-  - naming an object costs at least its proof, at the measured gas price;
+  - naming an object costs at least its bytes and the statements of its holders, at the price of 256 bytes;
   - one day of payments at 100 per second, deposits included, moves less than 1% of the supply;
   - the largest arguments cost more than the smallest payment.
 - [ ] Whitepaper section 9, `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
@@ -147,7 +147,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 # Batch 6: the minimum of copies
 
-**The number depends on the signatures study.** It is 19 with the content hash in the state, and 30 without. One default in `internal/genesis` holds it, so only that value changes.
+**The minimum is 19, and it goes with the content hash in the state** (#95). Without the hash, a quorum of holders is enough to rewrite an object, and nineteen copies do not hold.
 
 ### Task 6.1: An object below the minimum is refused (integration)
 
@@ -155,21 +155,13 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] A transaction that declares a created object with fewer copies than the minimum, other than zero, is refused by name: at submission, on gossip and at commit. **Never the vertex that carries it**: one transaction would otherwise get the vertices of honest nodes dropped.
 - [ ] When validators leave until fewer remain than the minimum, an object is held by all of them, and creation still works.
 - [ ] Relation tests, at 100 and 200 validators:
-  - with a fifth of hostile seats, the chance that a quorum of an object's holders is hostile stays under one in a billion. If the study is adopted, the test counts all the holders, and a third of the seats;
-  - one validator in ten down freezes less than one object in a thousand;
+  - with a third of hostile seats, the chance that all the holders of an object are hostile stays under one in a billion;
   - a coin costs no more than an object at the minimum of copies. At 13 copies it would cost more, 1,000 against 845.
 - [ ] The scenarios that use 3 or 5 copies state it in their file.
 
 # Batch 7: gas per validator and per round
 
-**This one needs its own technical spec**, written by its owner. The rule is approved (§4), but it adds a queue that outlives a round, and these points have no answer yet:
-
-- where the waiting transactions live, and how a restarted node and one that syncs find the same queue;
-- what happens to one whose lifetime ends, whose proof belongs to an epoch too old, or whose holders change while it waits;
-- when the fee is taken. A transaction that waits for free, from a coin that will be empty, would let anyone fill the queue;
-- how long the queue may grow, and what a node answers when it is full;
-- what a client is told: ordered, but not run yet;
-- whether the price of gas rises when the queue is not empty. At a fixed price, filling every round costs about 360 USD an hour, and blocks the payments of everyone else. **Whatever the answer, the sender signs the highest price it accepts.** That field has to be in the transaction before any public network, even if the price does not move yet.
+**This one has its own technical spec**, written by its owner: the transaction line design. It says where a transaction waits, when it pays, how long the line may grow, and what a client sees. It takes the limits, the 8 gas per object and the price of a busy round from the constants design.
 
 What it must satisfy, as tests:
 
