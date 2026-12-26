@@ -77,6 +77,13 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioLyingValidator` | 5 |
+| adversarial | `TestScenarioEquivocation` | 5 |
+| adversarial | `TestScenarioInventedParentFlood` | 5 |
+| adversarial | `TestScenarioLaggingNode` | 5 |
+| adversarial | `TestScenarioFewParents` | 4 |
+| adversarial | `TestScenarioSkippedRounds` | 5 |
+| adversarial | `TestScenarioFrozenNode` | 5 |
 | adversarial | `TestScenarioFullDisk` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
@@ -225,6 +232,32 @@ harness itself is never blocked, a known artifact of local testing. Both
 calls talk to the node's test-only QUIC surface, which is refused on a node
 started without `--test-hooks` (the harness always passes it).
 
+### A lying validator
+
+`Cluster.Impersonate` stops a node and puts a `Liar` in its place: test code that
+holds the validator's key and address and speaks to the others through the real
+network layer. Nothing in the node binary knows about it. Between two lies the
+`Liar` signs the vertex expected of it at each round, so a scenario measures a
+lying validator and not a missing one.
+
+`Forge` and `ForgeHeavy` sign any vertex, `Send` and `SendTo` deliver it to all nodes
+or to one, and `Graft` ties it to the rounds in progress through a private chain,
+which is how an old or orphan vertex gets into the history honest nodes commit. A
+node refuses a vertex whose bytes are not in the one form it writes, whatever the
+vertex says: `forge.go` is the only file that knows that form, and `TestForge` fails
+when it no longer matches the node's.
+
+A lying scenario starts with the impostor telling the truth, and each attack then
+has a budget: the honest nodes commit a fixed number of rounds within a fixed time,
+and agree on a new transaction. An attack must also prove what the nodes made of it,
+stored, set aside, or refused and for which reason, or a lie lost on the way would pass
+for one they resisted. So must the impostor prove that it is heard: a lie can silence
+it, and the ones after it would then come from a validator nobody hears. An attack on
+the history itself compares what each node committed with `requireSameCommits`.
+
+`Liar.GoMute` leaves a node that asks for something without an answer. It counts what one
+node asked, since that node may never turn to the impostor.
+
 ### Invariants
 
 `NewCluster` registers `Cluster.CheckInvariants` in `t.Cleanup`, ordered so
@@ -252,12 +285,22 @@ what to do when the checker is right to fail.
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
 | `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
+| `(*Cluster) Impersonate(i) *Liar` | Replace node `i` with a validator that signs what the test tells it to |
+| `(*Liar) Forge(round, parents...)` / `ForgeHeavy(round, size, parents...)` / `Graft(root)` | Sign any vertex, fill it, or tie it to the rounds in progress |
+| `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
+| `(*Liar) Skip(rounds)` / `SkipAfterEach(rounds)` | Stay silent for the next rounds, once or after each vertex, and never sign them |
+| `(*Liar) NameOnlyItself()` | Name a single parent, its own, in every expected vertex |
+| `(*Liar) RelayTo(i)` | Pass every vertex heard on to node `i`, which a cut may keep from the others |
+| `(*Liar) TellTwoStories() [2]Forged` | Sign two vertices for the next round, each told to half of the honest nodes |
+| `(*Liar) GoMute(i) (asked func() int64)` | Answer no request any more, and count what node `i` asked |
+| `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |
 | `(*Node) WaitEvent(ctx, name, preds...) (Event, error)` | Block until a matching event lands |
 | `(*Journal) Events(name, preds...) []Event` | Read a node's journal (`n.Journal()`) without blocking |
 | `(*Node) Stop() error` / `Kill()` / `Restart(syncFrom string) error` / `SetTrustCheckpoint(cp string)` | Process control |
+| `(*Node) Freeze(d) error` | Suspend the process, then let it go on, as when a connection drops |
 | `(*Node) Alive() bool` / `Journal() *Journal` / `ParseError() error` | Node introspection |
 | `harness.Attr(key, want) Pred` / `AttrGE(key, min) Pred` | Event attribute predicates |
 | `harness.WithEpochLength/WithMaxChurn/WithoutStakeSetup/WithoutInvariants` | Cluster tuning options |
