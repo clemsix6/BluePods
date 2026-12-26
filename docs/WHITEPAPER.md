@@ -91,7 +91,7 @@ A transaction declares its object dependencies through two lists:
 - **ReadRefs**: objects read but not modified. Their version is checked but not incremented.
 - **MutableRefs**: objects that may be modified. Their version is incremented once the transaction passes the protocol checks.
 
-A transaction may reference up to 40 objects total across both lists. References can use either a 32-byte object ID or a human-readable domain name (see Section 3). A domain reference is resolved at execution time and exempt from ownership validation, because it grants little: a transaction may hang a new object under the object a name points to, but a pod may change only objects referenced by ID, whose ownership is checked.
+A transaction may reference up to 40 objects total across both lists. Each reference names its object one way, by a 32-byte object ID or by a human-readable domain name (see Section 3), never both, and no ID or name may appear twice across the two lists. A transaction that breaks one of these rules is refused at submission and again at commit, on every node and with no fee. A domain reference is resolved at execution time and exempt from ownership validation, because it grants little: a transaction may hang a new object under the object a name points to, but a pod may change only objects referenced by ID, whose ownership is checked.
 
 ---
 
@@ -301,9 +301,11 @@ Because forwarding places a transaction in several validators' pending sets, the
 
 ### Attached objects
 
-A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in the order the references list them, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
+A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in reference order with MutableRefs before ReadRefs, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
 
 The order counts because a pod addresses its inputs by position, while the sender signs the references and not the copies: a free order would let whoever wraps a transaction choose which object it writes. The wrapper being unsigned also decides what a failure costs. Anyone can wrap someone else's transaction badly, so a proof or attachment failure never records the transaction's hash, and the sender can submit the same signed transaction again under an honest wrapper.
+
+Since such a failure is free, it must also be cheap. Checking a signature is the most expensive thing a node does for a refused transaction, while an entry repeated in a wrapper weighs a few bytes. A transaction with malformed references, or a wrapper with more copies or proofs than the transaction has references, is therefore refused before any proof is verified.
 
 ### Attestation epoch validity
 
