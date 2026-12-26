@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"BluePods/internal/network"
 	"BluePods/pkg/client"
 )
@@ -76,7 +74,7 @@ func TestUntrustedRequests_LeaveTheNodeServing(t *testing.T) {
 func sendAnonymously(ctx context.Context, t *testing.T, addr string, request []byte) {
 	t.Helper()
 
-	conn, err := quic.DialAddr(ctx, addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{registrationALPN}}, nil)
+	conn, err := network.Dial(ctx, addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{registrationALPN}}, nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
