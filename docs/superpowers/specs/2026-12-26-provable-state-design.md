@@ -83,14 +83,30 @@ state(F) = blake3("bluepods/state/v1" || F || objects || domains || transactions
 |---|---|---|
 | `objects` | object ID | version, replication, deposit, parent kind, parent, child count, content hash |
 | `domains` | hash of the name | as in the existing domain tree |
-| `transactions` | last epoch, then transaction hash | none |
+| `transactions` | last epoch, then transaction hash | status |
 | `record` | name of the entry | every other shared value (below) |
 
 - **Every object has a leaf**: every tracked object, and every stored singleton. Delegation positions have no tracking entry, so nothing would cover them, while rewards are shared out from them. Their leaf takes zeros for the tracking fields.
 - **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects, tracking entries and domains do not change, and the whole family can be computed again from them.
 - **Hash rules** are those of the existing trees, with one difference: an object ID and a transaction hash are already hash outputs, so they are the position themselves. Leaves are then stored in tree order. A domain's leaf also keeps its name, since its position is the hash of it.
 - **Content hash** is `attest.ComputeObjectHash`, the hash holders attest. It covers the fields and not the bytes of their encoding, so a different layout cannot split the network. It is filled for singletons only, and zero for a replicated object: a node that does not hold it does not know its content, and every node must compute the same root.
-- **Transactions** form one tree per last epoch; the section root hashes the sorted list of (epoch, root). Forgetting an epoch drops one tree.
+- **Transactions** form one tree per last epoch; the section root hashes the sorted list of (epoch, root). Forgetting an epoch drops one tree. An epoch is forgotten **one epoch after it ends**, not when it ends: a transaction applied in the last round of its last epoch would otherwise be in no signed root, and nobody could prove what became of it.
+
+### The status of a transaction
+
+The leaf of a transaction is one byte, which says what every node knows of its outcome:
+
+| Status | When |
+|---|---|
+| Refused | Remembered, and refused before any execution: version conflict, fees, owner, declared operation, registration, forbidden deletion |
+| Succeeded | Every node ran it, or applied its declared operations, and it succeeded |
+| Failed | Every node ran it, and it failed |
+| Entrusted | Only the holders of its objects ran it, so not every node knows how it ended |
+
+- **Two values would split the network.** A node that holds none of the objects a transaction modifies does not run it. If it wrote "succeeded" while the holders wrote "failed", their roots would differ at the first pod that fails.
+- **The case comes from the transaction, never from what one node did.** Every node runs a transaction that creates an object, modifies nothing, or modifies at least one singleton. Any other one is entrusted, and a holder writes that too, whatever result it saw. A payment always has a plain outcome, since coins are singletons.
+- **Entrusted is a passing state.** A later design makes the holders' results common knowledge and writes the outcome over it. Nothing here assumes that a status is written once: a leaf may change as long as the transaction is remembered. An outcome never changes again.
+- **A transaction refused for its form, its signature, its dates or its proofs has no leaf.** It is not remembered today either, since its author can send it again.
 
 ### The record
 
@@ -194,7 +210,7 @@ If more than a third of the stake of its judge has left since, no answer can pas
 |---|---|
 | #23, #32, #48 | Base: atomic rounds, adoption in one write, single join path. The rule "applied on an empty storage" gives way to the syncing mark |
 | #27 | Structural checks of outside bytes, extended to the new messages. Its 1 GiB decompression limit goes away |
-| #28, #40 | The executed transactions and their last epoch. The key already sorts as this design needs |
+| #28, #40 | The executed transactions and their last epoch. The key already sorts as this design needs. Their record already holds one byte that nothing reads: the status takes its place. An epoch is forgotten one epoch later than #40 does |
 | #17, #19 | The object hash that covers every field, and the object kind it must include |
 | #31 | No object above 4 KB, which bounds the smallest answer |
 | #35 | The quorum of holders, reused for replicated bodies |
@@ -216,13 +232,14 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 - **Old committees.** The planned exit returns a stake two boundaries after the seat is lost. Two thirds of a committee older than that can sign a false state and lose nothing. The longer a node may stay away and return alone, the more it relies on people who no longer have a stake. **To decide**, with the longest absence the network accepts. Seven days is the proposal under discussion.
 - **A stopped network.** A joiner goes live once a quorum attests a round after its cut. If the network is stopped and needs that very node to start again, nothing attests anything. This is already the case today: a validator that lost its directory cannot be the one that restarts the network.
 - **Speed limit of a large state.** Passes shrink only if changes download faster than they happen. At about 4 KB per changed object, 3,000 changed objects per second cost 100 Mbit/s. That comes on top of following the rounds, which takes about 160 Mbit/s before compression with 100 validators at 20 rounds per second. With that bandwidth to spare, any size gets there.
-- **Executed transactions can outweigh objects.** Each one is remembered until its last epoch, 32 bytes in the state. At 100 per second, a day of validity is 8.6 million leaves, 276 MB. The lifetime clients sign for decides the size.
+- **Executed transactions can outweigh objects.** Each one is remembered until one epoch after its last, 33 bytes in the state. At 100 per second, a day of validity is 8.6 million leaves, 285 MB. The lifetime clients sign for decides the size.
 
 ## 10. Tests
 
 - **The reported attack**: a relay changes one balance under a genuine trust checkpoint. The join must fail with that source, and succeed with an honest one.
 - **One lie per field**: every field of every leaf, every entry of the record, an applied vertex, a delegation position, a hidden object, an added one, a hash, a vertex with a false signature. Each is refused, and the test enumerates the fields so that a new one cannot be forgotten.
 - **Same root**: random operations against the reference computation; two nodes fed the same transactions in a different arrival order; a joiner and its source at every round after the join.
+- **Status**: a holder and a node that holds nothing, a pod that fails, and the same root on both. The test must fail if each node writes the result it saw. One case per way out of a transaction. A status written over in a later round changes the root on every node alike.
 - **Quorum**: producers that skip the round of a cut still prove it. A judge that is now a minority of the committee gets a round that satisfies it.
 - **Waiting lines**: more entries than the cap, and a joiner seats the same validators as the others.
 - **Key families**: an undeclared family, an undeclared metadata key, or a range deletion outside the transactions stops the round.
