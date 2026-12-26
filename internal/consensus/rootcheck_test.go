@@ -271,21 +271,23 @@ func TestValidateVertex_WiresIndexAnchorCheck(t *testing.T) {
 	produce := newAnchoredProducer(t, validators[1])
 
 	honest := produce(0, receiverFrontier, committed)
-	if err := receiver.validateVertex(honest, nil); err != nil {
+	if err := receiver.validateVertex(honest, honest.Table().Bytes); err != nil {
 		t.Fatalf("an honest anchored vertex must pass full validation: %v", err)
 	}
 
 	lying := committed
 	lying[1] ^= 0xFF
 
-	if err := receiver.validateVertex(produce(0, receiverFrontier, lying), nil); !errors.Is(err, errIndexRoot) {
+	liar := produce(0, receiverFrontier, lying)
+	if err := receiver.validateVertex(liar, liar.Table().Bytes); !errors.Is(err, errIndexRoot) {
 		t.Fatalf("validateVertex must surface the quarantine verdict for a wrong anchor, got: %v", err)
 	}
 
 	// Round 5 with no parents fails a structural check too. That verdict must be
 	// the one that comes back: a vertex the node would refuse on its own structure
 	// must never be stored just because its anchor is also wrong.
-	err := receiver.validateVertex(produce(5, receiverFrontier, lying), nil)
+	orphan := produce(5, receiverFrontier, lying)
+	err := receiver.validateVertex(orphan, orphan.Table().Bytes)
 	if !errors.Is(err, errParentRound) {
 		t.Fatalf("a structural failure must preempt the quarantine verdict, got: %v", err)
 	}

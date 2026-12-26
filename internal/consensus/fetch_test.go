@@ -105,7 +105,7 @@ func TestMissingFrontierAbove_SurfacesGapAboveFloor(t *testing.T) {
 	st, wedgeRound, missing := waitFrontierStore(t)
 
 	got := st.missingFrontierAbove(wedgeRound)
-	if len(got) != 1 || got[0] != missing {
+	if len(got) != 1 || got[0] != (vertexRef{hash: missing, round: 6}) {
 		t.Fatalf("missingFrontierAbove = %v, want the single absent round-6 vertex %x", got, missing[:4])
 	}
 
@@ -191,7 +191,7 @@ func TestMissingAncestors_ReturnsAbsentFrontier(t *testing.T) {
 	st, anchor, missing := stallStore(t)
 
 	got := st.missingAncestors(anchor)
-	if len(got) != 1 || got[0] != missing {
+	if len(got) != 1 || got[0] != (vertexRef{hash: missing, round: 0}) {
 		t.Fatalf("missingAncestors = %v, want the single absent parent %x", got, missing[:4])
 	}
 

@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	flatbuffers "github.com/google/flatbuffers/go"
-
 	"BluePods/internal/consensus"
 	"BluePods/internal/network"
 	"BluePods/internal/podvm"
@@ -66,65 +64,37 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 	}
 }
 
-// buildRound0Vertex builds a validly-signed round-0, epoch-0 vertex (no parents, no
-// transactions) so a listener DAG holding its producer accepts it through AddVertex.
-// It returns the serialized bytes and the vertex hash.
+// buildRound0Vertex returns the round-0 vertex a producer holding the key emits, and its
+// hash. It comes out of real production: any other writer could give it a form no node
+// accepts.
 func buildRound0Vertex(t *testing.T, priv ed25519.PrivateKey) ([]byte, consensus.Hash) {
 	t.Helper()
 
-	var producer [32]byte
+	db, err := storage.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("storage: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	var producer consensus.Hash
 	copy(producer[:], priv.Public().(ed25519.PublicKey))
 
-	build := func(hash, bodyHash, sig []byte) []byte {
-		b := flatbuffers.NewBuilder(256)
+	dag := consensus.New(db, consensus.NewValidatorSet([]consensus.Hash{producer}), nil, consensus.Hash{}, 0, priv, nil)
+	defer dag.Close()
 
-		types.VertexStartParentsVector(b, 0)
-		parents := b.EndVector(0)
-		types.VertexStartTransactionsVector(b, 0)
-		txs := b.EndVector(0)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if entries := dag.ExportVertices(0, 0); len(entries) == 1 {
+			var hash consensus.Hash
+			copy(hash[:], types.GetRootAsVertex(entries[0].Data, 0).HashBytes())
 
-		var hashVec, bodyHashVec, sigVec flatbuffers.UOffsetT
-		if hash != nil {
-			hashVec = b.CreateByteVector(hash)
+			return entries[0].Data, hash
 		}
-		if bodyHash != nil {
-			bodyHashVec = b.CreateByteVector(bodyHash)
-		}
-		if sig != nil {
-			sigVec = b.CreateByteVector(sig)
-		}
-		prodVec := b.CreateByteVector(producer[:])
-
-		types.VertexStart(b)
-		if hash != nil {
-			types.VertexAddHash(b, hashVec)
-		}
-		types.VertexAddRound(b, 0)
-		types.VertexAddProducer(b, prodVec)
-		if sig != nil {
-			types.VertexAddSignature(b, sigVec)
-		}
-		types.VertexAddParents(b, parents)
-		types.VertexAddTransactions(b, txs)
-		types.VertexAddEpoch(b, 0)
-		if bodyHash != nil {
-			types.VertexAddBodyHash(b, bodyHashVec)
-		}
-		b.Finish(types.VertexEnd(b))
-
-		return b.FinishedBytes()
+		time.Sleep(10 * time.Millisecond)
 	}
 
-	// The identity is the header hash: BLAKE3 over {producer, round, epoch,
-	// frontier_round, index_root, body_hash}, with body_hash covering the body.
-	hash, bodyHash, ok := consensus.VertexIdentity(build(nil, nil, nil))
-	if !ok {
-		t.Fatal("the test vertex must be readable")
-	}
-
-	sig := ed25519.Sign(priv, hash[:])
-
-	return build(hash[:], bodyHash[:], sig), hash
+	t.Fatal("the producer never emitted its round-0 vertex")
+	return nil, consensus.Hash{}
 }
 
 // startServingNode builds a server node whose DAG holds the given vertex and serves

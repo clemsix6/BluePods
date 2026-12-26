@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -46,7 +47,7 @@ func TestVertexIdentity_EveryFieldIsCovered(t *testing.T) {
 
 	pristine := buildFullVertex(t, validators[0])
 
-	if err := dag.validateSignature(types.GetRootAsVertex(pristine, 0)); err != nil {
+	if err := dag.validateSignature(types.GetRootAsVertex(pristine, 0), pristine); err != nil {
 		t.Fatalf("the unmutated fixture must verify: %v", err)
 	}
 
@@ -59,7 +60,8 @@ func TestVertexIdentity_EveryFieldIsCovered(t *testing.T) {
 				t.Fatalf("%s.%s is absent from the fixture, so the mutation applied nothing", m.table, m.field)
 			}
 
-			if err := dag.validateSignature(vertex); err == nil {
+			// Only a hash may answer: a refusal of the form would hide a field neither covers.
+			if err := dag.validateSignature(vertex, data); !errors.Is(err, errBadSignature) {
 				t.Fatalf("flipping %s.%s left the identity and the signature intact: the field is covered by neither hash", m.table, m.field)
 			}
 		})

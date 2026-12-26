@@ -117,6 +117,45 @@ func BenchmarkVertexIdentityLoaded(b *testing.B) {
 	}
 }
 
+// BenchmarkValidateLoadedVertex measures the two halves of a loaded vertex's validation:
+// the signature, which is all a forgery costs, and the body, which only a signed vertex
+// gets to.
+func BenchmarkValidateLoadedVertex(b *testing.B) {
+	validators, _ := newBenchValidatorSet(1)
+	dag := New(newBenchStorage(b), NewValidatorSet(nil), nil, benchSystemPod, 1, validators[0].privKey, nil)
+	defer dag.Close()
+
+	parents, txs := make([]Hash, 67), make([][]byte, 300)
+	for i := range parents {
+		parents[i] = blake3.Sum256([]byte{byte(i)})
+	}
+	for i := range txs {
+		txs[i] = buildBenchATX(i)
+	}
+
+	data := dag.buildVertex(1, parents, txs)
+	vertex := types.GetRootAsVertex(data, 0)
+
+	b.Run("signature", func(b *testing.B) {
+		for range b.N {
+			_ = ed25519.Verify(vertex.ProducerBytes(), vertex.HashBytes(), vertex.SignatureBytes())
+		}
+	})
+	b.Run("body", func(b *testing.B) {
+		b.SetBytes(int64(len(data)))
+		for range b.N {
+			if err := dag.validateBody(vertex, data); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("form alone", func(b *testing.B) {
+		for range b.N {
+			_ = canonicalVertex(vertex)
+		}
+	})
+}
+
 // buildBenchATX builds a serialized AttestedTransaction of a realistic shape: a
 // transaction with arguments, one collected object and its quorum proof.
 func buildBenchATX(n int) []byte {
@@ -200,7 +239,7 @@ func BenchmarkValidateSignature(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		_ = dag.validateSignature(vertex)
+		_ = dag.validateSignature(vertex, data)
 	}
 }
 
@@ -357,49 +396,5 @@ func buildBenchVertex(v testValidator, round uint64, parents []Hash, epoch uint6
 	vertexOffset := types.VertexEnd(builder)
 	builder.Finish(vertexOffset)
 
-	unsigned := builder.FinishedBytes()
-	hash, bodyHash := vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	sig := ed25519.Sign(v.privKey, hash[:])
-
-	builder.Reset()
-
-	hashVec := builder.CreateByteVector(hash[:])
-	bodyHashVec := builder.CreateByteVector(bodyHash[:])
-	sigVec := builder.CreateByteVector(sig)
-	producerVec = builder.CreateByteVector(v.pubKey[:])
-
-	parentOffsets = make([]flatbuffers.UOffsetT, len(parents))
-	for i, p := range parents {
-		hVec := builder.CreateByteVector(p[:])
-		pVec := builder.CreateByteVector(make([]byte, 32))
-
-		types.VertexLinkStart(builder)
-		types.VertexLinkAddHash(builder, hVec)
-		types.VertexLinkAddProducer(builder, pVec)
-		parentOffsets[i] = types.VertexLinkEnd(builder)
-	}
-
-	types.VertexStartParentsVector(builder, len(parentOffsets))
-	for i := len(parentOffsets) - 1; i >= 0; i-- {
-		builder.PrependUOffsetT(parentOffsets[i])
-	}
-	parentsVec = builder.EndVector(len(parentOffsets))
-
-	types.VertexStartTransactionsVector(builder, 0)
-	txsVec = builder.EndVector(0)
-
-	types.VertexStart(builder)
-	types.VertexAddHash(builder, hashVec)
-	types.VertexAddRound(builder, round)
-	types.VertexAddProducer(builder, producerVec)
-	types.VertexAddSignature(builder, sigVec)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, epoch)
-	types.VertexAddBodyHash(builder, bodyHashVec)
-	vertexOffset = types.VertexEnd(builder)
-
-	builder.Finish(vertexOffset)
-
-	return builder.FinishedBytes()
+	return signVertex(types.GetRootAsVertex(builder.FinishedBytes(), 0), v.privKey)
 }

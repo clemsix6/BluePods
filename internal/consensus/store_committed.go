@@ -70,6 +70,14 @@ func (s *store) setCommitFloorLocked(round uint64) {
 	s.saveCommitFloor(round)
 }
 
+// isBelowCommitFloor is belowCommitFloor for a caller that does not hold s.mu.
+func (s *store) isBelowCommitFloor(round uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.belowCommitFloor(round)
+}
+
 // loadCommitFloor restores the persisted snapshot commit floor at boot.
 func (s *store) loadCommitFloor() {
 	data, err := s.db.Get(commitFloorKey)

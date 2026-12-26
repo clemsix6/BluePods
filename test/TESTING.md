@@ -415,10 +415,17 @@ foreign. It is emitted just before `node.ready`, and never together with
   node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
-`bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
-`fee_summary`, or `unknown` (a defensive fallback for a validation failure
-path that does not map to any of the above; should not occur in practice).
-A rejected vertex is dropped: not stored, not served, not relayed.
+`bad_signature`, `not_canonical` (the vertex is the one its producer signed,
+but its bytes are not the ones that producer's code writes: something was
+appended or slipped in on the way), `wrong_epoch`, `parent_round` (a parent is
+not from the round just below, a vertex of round zero names one, or a later one
+names none), `too_many_parents`, `repeated_parent`, `too_large`, or `unknown` (a
+defensive fallback for a validation failure path that does not map to any of
+the above; should not occur in practice). A rejected vertex is dropped: not
+stored, not served, not relayed. Each reason depends only on the vertex's bytes and its parents' bytes, so
+every node rejects the same vertices. A vertex that names an absent parent, or
+that a producer unknown to this node signed, waits instead, and is announced as
+received or rejected once its fate is known.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
 index root the receiving node disproved against its own committed history at
