@@ -97,7 +97,7 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 
 	dag2 := New(db2, restored, nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(epochLen), WithListenerMode())
-	t.Cleanup(func() { dag2.Close() })
+	defer dag2.Close() // before db2, which its loops read
 
 	// The bootstrap path re-seeds ONLY the founder into the committed set on every
 	// start (SeedGenesisValidator). Mimic that so committedMembers reflects what a

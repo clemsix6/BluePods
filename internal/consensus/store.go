@@ -19,7 +19,8 @@ var (
 
 // store holds DAG vertices with persistent storage.
 type store struct {
-	db *storage.Storage
+	db     *storage.Storage // db holds what the node receives and observes, written as it arrives
+	ledger *storage.Ledger  // ledger holds what a committed round produces, written with it
 
 	// In-memory indexes rebuilt from storage on startup.
 	mu          sync.RWMutex
@@ -46,6 +47,7 @@ type store struct {
 func newStore(db *storage.Storage) *store {
 	s := &store{
 		db:                  db,
+		ledger:              db.Ledger(),
 		byRound:             make(map[uint64][]Hash),
 		committedVertices:   make(map[Hash]bool),
 		quarantinedVertices: make(map[Hash]bool),
@@ -93,22 +95,20 @@ func (s *store) add(data []byte, hash Hash, round uint64, producer Hash) bool {
 		return false
 	}
 
-	// Store vertex data
-	vertexKey := makeVertexKey(hash)
-	_ = s.db.Set(vertexKey, data)
-
-	// Store round index entry
-	roundKey := makeRoundKey(round, hash)
-	_ = s.db.Set(roundKey, producer[:])
-
-	// Update in-memory index
-	s.byRound[round] = append(s.byRound[round], hash)
-
-	// Update latest round
+	// The vertex and its round entry land together: a vertex found without its
+	// entry would count as received and never be asked for again, while belonging
+	// to no round.
+	pairs := []storage.KeyValue{
+		{Key: makeVertexKey(hash), Value: data},
+		{Key: makeRoundKey(round, hash), Value: producer[:]},
+	}
 	if round > s.latestRound {
 		s.latestRound = round
-		s.saveLatestRound(round)
+		pairs = append(pairs, latestRoundKV(round))
 	}
+	_ = s.db.SetBatch(pairs)
+
+	s.byRound[round] = append(s.byRound[round], hash)
 
 	return true
 }
@@ -273,12 +273,9 @@ func (s *store) loadLatestRound() {
 	s.latestRound = binary.BigEndian.Uint64(data)
 }
 
-// saveLatestRound persists the latest round to storage.
-func (s *store) saveLatestRound(round uint64) {
-	key := append(prefixMeta, []byte("latestRound")...)
-	data := make([]byte, 8)
-	binary.BigEndian.PutUint64(data, round)
-	_ = s.db.Set(key, data)
+// latestRoundKV returns the pair persisting the latest round.
+func latestRoundKV(round uint64) storage.KeyValue {
+	return storage.KeyValue{Key: metaKey("latestRound"), Value: binary.BigEndian.AppendUint64(nil, round)}
 }
 
 // loadMetaUint64 reads a big-endian uint64 metadata value. ok is false when the key
@@ -389,7 +386,7 @@ func (s *store) ImportVertices(entries []VertexEntry) uint64 {
 
 	if maxRound > s.latestRound {
 		s.latestRound = maxRound
-		s.saveLatestRound(maxRound)
+		_ = s.db.SetBatch([]storage.KeyValue{latestRoundKV(maxRound)})
 	}
 
 	return maxRound
@@ -409,8 +406,10 @@ func (s *store) importVertexLocked(entry VertexEntry) bool {
 		return false
 	}
 
-	_ = s.db.Set(makeVertexKey(hash), entry.Data)
-	_ = s.db.Set(makeRoundKey(entry.Round, hash), producer[:])
+	_ = s.db.SetBatch([]storage.KeyValue{
+		{Key: makeVertexKey(hash), Value: entry.Data},
+		{Key: makeRoundKey(entry.Round, hash), Value: producer[:]},
+	})
 	s.byRound[entry.Round] = append(s.byRound[entry.Round], hash)
 
 	if entry.Committed {

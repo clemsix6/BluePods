@@ -46,12 +46,13 @@ type ObjectTrackerEntry struct {
 // bookkeeping from committed transactions. Persisted to Pebble with "t:"
 // prefix. Replaces the in-memory versionTracker.
 type objectTracker struct {
-	db *storage.Storage // db is the underlying Pebble storage
+	db *storage.Ledger // db is the ledger entries are stored in
 }
 
-// newObjectTracker creates an object tracker backed by the given storage.
+// newObjectTracker creates an object tracker backed by the given storage. It
+// writes through the ledger, so a round's effects land whole or not at all.
 func newObjectTracker(db *storage.Storage) *objectTracker {
-	return &objectTracker{db: db}
+	return &objectTracker{db: db.Ledger()}
 }
 
 // checkAndUpdate verifies expected versions and increments mutable objects.
