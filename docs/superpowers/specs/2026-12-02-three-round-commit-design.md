@@ -1,17 +1,21 @@
 # Admissible vertices, three-round commit and paced production design
 
-**Goal:** Make the strict commit rule agree on every honest node whatever subset of the DAG it holds, and let rounds advance on evidence rather than on a fixed tick. Three corrections, in dependency order:
+**Goal:** Make the commit rule agree on every honest node whatever subset of the DAG it holds, and let rounds advance on evidence rather than on a fixed tick. Three corrections, in dependency order:
 
 1. **Admissible vertices.** A vertex counts in the commit rule (as an anchor candidate, a vote, a non-vote, a certificate or a resolving anchor) only if its stored parents carry a stake quorum of the previous round. Thin vertices stay stored and relayed and are committed as history, but they never weigh in a decision.
 2. **Three-round commit.** The two-round anchor decision is replaced by the Mysticeti rule: propose at round N, vote at N+1, certify at N+2, decide directly from a quorum of certificates or a quorum of non-votes, and decide an undecided round from the first later committed anchor at round N+3 or above.
-3. **Paced production.** In strict rounds a vertex is produced when the previous round holds a stake quorum, the previous round's designated anchor has arrived or a short timeout has expired, and a minimum delay has passed since this node's own last vertex. An idle heartbeat keeps the network alive at today's cadence.
+3. **Paced production.** A vertex is produced when the previous round holds a stake quorum, the previous round's designated anchor has arrived or a short timeout has expired, and a minimum delay has passed since this node's own last vertex. An idle heartbeat keeps the network alive at today's cadence.
 
 **Why now:** `anchorStatus` (`internal/consensus/anchor_decision.go:74`) resolves an undecided round through the first later certified anchor, including the round immediately above (`anchor_decision.go:83-84`), while the round's own direct verdict can still form from vertices not yet received. Two honest nodes holding the same DAG, one completely and one partially, return opposite verdicts for the same round, in both directions, and `commitNextRound` (`internal/consensus/commit.go:98`) advances the cursor irreversibly on either. The reproduction (two tests inserting vertices straight into the store) fails on current code. Separately, vertex ingress enforces no parent stake quorum (`validateParentsQuorum`, `internal/consensus/validate.go:346`, is a one-known-parent presence check), and every quorum-intersection argument for a DAG commit rule, the current one included, rests on one. The fixed 500 ms production tick (`dag.go:20`, `shouldTriggerProduction` at `dag.go:1046`) hides both problems by letting every node collect a full round before producing; network-speed production would expose them, which is why the rule and the admissibility predicate land and are proven before production changes.
 
-Both failures also happen on live five-node clusters running current code:
+These failures also happen on live five-node clusters running current code:
 
 - **Fork.** In a 4|1 partition, the four-node side skipped a round that the isolated node committed after the heal. The four nodes held three citations of the round's anchor and resolved it through the anchor one round above, which did not cite it; the isolated node held its own vertex, the fourth citation, and committed directly. The scenario ended green because its rollback check reads committed anchors only.
 - **Permanent halt.** With one validator of five dead, the commit cursor stops for good a few rounds after the strict regime starts while production runs on. Bootstrap production lets each validator advance on a single parent, so validators drift apart by several rounds and the leading one cites only itself. That drift spills into the first strict rounds, where one live validator that does not cite the anchor is enough to leave a round undecided. When the round above it is undecided too and only the dead validator's silence rules its certification out, `scanPastUndecided` (`anchor_decision.go:117`) waits for vertices that will never exist. Every node holds the whole DAG; nothing is missing.
+
+- **Fork during bootstrap.** On a loaded machine, with no crash and no partition, the registration of the fifth validator committed at round 113 on two nodes and at round 116 on the three others. Each registration refreezes the epoch-0 committee, so the two groups designated different producers from the next round on, and ninety rounds were decided differently.
+
+The last one is out of reach of any commit rule: nodes that disagree on the committee cannot agree on a decision. The bootstrap regime therefore goes away. The committee of epoch 0 is a list given to every node at construction and frozen there, every round is strict, and registrations and bonds count from the first boundary, as in every later epoch.
 
 Replaying the halted cluster's DAG through a prototype of the rule below decides every round up to the last two, identically on the four live nodes.
 
@@ -23,18 +27,18 @@ Replaying the halted cluster's DAG through a prototype of the rule below decides
 
 In scope:
 
-- An admissibility predicate evaluated by the commit rule, and the production gate that keeps honest strict-round vertices admissible.
+- An admissibility predicate evaluated by the commit rule, and the production gate that keeps honest vertices admissible.
 - Ingress whose outcome never depends on the receiver's progress: a vertex waits for every parent it lists, and nothing a receiver could decide differently refuses one for good (section 3.6).
-- One vertex per validator per round across restarts, and a lagging validator that rejoins the strict frontier (section 3.7). The safety argument assumes the first; the quorum of a small committee needs the second.
-- The three-round decision rule for strict rounds, its safety and liveness arguments, the removal of the guards it makes unnecessary, and the rewiring of the relaxed bootstrap path around it.
-- Production conditions for strict rounds, the round cursor, and the round-denominated parameters whose wall-clock meaning the new cadence changes enough to break a feature.
+- One vertex per validator per round across restarts, and a lagging validator that rejoins the frontier (section 3.7). The safety argument assumes the first; the quorum of a small committee needs the second.
+- The three-round decision rule, its safety and liveness arguments, and the removal of the two-round rule with its guards.
+- The removal of the bootstrap regime from the commit rule and from production. The committee given at construction, the frozen epoch 0, and the flags and persisted state of the regime are a separate change; the two share one interface, `consensus.New` taking the founding committee (section 4.10).
+- One change of the vertex format, so that the signed bytes are the bytes that travel (section 3.8).
+- Production conditions, the round cursor, and the round-denominated parameters whose wall-clock meaning the new cadence changes enough to break a feature.
 - Events, unit regression tests, a randomized-delivery property test, scenario extension, and alignment of the whitepaper and README.
 
 Non-goals:
 
 - **No admissibility check at ingress.** Admissibility is a decision-time property (section 3.2 explains why). The only change to `validateVertex` (`validate.go:55`) is section 3.6.
-- **No redesign of the relaxed bootstrap regime.** Its decision function is kept as it is (section 4.10). The new rule does not need it changed.
-- **No wire or persisted format change.** The node's own vertex is written durably, in the same keys. Votes are read from existing parent links; no snapshot version bump.
 - Attestation proof binding, holder assignment, gas metering, pod deployment.
 - Pre-existing issues found on the way are reported in section 10, not fixed.
 
@@ -61,7 +65,6 @@ Where BluePods differs, and why safety still holds:
 | Several proposer slots per round, round-robin | One designated anchor per round, chosen by hash over eligible committed members (`anchorProducerFor`, `anchor.go:26`) | The paper's proofs are per slot; a single slot per round is the special case `numOfProposers = 1`. Designation is a deterministic function of committed state, identical on every node deciding the round. |
 | Vote by depth-first search | Vote = the first parent link that names the designated producer | BluePods parents are exactly the previous round (`collectParents`, `dag.go:1449`; `validateParentLink` rejects other rounds when it runs, `validate.go:331`), so a round-N+1 vertex reaches round N only through its direct parents, and the depth-first search reduces to "first parent of that author". Reading the producer from the link makes the vote a function of the voter's own bytes. |
 | Validity rule at ingress: 2f + 1 parents | Admissibility evaluated by the commit rule (section 3) | Every lemma that uses the validity rule is applied only to vertices the rule has proven admissible. |
-| No bootstrap phase | Relaxed bootstrap regime, one-supporter certificate | Unchanged and kept apart (section 4.10); strict decisions never consult relaxed rounds' votes. |
 
 **Fault assumption.** For every round x a decision consults, the capped stake (under the weights W(x) of section 4.6) of validators that are Byzantine or whose round-x vertex is not admissible is below a third of the capped total. Honest validators sign at most one vertex per round, restarts included (section 3.7), and write truthful parent links.
 
@@ -80,35 +83,31 @@ A vertex with a parent not yet stored is **not yet admissible**: it counts nowhe
 
 ### 3.2 Where it is evaluated, and why not at ingress
 
-The predicate is evaluated by the commit rule only, inside the decision of a strict round, against the weights that decision uses. Thin vertices are stored, relayed, citable, and applied as ordinary history when a committed anchor's causal batch reaches them; they are never an anchor candidate that commits, a vote, a non-vote, a certificate or a resolving anchor.
+The predicate is evaluated by the commit rule only, inside the decision of a round, against the weights that decision uses. Thin vertices are stored, relayed, citable, and applied as ordinary history when a committed anchor's causal batch reaches them; they are never an anchor candidate that commits, a vote, a non-vote, a certificate or a resolving anchor.
 
 Ingress rejection was rejected. A receiver whose commit cursor lags cannot resolve the snapshot for a far-ahead vertex's round, so it would have to buffer or accept, while a caught-up receiver rejects. A vertex some nodes refuse and others store and cite leaves the refusing nodes unable to complete any causal batch that reaches it, the wedge the whitepaper's "Enforcing the anchor" doctrine and the quarantine path (`validate.go:96-110`) exist to avoid. Quarantine (stored, never referenced) was rejected for the same reason: it is an arrival-time verdict, so two nodes would quarantine differently, and "never referenced" is a node-local production filter that buys nothing for safety (section 4.7 shows a thin parent is harmless to its child).
 
 The decision-time predicate cannot fork: every node deciding round N resolves W identically (section 4.6), and a vertex counts only when it is complete, so a node with fewer parents under-counts and waits. Under-counting is conservative in every role: commit and skip both require a quorum of counted vertices, and the indirect rule reads a resolving anchor's full causal history, where admissibility is exact. It cannot wedge on its own: an honest vertex has all its parents somewhere in the network, and the existing fetch paths (`onWaitStall`, `requestMissingFrontier`, `commit.go:174`, `commit.go:219`) retrieve them; a vertex whose parent does not exist never enters the store (section 3.6).
 
-### 3.3 Production keeps honest strict-round vertices admissible
+### 3.3 Production keeps honest vertices admissible
 
-A strict-round vertex is produced only when the round-(r-1) vertices it will cite carry the stake quorum under the producer's own resolution of W(r - 1), the same predicate the commit rule applies:
+A vertex at round r is produced only when the round-(r-1) vertices it will cite carry the stake quorum under the producer's own resolution of W(r - 1), the same predicate the commit rule applies. Three exceptions of current code go:
 
-- **The live-set fallback goes for strict rounds.** `hasQuorumFromRound` falls back to `d.validators` when no snapshot resolves (`dag.go:1367-1370`). In strict rounds a producer that cannot resolve the snapshot does not produce and re-announces its frontier leaf instead (`frontierLeafToRebroadcast`, `dag.go:1171`). A snapshot fails to resolve only when the round is more than one epoch ahead of the producer's commit cursor (`HoldersForEpoch`, `epoch.go:698`), so this is backpressure: production resumes once the cursor catches up, which needs no new production because the rounds it decides already exist. It requires an epoch longer than the relaxed silence span plus the rounds that decide (section 5.6): a relaxed round designated to a dead member waits for that whole span above it, which production must be able to reach.
-- **The node-local relaxations go for strict rounds.** `hasQuorumFromRound` relaxes to one producer while `isInTransitionOrBuffer` or `isRoundInTransitionOrBuffer` holds (`dag.go:1355`), and both read node-local state (`transitionRound`, set by `enterTransition` at `dag.go:364`, `dag.go:647`, `commit.go:1596`; `fullQuorumAchieved`). A joiner enters that window at import, so it would produce thin vertices in strict rounds. The production regime is now keyed on the committed latch (`roundIsRelaxed`, `regime.go:19`), published through a lock-free mirror; the node-local windows keep governing relaxed production only.
+- **The live-set fallback.** `hasQuorumFromRound` falls back to `d.validators` when no snapshot resolves (`dag.go:1367-1370`). A producer that cannot resolve the snapshot does not produce and re-announces its frontier leaf instead (`frontierLeafToRebroadcast`, `dag.go:1171`). A snapshot fails to resolve only when the round is more than one epoch ahead of the producer's commit cursor (`HoldersForEpoch`, `epoch.go:698`), so this is backpressure: production resumes once the cursor catches up, which needs no new production because the rounds it decides already exist.
+- **The node-local relaxations.** `hasQuorumFromRound` accepts one producer inside the transition and convergence windows (`dag.go:1355`), which read node-local state. They served the bootstrap regime and leave with it. Without the gate, validators that drifted apart keep producing thin vertices, no round ever gathers admissible certificates, and the rule waits forever.
+- **The parent filter of a synced node.** After a snapshot import, `collectParents` keeps only producers present in the snapshot until the node's first production (`dag.go:1457`). A producer that registered since is left out, and the joiner can stay below the quorum for good (confirmed by a test).
 
-This gate is also what ends the bootstrap drift, so the rule depends on it for liveness and not only for safety. A leading validator stops at the first strict round until a stake quorum of the round below has arrived, and the committee realigns there. Without the gate, drifted validators keep producing thin vertices, no strict round ever gathers admissible certificates, and the rule waits forever: today's node-local convergence window (`isRoundInTransitionOrBuffer`) closes only on a direct strict commit, which the drift itself prevents.
+### 3.4 Choosing parents
 
-A node whose commit cursor has not yet reached the round that armed the strict latch does not know a round is strict. The latch sets `strictStartRound` the grace plus buffer windows above the arming round (`latchStrictRegime`, `regime.go:133`), so a node that never produces a relaxed round further than those windows above its own cursor cannot sign a strict round without knowing it. That bound becomes part of the relaxed gate. It is never smaller than the silence span plus the rounds that decide, so it cannot starve the span. It also stops a member isolated during bootstrap from signing hundreds of rounds alone, as the isolated node of the live partition runs did.
-
-### 3.4 Inside the relaxed bootstrap window
-
-Admissibility is a strict-regime predicate. Relaxed rounds keep one-producer production (`hasQuorumFromRound` with its relaxations, the tick) under the bound of section 3.3, ingress applies the same rules there as everywhere (section 3.6), and relaxed rounds are decided by the relaxed function, which never consults admissibility. A strict decision consults vertices at rounds N - 1 and above only as parents of the round-N candidate, so the predicate's weights for those parents come from W(N - 1) as resolved by the decision, whichever regime round N - 1 was produced under.
+A vertex names a bounded number of parents (section 3.6), so production chooses when more are stored. The order keeps the quorum and the vote whatever a faulty validator sends: the node's own previous vertex, then one vertex per member of the previous round's committee as the snapshot gives it, then one per other registered validator, then one per unknown producer, then further vertices of producers already cited. Below the limit the list is the one of today.
 
 ### 3.5 Private chains
 
 One validator can chain vertices citing only its own previous vertex up to any height: ingress accepts them and they raise `store.latestRound`. Every such vertex above the honest frontier is thin, because the round below it holds no stake quorum of stored vertices. Consequences under this design:
 
 - They count in no decision.
-- The strict rule reads no highest-stored-round predicate. Its forward search stops at the **quorum frontier**: the first round above the cursor whose stored producers lack the stake quorum (section 4.5). An admissible vertex at round x + 1 implies a stored quorum at x, so no round at or above the quorum frontier minus two can be committed on this view. One validator cannot move that frontier.
-- The round cursor `d.round` advances to x + 1 only when round x holds the production quorum for its regime, instead of jumping to any received round (`updateRound`, `dag.go:1054`, called from `onVertexAdded`, `dag.go:1033`). It is re-evaluated when a vertex is stored and on every production attempt, because an epoch transition can make a snapshot resolve without any vertex arriving. A private chain, or a stranger's vertex announcing a huge round, no longer moves the production round, the dashboard round, or `consensus.round.advanced` (`announceRoundAdvances`, `commit.go:68`).
-- The relaxed path still reads `store.highestRound()` (`silentHolders`, `anchor_decision.go:481`, and its scan bound, `anchor_decision.go:75`). In the relaxed regime one member certifies a round by design, so a single member moving rounds is within the trust that regime already concedes; it is reported in section 10, not changed.
+- The rule reads no highest-stored-round predicate. Its forward search stops at the **quorum frontier**: the first round above the cursor whose stored producers lack the stake quorum (section 4.5). An admissible vertex at round x + 1 implies a stored quorum at x, so no round at or above the quorum frontier minus two can be committed on this view. One validator cannot move that frontier.
+- The round cursor `d.round` advances to x + 1 only when round x holds the stake quorum, instead of jumping to any received round (`updateRound`, `dag.go:1054`, called from `onVertexAdded`, `dag.go:1033`). It is re-evaluated when a vertex is stored and on every production attempt, because an epoch transition can make a snapshot resolve without any vertex arriving. A private chain, or a stranger's vertex announcing a huge round, no longer moves the production round, the dashboard round, or `consensus.round.advanced` (`announceRoundAdvances`, `commit.go:68`).
 
 ### 3.6 Storing a vertex never depends on the receiver's progress
 
@@ -117,33 +116,53 @@ A vertex that some nodes store and cite while another refuses it for good freeze
 - `validateParentLink` (`validate.go:301`) admits a vertex whose parent is absent when the link names an unknown producer, and `validateVertex` skips `validateParents` altogether inside the bootstrap convergence window (`validate.go:76`). One registered validator halts the whole chain by citing a hash that does not exist: honest validators store the vertex and cite it, and no node can ever complete a batch that reaches it.
 - `validateProducer` reads the live validator set. A validator removed at an epoch boundary leaves it at once (`epoch.go:409`), so a node that commits the boundary before receiving that validator's last vertex refuses it, while its peers stored and cited it.
 - `validateParentsQuorum` (`validate.go:346`) refuses for good a vertex none of whose parents has a producer the receiver knows, which is the same dependence.
-- `validateFeeSummary` (`validate.go:390`) recomputes the summary from the receiver's current validator count (`calculateTxFee`, `commit.go:1344`), so a vertex carrying a transaction on a replicated object is refused by a node that committed a registration its producer had not. The differing value is confirmed by a test; the refusal was read in the code.
+- `validateFeeSummary` (`validate.go:390`) recomputes the summary from the receiver's current validator count (`calculateTxFee`, `commit.go:1344`), so a vertex carrying a transaction on a replicated object is refused by a node that committed a registration its producer had not.
 
 The rule is one sentence: a refusal for good is a function of the vertex's bytes and of its parents' bytes, and everything else is a wait that ends.
 
-- **Identity and signature come first**, before the producer or the parents are looked at. Nothing unsigned or carrying another vertex's identity is ever set aside. Today a corrupted copy sent before the genuine vertex takes its place in the buffer, and the genuine one is lost.
-- **An absent parent is a wait**, whatever its producer and whatever the regime. The child sits in the pending buffer, is retried when a vertex is stored or a producer registers, and has its parents fetched. A fabricated parent never arrives, so the vertex is never stored and never cited.
-- **An unknown producer is a wait** that ends when the producer registers, or as soon as the vertex is in the history of a vertex signed by a known producer. The second case is what makes the outcome the same everywhere: whatever one honest node stored and cited, every other node can store, however far apart their commits are. It covers a joiner whose registration the receiver has not committed and a validator the receiver has already removed, with no window to tune. Such a vertex carries no weight: every quorum reads stake from the epoch's snapshot.
+- **Identity and signature come first**, before the producer or the parents are looked at, and the signature before the body: the identity is computed over the header with the body hash it declares, so a stranger's forgery costs one signature check, not the rebuild of a full-size body. Nothing unsigned or carrying another vertex's identity is ever set aside. Today a corrupted copy sent before the genuine vertex takes its place in the buffer, and the genuine one is lost.
+- **One accepted form.** A vertex is accepted only as the exact bytes its producer's code writes. Bytes appended to a vertex, or slipped between its fields, are covered by neither its identity nor its signature, so any relay can swell another validator's vertex up to the network's message limit and have it stored and served that way (confirmed by a test). The producer emits its vertex through the same function the receiver compares against, or the two could drift and an honest vertex be refused everywhere. Section 3.8 makes the rule unnecessary.
+- **An absent parent is a wait**, whatever its producer. The child sits in the pending buffer, is retried when a vertex is stored or a producer registers, and has its parents fetched. A fabricated parent never arrives, so the vertex is never stored and never cited.
+- **An unknown producer is a wait** that ends when the producer registers, or as soon as the vertex is named: a known producer's vertex, waiting or stored, has it in its history. The second case is what makes the outcome the same everywhere: whatever one honest node stored and cited, every other node can store, however far apart their commits are. It covers a joiner whose registration the receiver has not committed and a validator the receiver has already removed, with no window to tune. Such a vertex carries no weight: every quorum reads stake from the epoch's snapshot.
 - **No refusal reads live state.** The one-known-parent refusal goes: the admissibility predicate is the authoritative check. The fee summary check goes, and the field with it: no other code reads it, fees are computed at commit, and a signed figure nobody verifies would end up trusted by someone. The vertex format is free to change, since no network runs.
-- **A vertex names a bounded number of parents.** The limit is a constant, so it is a function of the bytes. Without it the rule above lets one known validator make every node store as many strangers' vertices as it cares to cite in one vertex. The constant sits above the largest committee the network is sized for, since a vertex must be able to cite every holder. Production obeys the same limit, or a flood of double signatures would push honest vertices over it: `collectParents` takes one vertex per epoch holder first, then the other producers, then further vertices of a producer already cited.
-- **Below the commit floor of a snapshot, parents are not required.** A node that joined from a snapshot has no history below its floor, and the causal walk never goes there (`collectCausal`, `anchor.go:82`). Requiring parents at or below it would send such a node back towards genesis, one round at a time, whenever an old vertex surfaces late.
+- **A vertex names a bounded number of parents.** The limit is a constant, so it is a function of the bytes. Without it the rule above lets one known validator make every node store as many strangers' vertices as it cares to cite in one vertex. The constant sits above the largest committee the network is sized for, since a vertex must be able to cite every holder. Production obeys the same limit (section 3.4), or a flood of double signatures would push honest vertices over it.
+- **History below a snapshot's window is not exempted.** A node that joined from a snapshot waits for the parents of a late vertex like any other. Exempting them looks natural, since the causal walk never goes below the window, and it is wrong: one validator signs a vertex at the edge of the window with a parent that does not exist, then a private chain up to the frontier; the joiner stores the chain and cites its tip, nodes with full history never can, and the chain halts (confirmed by a test). Without the exemption, a chain withheld from below the window sends a joiner back towards genesis, as today. Section 10 names the cure.
 
 **A snapshot covers every round its source has yet to decide.** `ExportConsistentCut` (`regime_sync.go:102`) counts its window back from the round cursor. When the source's commits trail by more than the window, the joiner sets its commit floor above rounds nobody has decided yet, decides them later without the vertices under the floor, and reaches the same round as its source with part of the history never applied and no error (confirmed by a test). The window counts back from the lower of the commit cursor and the round cursor.
 
-**The buffer is bounded.** Every absent parent now goes through it, so one validator could fill it with vertices that never complete. Each known producer has its own share, in entries and in bytes, and all unknown producers together have one. When a share is full its highest round goes, whether that is the newcomer or a buffered vertex, because the lowest rounds are the ones that complete first and the fetch paths bring the others back. A vertex waited for by a known producer's vertex is never evicted by one nobody waits for. Only known producers' vertices count in `highestPendingRound`, which sizes the range a lagging node requests.
+**The buffer is bounded, and nobody can fill another's share.** Every absent parent goes through the pending buffer, so one validator could fill it with vertices that never complete. Bounding it per signer is not enough: a faulty validator fills its own share with noise, its genuine vertex, which honest vertices cite, is dropped at each fetch, and the honest chain above it is never stored (confirmed by a test). Shares follow the history instead:
+
+- Each known producer has one share. It holds the producer's waiting vertices and every waiting vertex those name, at any depth. A vertex several producers name is held in each of their shares, with one copy of its bytes.
+- Vertices of unknown producers that nobody known names share one common allotment.
+- A share is bounded in entries and in bytes. When it is full its highest round goes, newcomer included: the lowest rounds are the ones that complete first, and the fetch paths bring the others back.
+- Naming is a fact about a hash. It is recorded when the vertex that names it is set aside, so it holds even if that vertex is dropped before the named one arrives. A hash the commit loop asks for is named too, which covers a stored vertex that lacks a parent. When a producer registers, its waiting vertices start naming at that moment; when it leaves the set, its share goes, and what others name stays in theirs.
+- A stalled node asks for a bounded number of missing parents per share, lowest rounds first, so invented parents neither crowd out real ones nor start thousands of requests.
+
+An honest validator stores everything its vertices name, so its share only ever holds vertices that exist and can be fetched, and nothing a faulty validator signs enters it unless an honest vertex names it. The lowest rounds are kept, so they reach the stored history and complete upwards: progress on honest history does not depend on what others send.
+
+**A lagging node asks for the rounds it lacks.** The range request (`requestDeepGapRange`, `commit.go:245`) starts at the commit cursor, and a response carries a bounded number of vertices from the lowest round up. The three-round rule leaves about three full rounds above the cursor, so past some committee size the response holds nothing the node lacks and it never catches up (simulated at a hundred validators). The request starts at the first round above the cursor whose stored vertices lack the stake quorum, and spans no more rounds than one response can carry, so an announced round never sizes it. Only known producers' vertices trigger it.
 
 ### 3.7 One vertex per round across restarts, and rejoining the frontier
 
 Section 4.7 assumes an honest validator signs at most one vertex per round. Current code breaks this on restart: neither `d.round` nor `lastProducedRound` is restored, so a restarted node signs new vertices for rounds it already produced until gossip moves it forward. When the whole committee restarts, a quorum of honest validators can vote both ways.
 
-- **Restored position.** At construction, after every option has run, the node restores the highest round at which its store holds a vertex it signed itself, and seeds `d.round` from the highest stored round that holds the production quorum of its regime. It never produces at or below that restored round. Its frontier leaf re-announcement (`frontierLeafToRebroadcast`) uses the restored round too, so a committee that stopped in the middle of a round can complete it after a cold restart.
+- **Restored position.** At construction, after every option has run, the node restores the highest round at which its store holds a vertex it signed itself, and seeds `d.round` from the highest stored round that holds the stake quorum. It never produces at or below that restored round. Its frontier leaf re-announcement (`frontierLeafToRebroadcast`) uses the restored round too, so a committee that stopped in the middle of a round can complete it after a cold restart.
 - **Signed means on disk.** A node's own vertex, its round entry and the store's highest round are written in one batch that has reached the disk (`Storage.SetBatchSync`) before the vertex is broadcast. If the write fails, the vertex is not broadcast, its transactions go back to the pending queue and the round stays unsigned. Without this, a power cut can erase a vertex the network already counted, and the restored position with it. The cost is one disk sync per round, held under the production lock, so a local submission can wait for it.
-- **Sequential up to the first strict round, included.** A node that has signed a vertex produces the round after its last signed one, restored or not, until it has signed `strictStartRound`. Two things break if it jumps earlier. The last relaxed round loses the vertices that would give it the stake quorum the first strict round needs, and nobody can fill it any more. And a relaxed round whose designated producer is alive but absent from the round above never decides, because the relaxed rule keeps waiting for that live member's citation. A node's first ever production keeps today's behaviour.
-- **Rejoining in strict rounds.** Past that point, a node that fell behind produces one above the highest round that holds a strict stake quorum, provided it is above its last signed round, and otherwise the round after its last signed one. Today it replays one round at the network's own pace, keeps its distance forever, and none of its vertices is ever cited: the committee has lost it although it is alive. The rounds it leaves out already hold a stake quorum, and the direct rule skips the ones it was designated for. The target is read from the strict quorum itself, not from `d.round`, which a relaxed lead may have pushed further.
+- **Rejoining the frontier.** A node that fell behind produces one above the highest round that holds a stake quorum, provided it is above its last signed round, and otherwise the round after its last signed one. Today it replays one round at the network's own pace, keeps its distance forever, and none of its vertices is ever cited: the committee has lost it although it is alive. The rounds it leaves out already hold a stake quorum, and the direct rule skips the ones it was designated for. A node's first production follows the same rule.
+- **Only over rounds whose committee is settled.** Rounds of the next epoch are weighed with the current committee until the boundary commits (section 4.6). A quorum read that way can vanish at the boundary, and the rounds jumped over can then no longer be filled by the members that jumped. In a simulation of six thousand random committee changes with slow and dead members, jumping on such a quorum halted 69 of them for good. Counting only rounds of an epoch the node has really entered halted none. In the rounds beyond, the node goes one round at a time.
+- **A vertex of its own key that it does not hold.** A node that receives one learns that its key signed that round before, from an older disk or another machine. The signature is enough: the vertex may still wait for its parents. If it has signed nothing since it started, it takes that round as its last signed one. If it has, a second node runs under the same key: it stops producing and reports it.
+
+### 3.8 The signed bytes are the bytes that travel
+
+Today a receiver rebuilds the body of every vertex with the FlatBuffers library to compute the hash the signature covers. The library's output is thereby part of the protocol, a stranger's message costs a rebuild, and bytes outside the rebuilt fields are covered by nothing.
+
+A vertex becomes three parts in a row: the fixed-size header (`headerSize`, `header.go`), the signature, and the body. The body hash is taken over the body's bytes as received, the identity over the header, and the signature over the identity. Nothing is rebuilt, an added byte changes the hash, and section 3.6's single accepted form needs no rule of its own. The header keeps the layout light clients verify. The body loses the fee summary. The network's identity enters what is signed in the same change, as the network settings define it, so the format moves once.
+
+This comes after the ingress, the rule and production, once the changes that regenerate the shared types have landed. No network runs, so there is no old format to read.
 
 ---
 
-## 4. Correction 2: the three-round commit rule (strict rounds)
+## 4. Correction 2: the three-round commit rule
 
 ### 4.1 Definitions
 
@@ -174,7 +193,7 @@ status(r) is the same rule applied to round r, recursively, with the weights of 
 
 ### 4.4 Commit sequence and the cursor
 
-Unchanged in shape: `commitNextRound` decides the round at the cursor, applies the batch on commit (`commitAnchorBatch`, `commit.go:335`), emits a skip on skip, and stops on wait (`commit.go:98-123`). The decision returns whether it was direct, which `markQuorumIfDirect` (`commit.go:370`) uses to latch `fullQuorumAchieved` on the first strict direct commit; that latch fires one round later than today. Ingress no longer reads it (section 3.6) and strict production reads the committed latch instead (section 3.3).
+Unchanged in shape: `commitNextRound` decides the round at the cursor, applies the batch on commit (`commitAnchorBatch`, `commit.go:335`), emits a skip on skip, and stops on wait (`commit.go:98-123`). The decision returns whether it was direct, which the events report (section 7). `markQuorumIfDirect` (`commit.go:370`) and the `fullQuorumAchieved` latch it fires go: ingress no longer reads the latch (section 3.6), and production no longer relaxes (section 3.3).
 
 ### 4.5 Evaluation cost and memoization
 
@@ -189,7 +208,7 @@ Rounds of the next epoch resolve to the forward proxy, which is the current epoc
 - A resolving anchor's status computed for N under the proxy may differ from that round's own decision later under the real snapshot. Agreement is unaffected: every node decides N under the same weights and every node decides the later round under the same weights.
 - An honest vertex produced against the real next-epoch snapshot can be thin under the proxy when the boundary moved stake or membership. The fault assumption absorbs it, up to the stake that moved. Section 10 reports this and the follow-up that removes it (freezing the next committee one epoch ahead).
 
-Within an epoch the snapshot is fixed once the strict latch has armed: `refreezeGenesisRegime` stops refreezing epoch 0 at the latch (`regime.go:65-68`), and strict rounds start after it.
+Within an epoch the snapshot is fixed. The founding committee is frozen at construction, and every later one at the boundary that opens its epoch.
 
 ### 4.7 Safety
 
@@ -223,27 +242,32 @@ After GST, with the production timeout of section 5 above the network delay:
 
 ### 4.9 Fate of each existing guard
 
-| Guard | Fate | Reason |
+The two-round rule and everything that patched it are deleted, not kept beside the new one.
+
+| Guard | Where | Why it can go |
 |---|---|---|
-| `certImpossibility` blame grade (`anchor_decision.go:449-452`) | Removed for strict rounds | Its evidence (a quorum of stored non-citers) is now the direct skip verdict itself. |
-| `certImpossibility` silence grade, `silentHolders` for strict rounds (`anchor_decision.go:454-461`, `:481`) | Removed for strict rounds | It existed so the forward scan could pass an undecided later round. Strict anchors start at N + 3 and an undecided anchor makes N wait, so nothing is passed; a split round resolves through a later commit that needs only live stake. The silence span was a timing assumption (R4 of the bug-fix campaign); the strict rule no longer has one. |
-| `certificationRuledOut`, `mergeMemberSets`, `anchorCertImpossible` (`:505`, `:517`, `:354`) | Removed | Only the strict grades used them. |
-| `adjacentCertifyAgrees`, `designatedRoundVertices`, `vertexCitesCandidate` (`:137`, `:173`, `:184`) | Kept for the relaxed path only | In strict rounds the adjacent round is never a resolver. The relaxed scan still resolves through round N + 1 (section 4.10). |
-| `deadDesignatedProducer`, `silentHolders`, `anchorSilenceSpanRounds` (`:376`, `:481`, `:472`) | Kept for the relaxed path only | The relaxed regime never skips directly (`verdictFromTally`, `:316`), so a dead producer there still needs the span. |
-| `relaxedSupporterStillPossible` (`:601`), relaxed branches of `resolveIndirect` (`:556`) | Kept | Relaxed regime, unchanged. |
-| `scanPastUndecided` (`:111`) | Kept, relaxed only, reduced | With the strict grades gone, relaxed impossibility is the dead-producer grade alone. |
+| Blame grade | `certImpossibility`, `anchor_decision.go:449-452` | Its evidence, a quorum of stored vertices that do not cite, is now the direct skip itself. |
+| Silence grade, silence span | `silentHolders`, `anchorSilenceSpanRounds`, `deadDesignatedProducer` (`:481`, `:472`, `:376`) | They let the forward scan pass an undecided round. Anchors now start at N + 3 and an undecided one makes N wait, so nothing is passed. The span was a timing assumption; the rule no longer has one. |
+| Combined impossibility | `certificationRuledOut`, `mergeMemberSets`, `anchorCertImpossible`, `scanPastUndecided` (`:505`, `:517`, `:354`, `:111`) | Only the two grades above used them. |
+| Adjacent-round agreement | `adjacentCertifyAgrees`, `designatedRoundVertices`, `vertexCitesCandidate` (`:137`, `:173`, `:184`) | The adjacent round is never a resolver. |
+| Relaxed certificate and waits | relaxed branches of `verdictFromTally` and `resolveIndirect`, `relaxedSupporterStillPossible` (`:316`, `:556`, `:601`) | No round is relaxed (section 4.10). |
 
-### 4.10 The relaxed bootstrap regime
+### 4.10 The bootstrap regime goes away
 
-What it guarantees today: a relaxed round certifies on one member supporter at N + 1 and is never directly blamed (`certifies`, `anchor_decision.go:329`; `verdictFromTally`); undecided relaxed rounds resolve through the first later certified round, guarded by waits that settle on evidence every honest node shares under the silence-span timing assumption. It has no quorum intersection, so it is safe only with honest members and bounded delivery skew. The harness waits for every node to pass `strictStartRound` before scenario traffic (`test/harness/setup.go:70`, `:85`).
+A relaxed round certified on one supporter, had no quorum intersection, and was safe only with bounded delivery skew. The committee itself moved with each registration, at whatever round the node committed it. A loaded machine is enough to break both (see "Why now").
 
-What the new rule does to it: nothing in its decision function. `anchorStatus` dispatches on `roundIsRelaxed(round)`: relaxed rounds keep the current function; strict rounds use the new rule. The relaxed forward scan meets strict rounds near `strictStartRound`; there it reads the strict status instead of a two-round strict verdict: a strict commit of M resolves the relaxed round through `resolveIndirect(round, M)` with its relaxed waits, a strict skip is passed, an undecided or waiting strict round makes the relaxed round wait. Strict decisions never consult relaxed rounds' votes. No redesign is needed.
+`consensus.New` receives the founding committee, a list that may hold one member. Epoch 0 is frozen from it before any loop starts, identically on every node, restarted and synced ones included, and nothing refreezes it. What this buys and costs:
+
+- **Every round is strict**, from round 0, and sections 3 to 5 have a single case.
+- **A network can be born with one founder.** It is then a quorum by itself, and the chain depends on it until the first boundary and the few rounds that decide it. Naming several founders removes that dependence.
+- **The first boundary can multiply the committee.** It is the largest change of weights a network sees. Members registered during epoch 0 produce without weight until then, so they are at the frontier when they start to count, and section 3.7 keeps them from leaving holes across the boundary. This passage is proven by its own test (section 8).
+
+The new rule is written and proven before the regime is gone. Until then a node configured with a bootstrap threshold keeps the old rule whole, and a node without one uses the new rule for every round: no mixed case is ever written.
 
 ### 4.11 What else assumes the two-round shape
 
 | Place | Assumption | Change |
 |---|---|---|
-| `markQuorumIfDirect` (`commit.go:370`) | Direct certification at N + 1 | Fires on a strict direct commit. |
 | Producer anchoring of its committed frontier (`committedFrontier`, `build.go:68`), whitepaper "structural lag of about two rounds" (`WHITEPAPER.md:192`, `:218`) | Commit trails production by about two rounds | About three rounds; no code change. |
 | `anchorScanSlack` comment, "anchors its frontier at roughly R-2" (`anchorbundle.go:22`) | Same | Comment updated; the constants keep ample slack. |
 | Forward proxy comments, "round-N+1 producers" (`epoch.go:91`, `epoch.go:717`) | Votes are the only next-epoch weights | Comments name rounds N + 1 and N + 2. |
@@ -266,17 +290,15 @@ What the new rule does to it: nothing in its decision function. `anchorStatus` d
 
 With `minValidators > 0`, every cluster's rounds advance at the tick, about two per second, and the tick is what stopped the cascade of empty rounds at network speed. With `minValidators == 0` production is already vertex-triggered and unpaced.
 
-### 5.2 Production modes
+### 5.2 Production conditions
 
-The mode follows the round being produced, r, through the committed latch (lock-free mirror of `strictLatched`, `strictStartRound`, `minValidators`):
+Every trigger (vertex arrival, local submission, the heartbeat tick, a retry timer) runs the same gate. Round r is produced when all of the following hold, with p = r - 1:
 
-- **Relaxed rounds: unchanged.** Today's triggers and gate, including the tick pacing and the node-local relaxations. Bootstrap convergence is tuned in rounds of that cadence (grace and buffer windows, `dag.go:36`, `dag.go:41`), and pacing it differently is out of scope.
-- **Strict rounds: paced.** Every trigger (vertex arrival, local submission, the heartbeat tick, a retry timer) runs the same gate. Round r is produced when all of the following hold, with p = r - 1:
-  1. **Quorum:** the stored round-p vertices the node would cite carry the stake quorum under its resolution of W(p), with no live-set fallback (section 3.3).
-  2. **Anchor wait:** the designated producer of round p has a stored round-p vertex, or `anchorTimeout` has elapsed since this node first saw condition 1 hold for round p.
-  3. **Vote wait:** if the designated producer of round p - 1 has a stored round-(p-1) vertex, the stored round-p vertices voting for one of its vertices carry the stake quorum, or `anchorTimeout` has elapsed since the same instant. This is the paper's second wait (section 2); it is there because the paper's liveness proof needs it: without it a round-(p+1) producer may cite a quorum of round-p vertices that holds too few votes to form a certificate, and a timely honest anchor can fail to commit directly.
-  4. **Minimum delay:** `minRoundDelay` has elapsed since this node's own last vertex.
-  5. **Heartbeat when idle:** if the node is idle, `heartbeat` has elapsed since its own last vertex. The node is busy when it holds pending transactions or the DAG holds a transaction-bearing vertex at a round between the commit cursor and the round cursor; otherwise it is idle. Rounds above the round cursor are ignored, or one validator could keep the network busy for good with one transaction at the top of a private chain.
+1. **Quorum:** the stored round-p vertices the node would cite carry the stake quorum under its resolution of W(p), with no live-set fallback (section 3.3).
+2. **Anchor wait:** the designated producer of round p has a stored round-p vertex, or `anchorTimeout` has elapsed since this node first saw condition 1 hold for round p.
+3. **Vote wait:** if the designated producer of round p - 1 has a stored round-(p-1) vertex, the stored round-p vertices voting for one of its vertices carry the stake quorum, or `anchorTimeout` has elapsed since the same instant. This is the paper's second wait (section 2); it is there because the paper's liveness proof needs it: without it a round-(p+1) producer may cite a quorum of round-p vertices that holds too few votes to form a certificate, and a timely honest anchor can fail to commit directly.
+4. **Minimum delay:** `minRoundDelay` has elapsed since this node's own last vertex.
+5. **Heartbeat when idle:** if the node is idle, `heartbeat` has elapsed since its own last vertex. The node is busy when it holds pending transactions or the DAG holds a transaction-bearing vertex at a round between the commit cursor and the round cursor; otherwise it is idle. Rounds above the round cursor are ignored, or one validator could keep the network busy for good with one transaction at the top of a private chain.
 
 When a gate fails only on time (conditions 2, 3, 4, 5), one retry timer is armed for the earliest deadline. The designated producer is computed lock-free from the epoch mirror, which grows the eligible sets (`anchorProducerFor` reads `eligibleForEpoch`, guarded by `commitMu`, `eligible.go:50`).
 
@@ -305,14 +327,12 @@ Rounds stop being a clock: under load they run up to ten times faster than the t
 | Parameter | Value | Decision |
 |---|---|---|
 | `vertexHistoryRounds` (`internal/sync/manager.go:132`) | 100 | **Raised to 300.** It must cover the joiner's sync buffer (`--sync-buffer`, 12 s default, `cmd/node/config.go:113`); at 20 rounds per second that is 240 rounds, and 100 would leave every joiner under load behind a gap. |
-| Grace and buffer windows (`dag.go:36`, `:41`) | 20, 10 | Unchanged: relaxed rounds keep the tick. |
-| `anchorSilenceSpanRounds` (`anchor_decision.go:472`) | 20 | Unchanged: relaxed only, tick-paced. |
 | `--epoch-length` default (`cmd/node/config.go:114`) | 1000 | Unchanged by decision: epochs stay counted in rounds, and now last between about 50 s under sustained load and about 8 min idle. |
 | `EpochGraceRounds` (`epoch.go:16`) | 50 | Unchanged; the late-attestation window shrinks to about 2.5 s under load. |
 | `bundleWindow`, `anchorScanSlack` (`anchorbundle.go:17`, `:34`) | 16, 32 | Unchanged: relative to the serving node's own frontier, they cover the three-round lag at any cadence. |
 | `deepGapRangeThreshold` (`commit.go:26`) | 10 | Unchanged: a depth, not a duration. |
-| Shortest usable epoch | None stated | Longer than `anchorSilenceSpanRounds` plus the three rounds of a decision, with a margin. Below that, two dead designated producers in a row at an epoch tail can leave production waiting for the commit cursor and the cursor waiting for production. The `--epoch-length` help states it. By reasoning, not observed. |
-| Scenario epoch lengths (`test/scenarios/*`) | 20 to 100 | Raised where they fall under that minimum, and recalibrated where a scenario's stated wall-clock intent breaks (plan batch 5). |
+| Shortest usable epoch | None stated | Many times the three rounds of a decision. Production stops one epoch ahead of the commit cursor, so a boundary that finds no directly committed anchor in the whole next epoch would stop the chain. With a third of the committee dead that chance falls by about three with each round of the epoch: negligible at the default, real at a handful of rounds. The `--epoch-length` help states it. |
+| Scenario epoch lengths (`test/scenarios/*`) | 20 to 100 | Recalibrated where a scenario's stated wall-clock intent breaks (plan batch 7). |
 
 ### 5.7 Vertex size
 
@@ -329,18 +349,23 @@ Rounds stop being a clock: under load they run up to ten times faster than the t
 | Round cadence | About 2 per second | About 2 per second idle; up to 20 per second per node busy |
 | Thin vertices | Count as citations and certificates | Stored, relayed, committed as history; never counted |
 | Restart | Signs again for rounds already produced | Resumes above the last round it signed |
-| Validator behind the network, strict rounds | Replays one round per tick and stays behind | Resumes at the network's frontier once it has signed the first strict round |
-| Vertex with an absent parent | Stored during bootstrap or when the parent's producer is unknown | Always buffered until the parent arrives |
+| Validator behind the network | Replays one round per tick and stays behind | Resumes at the network's frontier, except across a boundary not yet committed |
+| Vertex with an absent parent | Stored during bootstrap or when the parent's producer is unknown | Always set aside until the parent arrives |
 | Vertex of an unknown producer | Refused until its producer registers, for good after a removal | Stored as soon as a known producer's vertex has it in its history |
+| Vertex in another form than its producer's | Accepted, stored and served with its extra bytes | Refused |
 | Fee summary in a vertex | Recomputed by the receiver, refused on a difference | Removed from the format |
 | Parents per vertex | Unlimited | At most a constant above the largest committee, holders cited first |
 | Snapshot window | Counted back from the round cursor | Counted back from the commit cursor when it is lower |
-| Pending vertices | Unlimited, set aside before the signature is checked | Signature first, one bounded share per producer |
-| Relaxed production | Unbounded lead over the node's own commits | At most the grace and buffer windows above its commit cursor |
+| Pending vertices | Unlimited, set aside before the signature is checked | Signature first, one bounded share per known producer, which holds the history its vertices name |
+| Range request of a lagging node | From the commit cursor to any announced round | From the first round it lacks, at most what one response carries |
+| Bootstrap | One supporter certifies, one parent is enough to produce, the committee moves with each registration | None: strict from round 0 on a committee given at construction |
+| Own key signing elsewhere | Unnoticed | Position adopted at start, production stopped once running |
 | Transactions per vertex | All pending ones | Up to a byte budget, the rest in the next round |
-| Production while far behind | Live-set fallback | Pauses when its round is more than one epoch ahead of its own commit cursor (strict rounds) |
+| Production while far behind | Live-set fallback | Pauses when its round is more than one epoch ahead of its own commit cursor |
 | `d.Round()`, `consensus.round.advanced` | Follow any received round | Follow the stake-quorum frontier; a private chain no longer moves them |
-| `consensus.anchor.committed`, `consensus.round.skipped` | No decision kind | New attribute `rule`: `direct`, `indirect`, or `relaxed` |
+| `consensus.anchor.committed`, `consensus.round.skipped` | No decision kind | New attribute `rule`: `direct` or `indirect` |
+| `consensus.vertex.rejected` | Reasons `parent_quorum`, `fee_summary` | Both gone; new `too_many_parents`, `not_canonical` |
+| Vertex format | FlatBuffers, hash over a rebuilt body, fee summary | Header, signature and body as they travel; no fee summary |
 | Snapshot vertex history | 100 rounds | 300 rounds |
 | Configuration | None | None |
 | Documents of record | Two inconsistent rule descriptions, two-round finality | One description, three-round finality, paced production (section 9) |
@@ -349,7 +374,7 @@ Rounds stop being a clock: under load they run up to ten times faster than the t
 
 ## 7. Events
 
-No new state mutation: admissibility and decision memos are derived and in memory, the regime mirror and the transaction-round watermark are mirrors of existing state. One additive attribute, `rule` (`direct` | `indirect` | `relaxed`), on `consensus.anchor.committed` and `consensus.round.skipped` (`internal/events/consensus.go:46`, `:55`), recorded in `internal/events/catalog.go` and the `test/TESTING.md` event table. No event or attribute is renamed or removed. `consensus.round.advanced` keeps its name and attributes but changes when it fires (section 3.5); the commit that makes that change calls it out as a semantic change for scenarios that count it.
+No new state mutation: admissibility and decision memos are derived and in memory, the transaction-round watermark is a mirror of existing state. One additive attribute, `rule` (`direct` | `indirect`), on `consensus.anchor.committed` and `consensus.round.skipped` (`internal/events/consensus.go:46`, `:55`), recorded in `internal/events/catalog.go` and the `test/TESTING.md` event table. No event or attribute is renamed or removed. The reasons of `consensus.vertex.rejected` change: `parent_quorum` and `fee_summary` disappear with their checks, `too_many_parents` and `not_canonical` appear; the commits that do it call it out. `consensus.round.advanced` keeps its name and attributes but changes when it fires (section 3.5); the commit that makes that change calls it out as a semantic change for scenarios that count it.
 
 ---
 
@@ -359,16 +384,19 @@ Unit regression tests in `internal/consensus`:
 
 - **The two partial-view reproductions,** made permanent. On the fixtures as written, both nodes return wait. Each is extended with a committed anchor at round N + 3 or above, delivered to both nodes, and both must then reach the same decision.
 - **The two live failures:** the halt with drifted producers and one crash decides once healthy rounds exist above it; the 4|1 partition fork gives one decision on the side missing the isolated node's vertex and on the isolated node.
-- **Ingress:** a vertex with a fabricated parent is never stored nor cited and the chain keeps committing, whether the link names an unknown producer, a known one, or a removed one, in the strict regime and during bootstrap. A removed validator's vertex received late is stored once a known producer cites it, at the boundary that removes it and at the following one. Two overlapping joiners with a committee larger than the bootstrap threshold all commit the same rounds. A vertex carrying a transaction on a replicated object is stored by a node with a different validator count. A vertex over the parent limit is refused, one at the limit is stored, and a producer facing a flood of double signatures stays under the limit, keeps the quorum and keeps its vote. A node that joins from a source whose commits trail by more than the window commits exactly what its source commits. An unknown producer's vertex nobody cites is never stored. A snapshot joiner survives a chain withheld from before its window. A corrupted copy never displaces the genuine vertex, a flood from unknown producers never evicts a known producer's vertex, and a huge announced round moves nothing.
-- **Restart and lag:** a restarted node never signs twice for a round, in both regimes, after a synced start holding its own past vertices, and when the whole committee restarts in the middle of a round; a vertex whose durable write fails is not broadcast and leaves its transactions pending; a node behind in strict rounds resumes at the frontier.
-- **Crossing into the strict regime:** five in-process nodes drifted by several rounds cross the first strict round and keep committing, with all alive, with one dead, and after a full restart a few rounds before it; no live node leaves out a round up to the first strict one; a node that has not committed the arming round never signs a strict round.
+- **Ingress:** a vertex with a fabricated parent is never stored nor cited and the chain keeps committing, whether the link names an unknown producer, a known one, or a removed one. A removed validator's vertex received late is stored once a known producer names it, at the boundary that removes it and at the following one. Two overlapping joiners commit the same rounds as the founders. A vertex carrying a transaction on a replicated object is stored by a node with a different validator count. An unknown producer's vertex nobody names is never stored. A vertex signed at the edge of a snapshot's window over an invented parent, with a private chain above it, halts neither the chain nor the joiner's later vertices.
+- **Pending buffer:** a corrupted copy never displaces the genuine vertex. A known validator that fills its own share does not keep its genuine vertex from completing when an honest vertex names it; a chain longer than a share and a round wider than one both complete; a naming outlives the vertex that made it; a missing parent the commit loop asks for is accepted from a removed producer. Invented parents never crowd real ones out of a request.
+- **Form and size:** a vertex with bytes appended, or with a gap between its fields, is refused, and the genuine one is still accepted; every vertex production emits is accepted by another node, transactions of every kind included. A vertex over the parent limit is refused, one at the limit is stored, and a producer facing a flood of double signatures stays under the limit, cites its own previous vertex and the whole committee, and keeps its vote.
+- **Catching up:** a node far behind completes with a committee whose rounds fill a range response, and a huge announced round changes no request. A node that joins from a source whose commits trail by more than the window commits exactly what its source commits, compared vertex by vertex.
+- **Restart and lag:** a restarted node never signs twice for a round, after a synced start holding its own past vertices, and when the whole committee restarts in the middle of a round; a vertex whose durable write fails is not broadcast and leaves its transactions pending; a node behind resumes at the frontier; a node that receives a vertex of its own key adopts the round before its first production and stops after it.
+- **Across a boundary that changes the committee:** in-process nodes that produce for themselves, drifted by several rounds, keep producing and deciding identically when the committee goes from one member to several, grows, shrinks and moves stake, with all alive, with one dead, and after a full restart just before the boundary. The same runs with the unsettled jump allowed must halt some seeds, so the test can fail.
 - **Thin vertices:** a thin candidate never commits (directly or indirectly); a thin vote and a thin non-vote do not count; a thin certificate does not count; a thin round-(N+3) anchor that is otherwise committed cannot resolve N; a vertex with a missing parent counts nowhere until the parent arrives and then counts exactly as on a node that had it.
 - **Private chain:** one validator chains thin vertices far above the frontier; no decision changes, the forward search stops at the quorum frontier, `d.Round()` and `consensus.round.advanced` do not move.
 - **Equivocation:** an honest voter citing both of an equivocator's vertices votes for its first link only; two candidates never both certify; equivocating voters count once per set.
-- **Liveness cases:** crashed designated producer skipped directly; split frontier resolved by a later commit; the old wedge fixtures (`commit_wedge_test.go`, `commit_wedge_relaxed_test.go`, `anchor_silence_sim_test.go`) re-expressed against the new rule where they are strict, kept as they are where relaxed.
-- **Randomized delivery:** several nodes receive the same generated DAG (with a crashed producer, an equivocating anchor that also signs the thin vertices, a split frontier, parent links that lie about their producer, and an epoch boundary that moves stake) under independent random permutations, run the commit loop after every delivery, and must produce identical decided sequences, each node's sequence a prefix of the others at every step. Random generation alone rarely meets the shapes that need the N + 3 distance, so directed tests pin them: rounds N + 1 and N + 2 never resolve N, and a relaxed round reads a strict commit, a strict skip and a strict wait as section 4.10 says. Every test asserts the kind and the hash of each decision, never the cursor alone, since a rule that skips everything also moves the cursor. The existing `TestDivergence_IdenticalLogsUnderDeliveryPermutations` (`divergence_test.go:405`) delivers the whole DAG before deciding and does not cover interleaved decisions.
+- **Liveness cases:** crashed designated producer skipped directly; split frontier resolved by a later commit; the old wedge fixtures (`commit_wedge_test.go`, `anchor_silence_sim_test.go`) re-expressed against the new rule; the relaxed ones leave with the regime.
+- **Randomized delivery:** several nodes receive the same generated DAG (with a crashed producer, an equivocating anchor that also signs the thin vertices, a split frontier, parent links that lie about their producer, and an epoch boundary that moves stake) under independent random permutations, run the commit loop after every delivery, and must produce identical decided sequences, each node's sequence a prefix of the others at every step. Random generation alone rarely meets the shapes that need the N + 3 distance, so directed tests pin them: rounds N + 1 and N + 2 never resolve N. Every test asserts the kind and the hash of each decision, never the cursor alone, since a rule that skips everything also moves the cursor. The existing `TestDivergence_IdenticalLogsUnderDeliveryPermutations` (`divergence_test.go:405`) delivers the whole DAG before deciding and does not cover interleaved decisions.
 - **Vertex size:** pending transactions beyond the byte budget stay queued in order and leave with the next rounds.
-- **Production:** each gate condition in isolation with an injected clock; strict production never emits a vertex the commit-rule predicate calls thin; no production on an unresolved snapshot; relaxed production unchanged; a multi-node in-process run shows idle cadence near the heartbeat, busy cadence bounded by the minimum delay, and one vertex per node per round.
+- **Production:** each gate condition in isolation with an injected clock; production never emits a vertex the commit-rule predicate calls thin; no production on an unresolved snapshot; a multi-node in-process run shows idle cadence near the heartbeat, busy cadence bounded by the minimum delay, and one vertex per node per round.
 
 Scenarios: `test/scenarios/scenario_consensus_test.go` is extended to assert that under steady traffic in a healthy cluster committed rounds are decided `direct`, and `scenario_anchor_crash_test.go` that a crashed designated producer's rounds are skipped `direct`. The corpus is then run one scenario at a time and round-denominated parameters recalibrated where a scenario's stated wall-clock intent broke.
 
@@ -382,7 +410,8 @@ Scenarios: `test/scenarios/scenario_consensus_test.go` is extended to assert tha
 - Section 5, "Rounds and quorum" (`:154`, `:158`): the admissibility rule replaces the parenthetical that defers the stake quorum to production and commit; the 500 ms liveness timer paragraph becomes the production conditions.
 - Section 5, "Commit rule and finality" (`:164`, `:168`): the two-round description is replaced by the three-round rule, votes as first links, the N + 3 minimum resolver distance.
 - Section 5, "Anchoring the index root" (`:192`, `:218`): the structural lag becomes about three rounds.
-- Section 5, "Bootstrap and convergence" (`:229`): relaxed rounds keep their certificate; strict rounds use the three-round rule.
+- Section 5, "Bootstrap and convergence" (`:229`): written by the founding-committee change; this one checks that nothing about relaxed rounds is left.
+- Section 5, vertex layout (`:147`) and "Fee summary verification" (`:474`): the three parts of a vertex, and fees computed at commit only.
 - Section 7, "Consensus and commit" (`:285`) and "Post-execution" (`:329`): "two rounds later" and "finality in 2 rounds" align with section 5.
 - Section 13, "Latency factors" (`:722`): two DAG rounds become three.
 
@@ -392,25 +421,28 @@ Scenarios: `test/scenarios/scenario_consensus_test.go` is extended to assert tha
 
 ## 10. Reported, not fixed
 
-- **First production of a joiner in relaxed rounds.** A validator that registers during bootstrap leaves the relaxed rounds before its first vertex without one. An undecided relaxed round in that gap can wait for its citation for good. Pre-existing, and only for a candidate nobody cited, its own producer included.
-- **Vertices withheld from before a snapshot window.** A validator that publishes an old private chain late gets it committed by nodes with full history, while a node that joined from a snapshot leaves out the part at or below its floor. Their states can then differ. The cure is a depth common to the whole network below which no batch reaches, which also bounds the stored DAG. It is the next change after this one, with its own spec. Read in the code, not reproduced.
+- **History below a snapshot's window.** A validator that publishes an old private chain late sends every node that joined from a snapshot back towards genesis for its parents, one round at a time. If the joiner has already decided past it, nodes with full history apply vertices the joiner leaves out, and their states can differ. The cure for both is a depth common to the whole network, below which no batch reaches and no parent is required, counted from the vertex that names the old one and not from the receiver's position. It also bounds the stored DAG and the list of executed transactions. It is the next change after this one, with its own spec. The walk back is confirmed by a test, the difference in state was read in the code.
+- **A round wider than a range response.** Past a few hundred validators, or with that many double signatures in one round, a response holds part of a round only, and the request has no way to ask for the rest. It needs a continuation in the message.
+- **Memory of the pending buffer in a large committee.** A share must hold one message of the largest size, so the worst case grows with the number of faulty validators. Bounding the size of a vertex well under the message limit would shrink it.
+- **No cap on the committee.** A committee much larger than the parent limit could not cite its own quorum. Nothing refuses a registration past that size.
 - **Storage a known validator can still force.** The parent limit bounds what one vertex brings in, not what a deep chain of such vertices or repeated double signatures bring in over time. The common depth above limits the first; the second needs a sanction.
 - **Transactions in a vertex nobody cites.** A vertex signed during a partition or a lag is not cited by the rest of the network, and its transactions are not put back in the pending queue. The client has to submit them again. Pre-existing.
-- **Lost data directory.** A validator that loses its disk and rejoins under the same key does not remember what it signed after the snapshot it adopts. Operators must treat that key as compromised for the rounds in between; the protocol cannot tell the difference.
+- **Lost or older data directory.** A validator that loses its disk, or starts over an older copy of it, and rejoins under the same key does not remember what it signed since. Section 3.7 stops it as soon as it receives one of those vertices, which may be after it has signed a round again. Operators must treat that key as compromised for the rounds in between; the protocol cannot tell the difference.
 - **Unbounded vertices per producer per round.** Nothing limits equivocation volume; `collectParents` cites every stored previous-round vertex. A resource issue, not a safety one under the per-producer counting above.
 - **Forward proxy at epoch boundaries.** Weights for next-epoch rounds come from the current committee (section 4.6). Safety at an epoch tail holds up to the stake the boundary moves; with unlimited churn (`--max-churn` 0 by default) the margin is not bounded. Removing it means freezing each committee one epoch ahead, which is kept for later by decision.
-- **Relaxed regime and `store.highestRound()`.** One member can move the relaxed silence horizon; within the regime's trust model.
 - **Go toolchain.** The module is on Go 1.26 (`go.mod`); the house standard is 1.27, which deserves its own change.
 
 ---
 
 ## 11. Implementation order (for the plan)
 
-1. Ingress independent of the receiver, bounded pending buffer, admissibility predicate, strict production quorum without fallback, quorum-driven round cursor, resumed production position.
-2. The three-round rule for strict rounds, relaxed dispatch, guard removal, event attribute, the reproductions.
+1. Ingress independent of the receiver, bounded pending buffer, one accepted form, parent limit, snapshot window, admissibility predicate.
+2. The three-round rule, with the reproductions.
 3. Proof by delivery order: randomized interleaved delivery, thin and private-chain cases at the commit-loop level.
-4. Paced production and vertex size.
-5. Round-denominated parameters, comment sweep, scenarios.
-6. Documents of record.
+4. The bootstrap regime leaves the rule and production; stake quorum without exception, round cursor, resumed position, decision kind in events. Needs the founding committee.
+5. Paced production and vertex size.
+6. Vertex format. Needs the changes that regenerate the shared types and the network identity.
+7. Round-denominated parameters, comment sweep, scenarios.
+8. Documents of record.
 
-The rule and its predicate land and are proven (1-3) before rounds run at network speed (4), because faster rounds make partial views the common case.
+The rule and its predicate land and are proven (1-3) before production changes (4, 5), because faster rounds make partial views the common case. They are proven on DAGs built with a given committee, so they wait for nothing.
