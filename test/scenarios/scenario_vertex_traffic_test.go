@@ -81,12 +81,17 @@ func measureIdleTraffic(t *testing.T, size int, maxCopies float64) {
 	ctx, cancel := context.WithTimeout(context.Background(), trafficSetupTimeout)
 	defer cancel()
 
-	first := productionFrontier(t, c, 0)
+	node0 := c.Node(0)
+	first := latestAnchorRound(node0)
 	start := time.Now()
-	waitFrontier(ctx, t, c, first+trafficWindowRounds)
-	end := time.Now()
 
-	rounds := productionFrontier(t, c, 0) - first
+	if _, err := node0.WaitEvent(ctx, "consensus.anchor.committed", harness.AttrGE("round", first+trafficWindowRounds)); err != nil {
+		c.Dump(t)
+		t.Fatalf("round %d never committed: %v", first+trafficWindowRounds, err)
+	}
+
+	end := time.Now()
+	rounds := latestAnchorRound(node0) - first
 	seconds := end.Sub(start).Seconds()
 
 	var total vertexTraffic
@@ -109,20 +114,6 @@ func measureIdleTraffic(t *testing.T, size int, maxCopies float64) {
 	t.Logf("measured: %d nodes, %.1f rounds/s, %.1f copies of each vertex, %.0f bytes per vertex, %.0f KB/s received per node",
 		len(c.Nodes()), float64(rounds)/seconds, total.copies(),
 		float64(total.bytes)/float64(total.messages), float64(total.bytes)/nodes/seconds/1000)
-}
-
-// waitFrontier waits for node 0 to build at the given round.
-func waitFrontier(ctx context.Context, t *testing.T, c *harness.Cluster, round uint64) {
-	t.Helper()
-
-	for productionFrontier(t, c, 0) < round {
-		select {
-		case <-ctx.Done():
-			c.Dump(t)
-			t.Fatalf("round %d never reached", round)
-		case <-time.After(eventPollInterval):
-		}
-	}
 }
 
 // readTraffic sums what a node logged between two instants. The log reaches its file
