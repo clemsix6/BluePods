@@ -61,6 +61,8 @@ func (n *Node) initPodVM() error {
 // initState initializes the transaction executor.
 func (n *Node) initState() error {
 	n.state = state.New(n.storage, n.podPool)
+	n.state.SetSystemPod(n.systemPod)
+
 	return nil
 }
 
@@ -96,6 +98,7 @@ func (n *Node) initConsensus() error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (bootstrap construction site). Every construction
 	// path must do this, or a decided anchor whose ancestry never gossips stalls.
@@ -104,6 +107,7 @@ func (n *Node) initConsensus() error {
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
 	n.seedGenesisState()
+	n.dag.Start()
 
 	return nil
 }
@@ -165,13 +169,18 @@ func (n *Node) buildConsensusOpts() []consensus.Option {
 	return n.appendEpochOpts(n.governedConsensusOpts())
 }
 
-// governedConsensusOpts returns the network-wide parameters every construction
-// path passes, mirroring initConsensusForValidator's own list.
+// governedConsensusOpts returns what every construction path passes, synced or
+// built from local state: the network-wide parameters, and the listener mode,
+// which a restart must keep.
 func (n *Node) governedConsensusOpts() []consensus.Option {
 	opts := []consensus.Option{consensus.WithMinValidators(n.cfg.MinValidators)}
 
 	if n.cfg.GossipFanout > 0 {
 		opts = append(opts, consensus.WithGossipFanout(n.cfg.GossipFanout))
+	}
+
+	if n.cfg.Listener {
+		opts = append(opts, consensus.WithListenerMode())
 	}
 
 	return opts

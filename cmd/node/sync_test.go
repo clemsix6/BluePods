@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -77,12 +76,8 @@ func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
 	}
 	defer server.Close()
 
-	server.OnRequest(func(p *network.Peer, data []byte) ([]byte, error) {
-		if sync.IsSnapshotRequest(data) {
-			return sync.HandleSnapshotRequest(data, snapManager)
-		}
-		return nil, fmt.Errorf("unexpected request")
-	})
+	serving := &Node{network: server, snapManager: snapManager}
+	serving.setupRequestHandlers()
 
 	if err := server.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
@@ -180,55 +175,34 @@ func TestBuildValidatorSetFromSnapshot_CarriesRewardCoin(t *testing.T) {
 	}
 }
 
-// TestSyncConstructionPaths_WireTheSharedStateSeams pins the symmetry between
-// the two sync-side construction paths on the seams they DO share: the index
-// manager, rendezvous, isHolder, the attestation handler, and the fee system's
-// coin store. A listener produces nothing, but it COMMITS the same ordered
-// log: it applies the same declared operations, prices leases from the same
-// governed parameters, stamps the same storage deposits and anchors the same
-// index root in the snapshots it serves. A path that skipped this wiring
-// would revert every domain operation validators apply and stamp zero-fee
-// deposits — a node class that permanently diverges while looking healthy.
-// The listener path is unreachable-broken upstream today, so this test is
-// what keeps the shared seams from drifting before that is fixed.
-//
-// It does NOT cover the seams the two paths wire asymmetrically by design:
-// the broadcaster (nil for a listener, n.network for a validator — the
-// distinction the two modes exist to make), WithGossipFanout (broadcast-only,
-// so meaningless without a broadcaster), WithMinValidators (validator-only
-// today), and the epoch options (the listener takes WithEpochLength directly,
-// the validator goes through appendEpochOpts) — none of those is a shared
-// state seam the aggregation wiring above depends on, so their asymmetry is
-// out of this test's scope, not a gap in it.
-func TestSyncConstructionPaths_WireTheSharedStateSeams(t *testing.T) {
-	cases := []struct {
-		name string
-		init func(*Node, *snapshotResult) error
-	}{
-		{"validator", (*Node).initConsensusForValidator},
-		{"listener", (*Node).initConsensusForListener},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+// TestSyncedConsensus_WiresTheSharedStateSeams pins, for a validator and for a
+// listener, the seams a joining node commits through: the index manager, isHolder,
+// the attestation handler, and the fee system's coin store. A listener produces
+// nothing, but it COMMITS the same ordered log: it applies the same declared
+// operations, prices leases from the same governed parameters, stamps the same
+// storage deposits and anchors the same index root in the snapshots it serves.
+// Without this wiring it would revert every domain operation validators apply and
+// stamp zero-fee deposits — a node class that permanently diverges while looking
+// healthy.
+func TestSyncedConsensus_WiresTheSharedStateSeams(t *testing.T) {
+	for name, listener := range map[string]bool{"validator": false, "listener": true} {
+		t.Run(name, func(t *testing.T) {
 			result := syncSnapshotFromLiveNode(t).result
 
 			n := syncedJoiner(t, result)
+			n.cfg.Listener = listener
 
 			// A marker only the fee system's coin store can read back: the DAG
 			// reports 0 when none is wired.
 			n.state.SetTotalSupply(4242)
 
-			if err := tc.init(n, result); err != nil {
+			if err := n.initSyncedConsensus(result); err != nil {
 				t.Fatalf("init consensus: %v", err)
 			}
 			defer n.dag.Close()
 
 			if n.idxManager == nil {
 				t.Error("no index manager: this node anchors (0, zero root) in everything it produces or serves")
-			}
-			if n.rendezvous == nil {
-				t.Error("no rendezvous: the fee system's holder computation and the epoch scan are unwired")
 			}
 			if n.isHolder == nil {
 				t.Error("no isHolder: execution and storage sharding are unwired")

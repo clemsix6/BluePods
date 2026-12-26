@@ -48,6 +48,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	hashEpochCounters(hasher, cut.CurrentEpoch, cut.IssuanceRateMicro)
 	hashSingletons(hasher, singletons)
 	hashSupplyTerms(hasher, cut.TotalSupply, cut.CoinsTotal, cut.EpochFees)
+	hashCommittedTxs(hasher, cut.DBSnapshot)
 
 	var checksum [32]byte
 	hasher.Sum(checksum[:0])

@@ -94,6 +94,60 @@ func TestApplyReparent_RewritesBodyOwnerToObjectParent(t *testing.T) {
 	}
 }
 
+// TestTransfer_StaleCopyIsNotPassedOffAsCurrent transfers a replicated object on a
+// node whose copy fell behind, then on one whose copy is current. The tracker moves
+// on both; only the current copy follows, twice when one transaction moves it twice.
+func TestTransfer_StaleCopyIsNotPassedOffAsCurrent(t *testing.T) {
+	const tracked = 5
+	key, owner := newAccount(t)
+	object, gas := Hash{0xC3}, Hash{0xC4}
+	last := Hash{0xB2}
+
+	cases := map[string]struct {
+		held        uint64 // held is the version of the node's copy
+		wantVersion uint64 // wantVersion is the copy's version afterwards
+		wantOwner   Hash   // wantOwner is the copy's owner afterwards
+	}{
+		"stale copy":   {held: tracked - 2, wantVersion: tracked - 2, wantOwner: owner},
+		"current copy": {held: tracked, wantVersion: tracked + 1, wantOwner: last},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rig := newCommitRig(t, true)
+			rig.fund(gas, owner, 100_000)
+
+			copyAt := func(version uint64) []byte {
+				obj := types.ObjectT{Id: object[:], Version: version, Owner: owner[:], Replication: 10, Content: plain}
+				return obj.Encode()
+			}
+			rig.st.SetObject(copyAt(c.held))
+			rig.dag.TrackObject(object, tracked, 10, 0, keyRootKind, owner)
+
+			move := func(to Hash) genesis.DeclaredOp {
+				return genesis.DeclaredOp{Kind: reparentOp, ObjectID: object[:], TargetKind: keyRootKind, Target: to[:]}
+			}
+			// The first move keeps the sender in control, as the second one needs.
+			ops := []genesis.DeclaredOp{move(owner), move(last)}
+
+			transfer := rigTx{key: key, gasCoin: gas[:], mutable: refAt(object, tracked), objects: [][]byte{copyAt(tracked)}, ops: ops}
+			if v := rig.commit(t, rig.sign(transfer)); !v.Success {
+				t.Fatalf("transfer refused: %+v", v)
+			}
+
+			if got := rig.dag.tracker.getVersion(object); got != tracked+1 {
+				t.Fatalf("tracked version = %d, want %d", got, tracked+1)
+			}
+
+			body := types.GetRootAsObject(rig.st.GetObject(object), 0)
+			if body.Version() != c.wantVersion || Hash(body.OwnerBytes()) != c.wantOwner {
+				t.Fatalf("copy at version %d owned by %x, want version %d owned by %x",
+					body.Version(), body.OwnerBytes()[:4], c.wantVersion, c.wantOwner[:4])
+			}
+		})
+	}
+}
+
 // TestExecuteTx_TransferThenNewOwnerPaysGas is the killer case for gas
 // ownership: after a coin is transferred A -> B, B can pay gas with it (fee
 // deduction succeeds) and the old owner A can no longer use it as a gas coin.
@@ -152,14 +206,14 @@ func TestExecuteTx_TransferObjectThenNewOwnerMutates(t *testing.T) {
 	// B mutates the object via a pod call: ownership check passes.
 	atxB := types.GetRootAsAttestedTransaction(
 		buildOpsATX(t, b, "mutate", nil, []objectRef{{id: obj, version: 0}}, nil, Hash{0x21}), 0)
-	if !dag.validateMutableRefOwnership(atxB, atxB.Transaction(nil)) {
+	if !dag.validateMutableRefOwnership(atxB.Transaction(nil)) {
 		t.Error("new owner B failed the mutable-ref ownership check on the transferred object")
 	}
 
 	// The old owner A is rejected.
 	atxA := types.GetRootAsAttestedTransaction(
 		buildOpsATX(t, a, "mutate", nil, []objectRef{{id: obj, version: 0}}, nil, Hash{0x22}), 0)
-	if dag.validateMutableRefOwnership(atxA, atxA.Transaction(nil)) {
+	if dag.validateMutableRefOwnership(atxA.Transaction(nil)) {
 		t.Error("old owner A must fail the mutable-ref ownership check after transfer")
 	}
 }

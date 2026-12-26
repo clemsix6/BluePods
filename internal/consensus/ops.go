@@ -1,6 +1,8 @@
 package consensus
 
 import (
+	"bytes"
+
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
 	"BluePods/internal/types"
@@ -73,6 +75,10 @@ func (d *DAG) handleDeclaredOps(tx *types.Transaction, epoch uint64) bool {
 	}
 
 	refs := mutableRefIDSet(tx)
+	if !opsTargetEveryRef(ops, refs) {
+		return false
+	}
+
 	staged := newStagedView(d.tracker, d.domains, epoch, d.maxTermEpochs())
 
 	for i := range ops {
@@ -81,9 +87,66 @@ func (d *DAG) handleDeclaredOps(tx *types.Transaction, epoch uint64) bool {
 		}
 	}
 
+	if d.deletesLiveCoin(tx, ops) {
+		return false
+	}
+
+	d.tracker.advanceVersions(tx)
 	d.applyDeclaredOps(tx, sender, epoch, staged.maxTerm, ops)
 
 	return true
+}
+
+// opsTargetEveryRef reports whether every object the transaction references
+// mutably is the target of one of its operations. Only a target has its control
+// proven and its stored body rewritten, so a reference no operation targets would
+// advance the version of an object the sender may not even own.
+func opsTargetEveryRef(ops []genesis.DeclaredOp, refs map[Hash]bool) bool {
+	targets := make(map[Hash]bool, len(refs))
+
+	for i := range ops {
+		if ops[i].Kind != reparentOp && ops[i].Kind != deleteOp {
+			continue
+		}
+
+		targets[toHash(ops[i].ObjectID)] = true
+	}
+
+	for id := range refs {
+		if !targets[id] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// deletesLiveCoin reports whether an operation deletes a coin that still backs
+// value: a balance, which would leave the coins without being burned, or the
+// transaction itself, whose refunds are credited to its gas coin. Coins are
+// singletons, so every node reads the same one here.
+func (d *DAG) deletesLiveCoin(tx *types.Transaction, ops []genesis.DeclaredOp) bool {
+	if d.coinStore == nil {
+		return false
+	}
+
+	for i := range ops {
+		if ops[i].Kind != deleteOp {
+			continue
+		}
+
+		data := d.coinStore.GetObject(toHash(ops[i].ObjectID))
+		if data == nil || types.GetRootAsObject(data, 0).Kind() != types.ObjectKindCoin {
+			continue
+		}
+
+		balance, err := readCoinBalance(data)
+		if err != nil || balance > 0 || bytes.Equal(ops[i].ObjectID, tx.GasCoinBytes()) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // applyDeclaredOps runs the effects of an already-validated operation list in
@@ -133,17 +196,20 @@ func (d *DAG) applyReparent(txHash Hash, op genesis.DeclaredOp) {
 }
 
 // rewriteBodyOwner rewrites a reparented object's stored body owner bytes,
-// parent kind, and version wherever a copy lives, restoring the invariant
+// parent kind, and version wherever a current copy lives, restoring the invariant
 // that body owner bytes equal the current parent bytes and body version
 // equals the tracker's version for every reader (gas ownership, mutable-ref
 // ownership, GetObject, pod execution, the daemon's attestation collection).
 // It rewrites the consensus-side coin store, where singletons and held
 // copies the ownership checks read live, and fires the state hook for the
-// state-held body. A body absent from either store is a no-op.
+// state-held body. A body absent from either store is a no-op, and so is a stale
+// one, left behind by a node that no longer holds the object.
 func (d *DAG) rewriteBodyOwner(objID Hash, kind byte, parent Hash, version uint64) {
 	if d.coinStore != nil {
 		if data := d.coinStore.GetObject(objID); data != nil {
-			d.coinStore.SetObject(writeObjectOwner(data, parent, kind, version))
+			if moved, ok := types.Reparent(data, parent, kind, version); ok {
+				d.coinStore.SetObject(moved)
+			}
 		}
 	}
 
@@ -190,8 +256,8 @@ func txHasPodCall(tx *types.Transaction) bool {
 }
 
 // mutableRefIDSet collects the 32-byte IDs of a transaction's mutable refs, so a
-// declared operation can require its target be a version-tracked mutable ref —
-// checkAndUpdate has already verified those versions and bumped them.
+// declared operation can require its target be a version-tracked mutable ref,
+// whose declared version the commit path has already checked.
 func mutableRefIDSet(tx *types.Transaction) map[Hash]bool {
 	set := make(map[Hash]bool, tx.MutableRefsLength())
 

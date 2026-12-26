@@ -27,8 +27,9 @@ type snapshotResult struct {
 	regimeState        []byte                         // regimeState is the consensus epoch/latch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
 }
 
-// runValidator runs the node as a new validator: sync then participate.
-func (n *Node) runValidator() error {
+// runJoin runs a node that holds nothing of its own: it syncs, then registers as
+// a validator, or only follows the network in listener mode.
+func (n *Node) runJoin() error {
 	// Create buffer to collect vertices during sync
 	n.syncBuffer.Store(sync.NewVertexBuffer())
 
@@ -55,9 +56,8 @@ func (n *Node) runValidator() error {
 
 	logger.Info("connected to bootstrap", "addr", peer.Address())
 
-	// Perform full sync (as validator, not listener)
 	// Note: performSync sets up message handlers before returning
-	if err := n.performSync(peer, true); err != nil {
+	if err := n.performSync(peer); err != nil {
 		return fmt.Errorf("sync failed:\n%w", err)
 	}
 
@@ -73,12 +73,11 @@ func (n *Node) runValidator() error {
 	// Connect to existing validators from snapshot to form mesh network
 	n.connectToExistingValidators()
 
-	// Start processing committed transactions
-	go n.processCommitted()
-
 	// Register as validator by sending raw tx to bootstrap
-	if err := n.registerAsValidator(); err != nil {
-		return fmt.Errorf("register validator:\n%w", err)
+	if !n.cfg.Listener {
+		if err := n.registerAsValidator(); err != nil {
+			return fmt.Errorf("register validator:\n%w", err)
+		}
 	}
 
 	// Start snapshot manager
@@ -86,52 +85,14 @@ func (n *Node) runValidator() error {
 	n.snapManager.SetDomainExporter(n.state)
 	n.snapManager.Start()
 
-	logger.Info("validator mode active", "round", n.dag.Round())
+	logger.Info("joined the network", "round", n.dag.Round(), "listener", n.cfg.Listener)
 	events.NodeReady(n.dag.Round())
 
 	return n.serve()
 }
 
-// runListener runs the node in listener mode (observe only).
-func (n *Node) runListener() error {
-	// Create buffer to collect vertices during sync
-	n.syncBuffer.Store(sync.NewVertexBuffer())
-
-	// Set up handler to buffer vertices. Skip gossiped transactions (tagged): they
-	// are not vertices and a listener never produces, so they are dropped here.
-	n.network.OnMessage(func(peer *network.Peer, data []byte) {
-		if _, ok := network.DecodeGossipTx(data); ok {
-			return
-		}
-
-		if buf := n.syncBuffer.Load(); buf != nil {
-			buf.Add(data)
-		}
-	})
-
-	// Connect to bootstrap
-	peer, err := n.network.Connect(n.cfg.BootstrapAddr)
-	if err != nil {
-		return fmt.Errorf("connect to bootstrap:\n%w", err)
-	}
-
-	logger.Info("connected to bootstrap", "addr", peer.Address())
-
-	// Perform full sync (listener mode)
-	// Note: performSync sets up message handlers before returning
-	if err := n.performSync(peer, false); err != nil {
-		return fmt.Errorf("sync failed:\n%w", err)
-	}
-
-	// Process committed transactions
-	go n.processCommitted()
-
-	return n.serve()
-}
-
 // performSync executes the full sync process: buffer, snapshot, replay.
-// If asValidator is true, initializes for active participation instead of listener mode.
-func (n *Node) performSync(peer *network.Peer, asValidator bool) error {
+func (n *Node) performSync(peer *network.Peer) error {
 	// Wait to buffer enough vertices (covers snapshot interval)
 	bufferDuration := time.Duration(n.cfg.SyncBufferSec) * time.Second
 	logger.Info("buffering vertices", "duration", bufferDuration)
@@ -149,24 +110,8 @@ func (n *Node) performSync(peer *network.Peer, asValidator bool) error {
 		return fmt.Errorf("apply snapshot:\n%w", err)
 	}
 
-	// Initialize full node components
-	if err := n.initPodVM(); err != nil {
-		return fmt.Errorf("init podvm:\n%w", err)
-	}
-
-	if err := n.initState(); err != nil {
-		return fmt.Errorf("init state:\n%w", err)
-	}
-
-	// Initialize consensus with appropriate mode
-	if asValidator {
-		if err := n.initConsensusForValidator(result); err != nil {
-			return fmt.Errorf("init consensus:\n%w", err)
-		}
-	} else {
-		if err := n.initConsensusForListener(result); err != nil {
-			return fmt.Errorf("init consensus:\n%w", err)
-		}
+	if err := n.initSyncedConsensus(result); err != nil {
+		return fmt.Errorf("init consensus:\n%w", err)
 	}
 
 	// The committed frontier the rebuilt state describes, read BEFORE replay
@@ -217,9 +162,7 @@ func (n *Node) performSync(peer *network.Peer, asValidator bool) error {
 	// The mark is written strictly after the gate, so the directory a REFUSED
 	// join leaves behind — the source's snapshot, already applied here — stays
 	// foreign and faces the gate again on the next start.
-	if err := consensus.MarkStateAdopted(n.storage); err != nil {
-		return fmt.Errorf("mark state adopted:\n%w", err)
-	}
+	n.dag.AdoptState()
 
 	logger.Info("sync complete", "round", n.dag.Round())
 	events.SyncCompleted(n.dag.Round())
@@ -239,6 +182,12 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 	snapshot, err := sync.ApplySnapshot(n.storage, data)
 	if err != nil {
 		return nil, fmt.Errorf("apply snapshot:\n%w", err)
+	}
+
+	// Built over the storage the snapshot has just replaced: the state opened at
+	// start still counts what that storage held before.
+	if err := n.initState(); err != nil {
+		return nil, fmt.Errorf("init state:\n%w", err)
 	}
 
 	result := &snapshotResult{
@@ -278,77 +227,23 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 	return result, nil
 }
 
-// initConsensusForListener initializes the DAG in listener mode (observe only).
-func (n *Node) initConsensusForListener(result *snapshotResult) error {
-	validators := n.buildValidatorSetFromSnapshot(result.validators)
-
-	opts := []consensus.Option{
-		consensus.WithLastCommittedRound(result.lastCommittedRound),
-		consensus.WithListenerMode(),
-		consensus.WithImportData(result.vertices, result.trackerEntries),
-		consensus.WithIssuanceRate(result.issuanceRateMicro),
-		consensus.WithSyncedRegimeState(result.regimeState),
-	}
-
-	if n.cfg.EpochLength > 0 {
-		opts = append(opts, consensus.WithEpochLength(n.cfg.EpochLength))
-	}
-
-	// The index rebuilt from the applied snapshot, the domain registry and the
-	// governed fee parameters — installed before New starts a goroutine. See
-	// committedStateOpts for the rebuild and the frontier seed's derivation.
-	opts = append(opts, n.committedStateOpts()...)
-
-	n.dag = consensus.New(
-		n.storage,
-		validators,
-		nil, // no broadcaster for listener
-		n.systemPod,
-		0, // epoch
-		n.cfg.PrivateKey,
-		n.state,
-		opts...,
-	)
-
-	// Wire missing-ancestor recovery (synced-listener construction site). A listener
-	// commits the ordered log too, so it needs active recovery for liveness.
-	n.dag.SetVertexFetcher(n.newVertexFetcher())
-
-	n.setupValidatorCallback()
-
-	// The same aggregation wiring the validator path gets. A listener produces
-	// nothing, but it COMMITS the same ordered log: it applies the same declared
-	// operations, stamps the same storage deposits, and anchors the same index
-	// root in the snapshots it serves. A listener built without this reverts
-	// every domain operation validators apply (no epoch source for lease
-	// resolution) and stamps zero-fee deposits — a permanent divergence from the
-	// state every validator holds. The path is unreachable-broken upstream today
-	// (requestAndApplySnapshot dereferences a nil n.state in listener mode, which
-	// is out of this task's scope), so the point of wiring it symmetrically is
-	// that fixing that panic cannot silently resurrect a divergent node class.
-	n.initAggregation(validators)
-
-	return nil
-}
-
-// initConsensusForValidator initializes the DAG for active participation.
-func (n *Node) initConsensusForValidator(result *snapshotResult) error {
+// initSyncedConsensus builds the DAG of a node that has just applied a snapshot.
+// A validator and a listener go through it alike: a listener produces nothing, but
+// it commits the same ordered log, and any setting or wiring it lacked would lead
+// it to a state no validator holds.
+func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
 	validators := n.buildValidatorSetFromSnapshot(result.validators)
 	logger.Info("validator set created", "size", validators.Len())
 
-	opts := []consensus.Option{
-		consensus.WithLastCommittedRound(result.lastCommittedRound),
-		consensus.WithMinValidators(n.cfg.MinValidators),
+	// Importing reads the round and the validator minimum: both come before it.
+	opts := []consensus.Option{consensus.WithLastCommittedRound(result.lastCommittedRound)}
+	opts = append(opts, n.governedConsensusOpts()...)
+	opts = append(opts,
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
-	}
-
-	if n.cfg.GossipFanout > 0 {
-		opts = append(opts, consensus.WithGossipFanout(n.cfg.GossipFanout))
-	}
-
+	)
 	opts = n.appendEpochOpts(opts)
 
 	// The index rebuilt from the applied snapshot, the domain registry and the
@@ -362,18 +257,19 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 	n.dag = consensus.New(
 		n.storage,
 		validators,
-		n.network, // broadcaster for active participation
+		n.network,
 		n.systemPod,
 		0, // epoch
 		n.cfg.PrivateKey,
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
-	// Wire missing-ancestor recovery (synced-validator construction site).
+	// Wire missing-ancestor recovery (synced construction site).
 	n.dag.SetVertexFetcher(n.newVertexFetcher())
 
-	logger.Info("DAG created for validator mode",
+	logger.Info("DAG created",
 		"validators", n.dag.ValidatorsInfo(),
 		"round", n.dag.Round(),
 		"minValidators", n.cfg.MinValidators,
@@ -381,6 +277,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
+	n.dag.Start()
 
 	return nil
 }

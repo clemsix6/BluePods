@@ -111,10 +111,10 @@ func TestReplicationRatio_OverlappingHolders(t *testing.T) {
 }
 
 func TestReplicationRatio_NoMutableRefs(t *testing.T) {
-	// Read-only tx: ratio = 0/1
+	// No holder to pick: every validator executes, ratio = 1/1
 	num, denom := ReplicationRatio(nil, 0, nil, 100)
-	if num != 0 || denom != 1 {
-		t.Errorf("no mutable: got %d/%d, want 0/1", num, denom)
+	if num != 1 || denom != 1 {
+		t.Errorf("no mutable: got %d/%d, want 1/1", num, denom)
 	}
 }
 

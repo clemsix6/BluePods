@@ -19,10 +19,10 @@ import (
 // this node once disproved would become referenceable and relayable again after
 // a reboot. Persisted, it does not.
 //
-// Like the committed flags under vc/ and the fault evidence under fault/, the
-// prefixed 35-byte key is structurally invisible to every scan that feeds the
-// snapshot, the convergence fingerprint or the object store: all of them select
-// bare 32-byte keys. That is deliberate. The mark is NODE-LOCAL and must not be
+// Like the committed flags under vc/ and the fault evidence under fault/, the mark
+// has a prefix of its own, which no scan that feeds the snapshot, the convergence
+// fingerprint or the object store reads: each of them selects the prefix of what it
+// is after. That is deliberate. The mark is NODE-LOCAL and must not be
 // consensus state — whether a node could disprove an anchor depends on how far
 // its own commit had advanced when the vertex arrived, so two honest nodes
 // legitimately hold different quarantine sets and must still agree on state.

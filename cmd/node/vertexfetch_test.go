@@ -23,22 +23,30 @@ import (
 func newFetchTestNode(t *testing.T) *Node {
 	t.Helper()
 
-	dir := t.TempDir()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+
+	n, stop := newFetchTestNodeAt(t, t.TempDir(), priv)
+	t.Cleanup(stop)
+
+	return n
+}
+
+// newFetchTestNodeAt is newFetchTestNode over a chosen data directory and key, for
+// a test that restarts a node. stop frees the directory.
+func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *Node, stop func()) {
+	t.Helper()
+
 	db, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("storage: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
-
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 
 	netNode, err := network.NewNode(network.Config{PrivateKey: priv, ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("network: %v", err)
 	}
-	t.Cleanup(func() { netNode.Close() })
 
-	return &Node{
+	n = &Node{
 		cfg: &Config{
 			PrivateKey:    priv,
 			QUICAddress:   "127.0.0.1:0",
@@ -50,6 +58,11 @@ func newFetchTestNode(t *testing.T) *Node {
 		state:   state.New(db, podvm.New()),
 		stats:   newStats(),
 		txIndex: newTxStatusIndex(),
+	}
+
+	return n, func() {
+		netNode.Close()
+		db.Close()
 	}
 }
 
@@ -141,13 +154,14 @@ func startServingNode(t *testing.T, producer ed25519.PrivateKey, vertex []byte) 
 	return n
 }
 
-// newListenerClient builds a client through the REAL synced-listener construction
-// path (initConsensusForListener), which must wire the vertex fetcher, with the
+// newListenerClient builds a client in listener mode through the REAL synced
+// construction path (initSyncedConsensus), which must wire the vertex fetcher, with the
 // producer in its validator set so a fetched round-0 vertex passes AddVertex.
 func newListenerClient(t *testing.T, producer ed25519.PrivateKey) *Node {
 	t.Helper()
 
 	n := newFetchTestNode(t)
+	n.cfg.Listener = true
 
 	var prod consensus.Hash
 	copy(prod[:], producer.Public().(ed25519.PublicKey))
@@ -156,7 +170,7 @@ func newListenerClient(t *testing.T, producer ed25519.PrivateKey) *Node {
 		validators: []*consensus.ValidatorInfo{{Pubkey: prod}},
 	}
 
-	if err := n.initConsensusForListener(result); err != nil {
+	if err := n.initSyncedConsensus(result); err != nil {
 		t.Fatalf("listener init: %v", err)
 	}
 	t.Cleanup(func() { n.dag.Close() })
@@ -197,7 +211,7 @@ func TestVertexFetcherWiredOnEveryConstructionPath(t *testing.T) {
 	bootstrap.dag.Close()
 
 	validator := newFetchTestNode(t)
-	if err := validator.initConsensusForValidator(&snapshotResult{}); err != nil {
+	if err := validator.initSyncedConsensus(&snapshotResult{}); err != nil {
 		t.Fatalf("synced-validator init: %v", err)
 	}
 	if !validator.dag.VertexFetcherWired() {
@@ -206,7 +220,8 @@ func TestVertexFetcherWiredOnEveryConstructionPath(t *testing.T) {
 	validator.dag.Close()
 
 	listener := newFetchTestNode(t)
-	if err := listener.initConsensusForListener(&snapshotResult{}); err != nil {
+	listener.cfg.Listener = true
+	if err := listener.initSyncedConsensus(&snapshotResult{}); err != nil {
 		t.Fatalf("synced-listener init: %v", err)
 	}
 	if !listener.dag.VertexFetcherWired() {

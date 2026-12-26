@@ -32,11 +32,11 @@ type DomainEntry struct {
 
 // domainStore stores domain name -> leaf mappings in Pebble.
 type domainStore struct {
-	db *storage.Storage // db is the underlying Pebble storage
+	db *storage.Ledger // db is the ledger domains are stored in
 }
 
-// newDomainStore creates a domain store backed by the given storage.
-func newDomainStore(db *storage.Storage) *domainStore {
+// newDomainStore creates a domain store backed by the given ledger.
+func newDomainStore(db *storage.Ledger) *domainStore {
 	return &domainStore{db: db}
 }
 
@@ -70,9 +70,9 @@ func (d *domainStore) delete(name string) {
 	_ = d.db.Delete(key)
 }
 
-// prefixIterator is the read surface domain export needs: prefix iteration. Both
-// the live *storage.Storage and a consistent *storage.Snapshot satisfy it, so a
-// sync snapshot can export domains from the same cut as objects.
+// prefixIterator is the read surface object and domain export need: prefix
+// iteration. Both the live *storage.Ledger and a consistent *storage.Snapshot
+// satisfy it, so a sync snapshot can export domains from the same cut as objects.
 type prefixIterator interface {
 	// IteratePrefix visits every key-value pair with the given prefix.
 	IteratePrefix(prefix []byte, fn func(key, value []byte) error) error

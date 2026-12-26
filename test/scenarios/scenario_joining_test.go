@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -25,7 +26,10 @@ const wrongCheckpointEpoch = 0
 // node, then a batch of two more. Each newcomer must sync (sync.completed),
 // self-register (epoch.validator.registered observed by the founder), and
 // join replication (a transaction submitted after the joins commits on every
-// node, newcomers included). The founder's status must count all 8. It also
+// node, newcomers included). The founder's status must count all 8. A
+// transaction committed before the joins and sent again after them must be a
+// duplicate for the newcomers too, though they never executed it: they learn of it
+// from their snapshot, and would otherwise execute it alone and fork. It also
 // covers the verified join path end to end: a joined node's anchored index
 // root agrees with a founder's, and a join pinned to a checkpoint naming no
 // real committee is refused rather than let onto the convergence set.
@@ -39,6 +43,8 @@ func TestScenarioJoining(t *testing.T) {
 	cli := c.Client(0)
 
 	var joined *harness.Node
+
+	replayable, replayableHash := commitReplayable(t, c, cli, node0)
 
 	t.Run("single_join", func(t *testing.T) {
 		joined = c.Spawn()
@@ -67,6 +73,17 @@ func TestScenarioJoining(t *testing.T) {
 		requireVerdictAll(stepCtx(t), t, c, hash, true, "")
 	})
 
+	t.Run("replay_is_skipped_by_newcomers", func(t *testing.T) {
+		_, err := client.NewQUICTransport(joined.QUICAddr).SubmitTx(replayable)
+		requireNoErr(t, err)
+
+		for _, n := range c.Alive() {
+			_, err := n.WaitEvent(stepCtx(t), "tx.committed",
+				harness.Attr("tx", hex.EncodeToString(replayableHash[:])), harness.Attr("reason", "duplicate"))
+			requireNoErr(t, err)
+		}
+	})
+
 	t.Run("joined_root_matches_founders", func(t *testing.T) {
 		requireIndexAnchorMatches(t, c, node0, joined)
 	})
@@ -74,6 +91,26 @@ func TestScenarioJoining(t *testing.T) {
 	t.Run("wrong_checkpoint_refused", func(t *testing.T) {
 		testWrongCheckpointRefused(t, c)
 	})
+}
+
+// commitReplayable commits an object creation, which names no object version: only
+// the memory of having processed it keeps a node from executing it again.
+func commitReplayable(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) ([]byte, [32]byte) {
+	t.Helper()
+
+	key := newHostileKey(t)
+	owner := client.NewWalletFromKey(key)
+	gas := fundWallet(t, cli, node0, owner)
+
+	pubkey := owner.Pubkey()
+	args := append(binary.LittleEndian.AppendUint16(pubkey[:], 0), 4, 0, 0, 0, 'd', 'a', 't', 'a')
+
+	raw, hash := buildHostileTx(hostileTx{key: key, pod: cli.SystemPod(), fn: "create_object", args: args, reps: []uint16{0}, gasCoin: gas[:]})
+	_, err := client.NewQUICTransport(node0.QUICAddr).SubmitTx(raw)
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+
+	return raw, hash
 }
 
 // requireIndexAnchorMatches polls GetIndexAnchor on founder and joined until
@@ -85,7 +122,7 @@ func requireIndexAnchorMatches(t *testing.T, c *harness.Cluster, founder, joined
 	t.Helper()
 
 	ctx := stepCtx(t)
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -244,7 +281,7 @@ func waitValidatorCount(t *testing.T, cli *client.Client, want int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {

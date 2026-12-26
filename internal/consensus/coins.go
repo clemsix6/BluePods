@@ -1,10 +1,7 @@
 package consensus
 
 import (
-	"encoding/binary"
 	"fmt"
-
-	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/state"
 	"BluePods/internal/types"
@@ -29,9 +26,9 @@ type CoinStore interface {
 	// SubSupply decreases the total supply (deletion burn, future slashing).
 	SubSupply(amount uint64)
 
-	// CoinsTotal returns the protocol-maintained sum of every coin's balance.
-	// Coins carry no type tag, so this cannot be recomputed by scanning objects;
-	// it is maintained incrementally at every protocol coin flow instead.
+	// CoinsTotal returns the protocol-maintained sum of every coin's balance,
+	// updated at every protocol coin flow. state.CountCoins recomputes the same sum
+	// from the coins themselves.
 	CoinsTotal() uint64
 	// SetCoinsTotal overwrites coins_total (genesis seeding, snapshot restore).
 	SetCoinsTotal(total uint64)
@@ -54,17 +51,11 @@ type DelegationEnumerator interface {
 	DelegationsFor(validator [32]byte) []state.DelegationEntry
 }
 
-// readCoinBalance reads the balance from a serialized Coin object.
-// Coin content is Borsh: first 8 bytes = uint64 balance (little-endian).
+// readCoinBalance reads the balance of a serialized coin. It is what every debit,
+// credit and gas check goes through, so none of them touches an object that is not
+// a coin.
 func readCoinBalance(data []byte) (uint64, error) {
-	obj := types.GetRootAsObject(data, 0)
-
-	content := obj.ContentBytes()
-	if len(content) < 8 {
-		return 0, fmt.Errorf("coin content too short: %d bytes", len(content))
-	}
-
-	return binary.LittleEndian.Uint64(content[:8]), nil
+	return types.CoinBalance(types.GetRootAsObject(data, 0))
 }
 
 // readCoinOwner extracts the owner pubkey from a serialized Coin object.
@@ -82,78 +73,13 @@ func readCoinOwner(data []byte) ([32]byte, error) {
 	return owner, nil
 }
 
-// readCoinReplication extracts the replication from a serialized Coin object.
-func readCoinReplication(data []byte) uint16 {
-	obj := types.GetRootAsObject(data, 0)
-
-	return obj.Replication()
-}
-
-// writeCoinBalance rebuilds a Coin object with a new balance.
-// Preserves all other fields (ID, version, owner, replication, fees).
-// Version is NOT incremented — implicit protocol modification.
+// writeCoinBalance returns a copy of a coin holding newBalance. The version is
+// left alone: a protocol debit or credit is not a mutation by the owner.
 func writeCoinBalance(data []byte, newBalance uint64) []byte {
-	obj := types.GetRootAsObject(data, 0)
-	builder := flatbuffers.NewBuilder(256)
+	coin := types.GetRootAsObject(data, 0).UnPack()
+	coin.Content = types.CoinContent(newBalance)
 
-	// Rebuild content with new balance
-	content := obj.ContentBytes()
-	newContent := make([]byte, len(content))
-	copy(newContent, content)
-
-	if len(newContent) < 8 {
-		newContent = make([]byte, 8)
-	}
-	binary.LittleEndian.PutUint64(newContent[:8], newBalance)
-
-	// Build vectors
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(newContent)
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version())
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-
-	offset := types.ObjectEnd(builder)
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
-}
-
-// writeObjectOwner rebuilds an object with a new owner (its parent bytes), a
-// new parent kind, and the tracker's already-bumped version, preserving every
-// other field (ID, replication, content, fees). A reparent rewrites the
-// stored body's owner to mirror the tracker's new parent reference, restoring
-// the invariant that body owner bytes equal the current parent bytes; the
-// version is stamped from the caller (the tracker's post-checkAndUpdate
-// version) so the held copy GetObject serves never falls behind the
-// version-conflict check a follow-up mutation is validated against.
-func writeObjectOwner(data []byte, newOwner Hash, newParentKind byte, newVersion uint64) []byte {
-	obj := types.GetRootAsObject(data, 0)
-	builder := flatbuffers.NewBuilder(256)
-
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(newOwner[:])
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, newVersion)
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-	types.ObjectAddParentKind(builder, newParentKind)
-
-	offset := types.ObjectEnd(builder)
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
+	return coin.Encode()
 }
 
 // deductCoinFee reads a coin, deducts the fee, and writes back.

@@ -169,7 +169,7 @@ func countHolders(t *testing.T, c *harness.Cluster, id [32]byte) int {
 func waitHolders(ctx context.Context, t *testing.T, c *harness.Cluster, id [32]byte, min int) {
 	t.Helper()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -301,4 +301,15 @@ func requireZeroRollback(t *testing.T, c *harness.Cluster) {
 	if t.Failed() {
 		t.FailNow()
 	}
+}
+
+// requireSplitEverywhere commits a transfer through cli and requires every alive
+// node to accept it. The wallet's coin is current again when it returns.
+func requireSplitEverywhere(t *testing.T, c *harness.Cluster, cli *client.Client, w *client.Wallet, coin [32]byte) {
+	t.Helper()
+
+	_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+	requireNoErr(t, w.RefreshCoin(cli, coin))
 }

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"fmt"
@@ -246,13 +245,11 @@ func (w *Wallet) Bond(c *Client, coinID [32]byte, coinVersion uint64, amount uin
 }
 
 // RegisterValidator (re-)registers this wallet's key as a validator, optionally
-// designating a reward coin (zero value = no designation). Raw, gas-free tx.
-// blsPubkey must be this wallet's own BLS public key or empty: the registration
-// carries a proof of possession of the claimed key, which only its holder can
-// produce. Empty claims no key, the shape of a re-registration that exists only
-// to designate a reward coin.
-func (w *Wallet) RegisterValidator(c *Client, quicAddr string, blsPubkey []byte, rewardCoin [32]byte) error {
-	txBytes, err := w.buildRegisterValidatorTx(c.systemPod, quicAddr, blsPubkey, rewardCoin)
+// designating a reward coin (zero value = no designation). Raw, gas-free tx. The
+// registration claims the BLS key derived from the wallet's own, the only one the
+// wallet can prove possession of.
+func (w *Wallet) RegisterValidator(c *Client, quicAddr string, rewardCoin [32]byte) error {
+	txBytes, err := w.buildRegisterValidatorTx(c.systemPod, quicAddr, rewardCoin)
 	if err != nil {
 		return fmt.Errorf("build register_validator tx:\n%w", err)
 	}
@@ -266,34 +263,14 @@ func (w *Wallet) RegisterValidator(c *Client, quicAddr string, blsPubkey []byte,
 
 // buildRegisterValidatorTx builds this wallet's signed register_validator
 // transaction, optionally designating a reward coin.
-func (w *Wallet) buildRegisterValidatorTx(pod [32]byte, quicAddr string, blsPubkey []byte, rewardCoin [32]byte) ([]byte, error) {
-	blsPoP, err := w.proveBLSKey(blsPubkey)
-	if err != nil {
-		return nil, err
-	}
-
-	return genesis.BuildRegisterValidatorRawTx(w.privKey, pod, quicAddr, blsPubkey, blsPoP, rewardCoin), nil
-}
-
-// proveBLSKey returns the proof of possession for the BLS public key a
-// registration claims, or nil when it claims none. The wallet's BLS key is
-// derived from its Ed25519 key, so that is the only key it can prove: any other
-// key is refused here rather than rejected later at commit.
-func (w *Wallet) proveBLSKey(blsPubkey []byte) ([]byte, error) {
-	if len(blsPubkey) == 0 {
-		return nil, nil
-	}
-
+func (w *Wallet) buildRegisterValidatorTx(pod [32]byte, quicAddr string, rewardCoin [32]byte) ([]byte, error) {
 	key, err := attest.DeriveFromED25519(w.privKey)
 	if err != nil {
 		return nil, fmt.Errorf("derive BLS key:\n%w", err)
 	}
 
-	if !bytes.Equal(blsPubkey, key.PublicKeyBytes()) {
-		return nil, fmt.Errorf("cannot prove possession of a BLS key this wallet does not derive")
-	}
-
-	return key.ProveKeyPossession(w.Pubkey()), nil
+	return genesis.BuildRegisterValidatorRawTx(w.privKey, pod, quicAddr,
+		key.PublicKeyBytes(), key.ProveKeyPossession(w.Pubkey()), rewardCoin), nil
 }
 
 // buildMutableRef creates a single-element ObjectRefData slice for a mutable object.
@@ -355,7 +332,9 @@ func encodeCreateObjectArgs(owner [32]byte, replication uint16, metadata []byte)
 	return buf
 }
 
-// buildSignedTx builds a signed raw Transaction (not ATX).
+// buildSignedTx builds a signed raw Transaction (not ATX) that names no gas coin,
+// as a validator's departure may. It still declares a gas budget: the budget bounds
+// what the pod consumes, whoever pays for it.
 // The client submits it through the daemon, which aggregates attestations for any
 // replicated objects before submission; singleton-only transactions are submitted
 // raw and wrapped by the validator.
@@ -372,14 +351,14 @@ func buildSignedTx(
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesWithRefs(
-		pubKey, pod, funcName, args, createdObjectsReplication, 0, nil, mutableRefs, readRefs,
+		pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, mutableRefs, readRefs,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableWithRefs(
-		builder, pubKey, pod, funcName, args, createdObjectsReplication, 0, nil, hash, sig, mutableRefs, readRefs,
+		builder, pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, hash, sig, mutableRefs, readRefs,
 	)
 	builder.Finish(txOffset)
 
