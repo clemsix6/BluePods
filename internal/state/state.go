@@ -203,7 +203,10 @@ func (s *State) SetValidatorCount(fn func() int) {
 
 // Execute runs an attested transaction and updates the state.
 // The atxData contains the AttestedTransaction with embedded objects.
-// Returns error if execution fails.
+// Returns error if execution fails. A failed execution changes no content, but
+// the mutable objects still advance one version: the consensus tracker advanced
+// them on every node, including those that never execute and cannot know the pod
+// failed, and an object left behind would be unusable by its owner.
 func (s *State) Execute(atxData []byte) error {
 	atx := types.GetRootAsAttestedTransaction(atxData, 0)
 	tx := atx.Transaction(nil)
@@ -211,6 +214,15 @@ func (s *State) Execute(atxData []byte) error {
 		return fmt.Errorf("no transaction in attested transaction")
 	}
 
+	err := s.runPod(atx, tx)
+	s.ensureMutableVersions(tx)
+
+	return err
+}
+
+// runPod executes the transaction's pod call and applies its output. It changes
+// nothing when it returns an error.
+func (s *State) runPod(atx *types.AttestedTransaction, tx *types.Transaction) error {
 	objects := s.extractObjects(atx)
 	objects = s.resolveMutableObjects(tx, objects)
 
@@ -230,8 +242,6 @@ func (s *State) Execute(atxData []byte) error {
 	if err := s.processOutput(output, txHash, tx, objects); err != nil {
 		return fmt.Errorf("process output:\n%w", err)
 	}
-
-	s.ensureMutableVersions(tx)
 
 	return nil
 }
@@ -615,7 +625,7 @@ func rebuildObjectWithIDAndFees(id Hash, obj *types.Object, fees uint64) []byte 
 // new parent kind, and the tracker's already-bumped version, preserving every
 // other field (ID, replication, content, fees). A reparent rewrites the held
 // body's owner to mirror the tracker's new parent reference; the version is
-// stamped from the caller (the tracker's post-checkAndUpdate version) so the
+// stamped from the caller (the tracker's already-advanced version) so the
 // held copy never falls behind the version-conflict check a follow-up
 // mutation is validated against — GetObject, pod execution, and the daemon's
 // attestation collection all read this field as the object's current version.
@@ -763,10 +773,12 @@ func (s *State) computeStorageDeposit(replication uint16) uint64 {
 	return safeAdd(storage, s.indexEntryFee)
 }
 
-// ensureMutableVersions guarantees that all objects declared in MutableObjects
-// have their version incremented to expectedVersion+1 after execution.
-// The consensus versionTracker increments ALL mutable objects, but the pod
-// may not return all of them in UpdatedObjects. This closes the gap.
+// ensureMutableVersions advances the stored body of every mutable object the
+// execution did not rewrite, because the pod did not return it or because it
+// failed. The consensus tracker advances ALL of them, and this keeps the version
+// clients read in step with the one the next transaction is checked against. A
+// body that was not at the declared version is left alone: it is a stale copy,
+// and stamping it would pass old content off as current.
 func (s *State) ensureMutableVersions(tx *types.Transaction) {
 	var ref types.ObjectRef
 
@@ -783,20 +795,17 @@ func (s *State) ensureMutableVersions(tx *types.Transaction) {
 		var id Hash
 		copy(id[:], idBytes)
 
-		expectedVersion := ref.Version()
-		targetVersion := expectedVersion + 1
-
 		objData := s.objects.get(id)
 		if objData == nil {
 			continue
 		}
 
 		obj := types.GetRootAsObject(objData, 0)
-		if obj.Version() == targetVersion {
+		if obj.Version() != ref.Version() {
 			continue
 		}
 
-		updated := rebuildObjectWithVersion(obj, targetVersion)
+		updated := rebuildObjectWithVersion(obj, ref.Version()+1)
 		s.objects.set(id, updated)
 	}
 }

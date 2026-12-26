@@ -66,6 +66,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(st, &params, func([32]byte, int) []Hash { return nil })
+	dag.SetDomainStore(st)
 	st.SetStorageFees(params.StorageFee, params.IndexEntryFee, params.StorageRefundBPS, vs.Len())
 
 	return &commitRig{dag: dag, st: st, pod: pod}

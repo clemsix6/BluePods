@@ -152,14 +152,14 @@ func TestExecuteTx_TransferObjectThenNewOwnerMutates(t *testing.T) {
 	// B mutates the object via a pod call: ownership check passes.
 	atxB := types.GetRootAsAttestedTransaction(
 		buildOpsATX(t, b, "mutate", nil, []objectRef{{id: obj, version: 0}}, nil, Hash{0x21}), 0)
-	if !dag.validateMutableRefOwnership(atxB, atxB.Transaction(nil)) {
+	if !dag.validateMutableRefOwnership(atxB.Transaction(nil)) {
 		t.Error("new owner B failed the mutable-ref ownership check on the transferred object")
 	}
 
 	// The old owner A is rejected.
 	atxA := types.GetRootAsAttestedTransaction(
 		buildOpsATX(t, a, "mutate", nil, []objectRef{{id: obj, version: 0}}, nil, Hash{0x22}), 0)
-	if dag.validateMutableRefOwnership(atxA, atxA.Transaction(nil)) {
+	if dag.validateMutableRefOwnership(atxA.Transaction(nil)) {
 		t.Error("old owner A must fail the mutable-ref ownership check after transfer")
 	}
 }

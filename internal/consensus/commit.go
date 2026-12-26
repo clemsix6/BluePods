@@ -701,8 +701,10 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		d.tracker.markCommitted(txCommit)
 	}
 
-	// Check and update versions atomically
-	if !d.tracker.checkAndUpdate(tx) {
+	// The versions are only checked here. They advance once every check a node can
+	// make without executing has passed: advancing them earlier would let anyone
+	// invalidate an object they do not own by naming it in a doomed transaction.
+	if !d.tracker.checkVersions(tx) {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
@@ -730,10 +732,20 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	}
 
 	// Ownership check: sender must own all mutable_ref objects
-	if !d.validateMutableRefOwnership(atx, tx) {
+	if !d.validateMutableRefOwnership(tx) {
 		logger.Warn("mutable_ref ownership rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOwner)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership")
+		return feeSplit
+	}
+
+	// A declared deletion of an object that still has tracked children fails the
+	// whole transaction before it touches anything, so the pod carve-out channel
+	// can never orphan a child.
+	if d.deletesParentedObject(tx) {
+		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
 		return feeSplit
 	}
 
@@ -749,6 +761,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		events.TxCommitted(txHash, vertexHash, commitRound, false, reasonBLSPoPInvalid)
 		return feeSplit
 	}
+
+	// Nothing can reject the transaction from here on, except the pod itself.
+	// Only the nodes that execute learn that a pod failed, so the versions advance
+	// whatever its verdict, and State.Execute keeps the stored bodies in step.
+	d.tracker.advanceVersions(tx)
 
 	d.handleDeregisterValidator(tx, commitRound)
 	if d.handleBond(tx) {
@@ -770,15 +787,8 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// deletion set and the network-uniform tracker deposit — exactly as fee
 	// deduction does. Placing it before the skip is what keeps coins_total,
 	// deposits, and total_supply identical across holders and non-holders. Physical
-	// content removal stays holder-only in the execution path. A declared
-	// deletion of an object that still has tracked children is rejected here,
-	// so the pod carve-out channel can never orphan a child either.
-	if !d.settleDeclaredDeletions(tx, txHash) {
-		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
-		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
-		return feeSplit
-	}
+	// content removal stays holder-only in the execution path.
+	d.settleDeclaredDeletions(tx, txHash)
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
@@ -858,34 +868,32 @@ func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 // (tx.deleted_objects) is intersected with the mutable_refs validateMutableRefOwnership
 // already verified are owned by the sender, so only an owned, referenced object is
 // settled — a tampered ID for an object the sender does not reference is ignored.
-// Every such object must have no tracked children: a pod-driven delete of a
-// parented object rejects the whole transaction, exactly as the declared-operation
-// delete would, so neither channel can orphan a child. It returns false when a
-// parented object is present (nothing is settled) and true otherwise (including
-// the no-op cases: nothing declared, or no coin store wired).
-func (d *DAG) settleDeclaredDeletions(tx *types.Transaction, txHash Hash) bool {
-	targets := ownedDeletedRefs(tx)
-	if len(targets) == 0 {
-		return true
-	}
-
-	for _, id := range targets {
-		if d.tracker.childCount(id) != 0 {
-			return false
-		}
-	}
-
+// The caller has already refused a deletion that would orphan a child
+// (deletesParentedObject).
+func (d *DAG) settleDeclaredDeletions(tx *types.Transaction, txHash Hash) {
 	if d.coinStore == nil {
-		return true
+		return
 	}
 
 	gasCoinID, hasGasCoin := txGasCoinID(tx)
-	for _, id := range targets {
+	for _, id := range ownedDeletedRefs(tx) {
 		refund := d.settleDeletion(id, gasCoinID, hasGasCoin)
 		events.ObjectDeleted(id, txHash, refund)
 	}
+}
 
-	return true
+// deletesParentedObject reports whether the transaction declares deleted an
+// object that still has tracked children. Such a deletion rejects the whole
+// transaction, exactly as the declared-operation delete does, so neither channel
+// can orphan a child.
+func (d *DAG) deletesParentedObject(tx *types.Transaction) bool {
+	for _, id := range ownedDeletedRefs(tx) {
+		if d.tracker.childCount(id) != 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ownedDeletedRefs returns the IDs a transaction both declares deleted and
@@ -1197,35 +1205,28 @@ func (d *DAG) validateGasCoin(tx *types.Transaction, gasCoinID [32]byte) error {
 // validateMutableRefOwnership checks that all mutable refs are owned by the sender.
 // Returns false if any mutable ref is not owned by the sender.
 //
-// The verdict must be identical on every node, so each ref's owner is read from
-// the source every node holds identically at commit. A replicated object
-// (replication > 0) lives only on its holders, so its owner is read from the
-// attested copy every node commits in the ATX. A singleton is held by every
-// node, so its owner is read from local content — unchanged, and still catching
-// a non-owner mutation of a singleton uniformly. This removes the former
-// holdership-dependent split where holders validated a replicated object from
-// local content while non-holders, lacking that content, rejected the same
-// committed transaction.
-func (d *DAG) validateMutableRefOwnership(atx *types.AttestedTransaction, tx *types.Transaction) bool {
+// The verdict decides whether versions advance, so it must be identical on every
+// node. Each ref's owner is therefore read from the tracker, which every node
+// maintains for every object, and never from an object body: a replicated body
+// lives only on its holders, and the copy a transaction carries is whatever its
+// submitter put there.
+func (d *DAG) validateMutableRefOwnership(tx *types.Transaction) bool {
 	count := tx.MutableRefsLength()
 	if count == 0 || d.coinStore == nil {
 		return true
 	}
 
-	senderBytes := tx.SenderBytes()
-	if len(senderBytes) != 32 {
+	sender, ok := hash32(tx.SenderBytes())
+	if !ok {
 		return false
 	}
-
-	var sender Hash
-	copy(sender[:], senderBytes)
 
 	var ref types.ObjectRef
 
 	for i := 0; i < count; i++ {
 		tx.MutableRefs(&ref, i)
 
-		if !d.mutableRefOwnedBy(atx, &ref, sender) {
+		if !d.mutableRefOwnedBy(&ref, sender) {
 			return false
 		}
 	}
@@ -1233,26 +1234,24 @@ func (d *DAG) validateMutableRefOwnership(atx *types.AttestedTransaction, tx *ty
 	return true
 }
 
-// mutableRefOwnedBy reports whether one mutable ref is owned by sender. A domain
-// ref carries no object ID and is accepted (its ownership is enforced elsewhere).
-// An object ref is checked against the owner from its network-uniform source.
-func (d *DAG) mutableRefOwnedBy(atx *types.AttestedTransaction, ref *types.ObjectRef, sender Hash) bool {
-	idBytes := ref.IdBytes()
-	if len(idBytes) != 32 {
+// mutableRefOwnedBy reports whether one mutable ref is rooted directly at
+// sender's key. A domain ref carries no object ID and is accepted (its ownership
+// is enforced elsewhere). An object nested under another object is refused, even
+// to the key its parent chain ends at: a pod call reaches top-level objects only.
+func (d *DAG) mutableRefOwnedBy(ref *types.ObjectRef, sender Hash) bool {
+	objectID, ok := mutableRefID(ref)
+	if !ok {
 		// Domain refs have no ID — nothing to own here.
 		return len(ref.Domain()) > 0
 	}
 
-	var objectID Hash
-	copy(objectID[:], idBytes)
-
-	owner, ok := d.mutableRefOwner(atx, objectID)
-	if !ok {
+	kind, owner, tracked := d.tracker.getParent(objectID)
+	if !tracked {
 		logger.Warn("mutable ref not found", "id_prefix", objectID[:4])
 		return false
 	}
 
-	if owner != sender {
+	if kind != keyRootKind || owner != sender {
 		logger.Warn("mutable ref ownership mismatch",
 			"id_prefix", objectID[:4],
 			"owner_prefix", owner[:4],
@@ -1262,69 +1261,6 @@ func (d *DAG) mutableRefOwnedBy(atx *types.AttestedTransaction, ref *types.Objec
 	}
 
 	return true
-}
-
-// mutableRefOwner resolves the owner to validate a mutable ref against, from the
-// source every node reads identically at commit. A replicated object (present in
-// the ATX with replication > 0) is resolved from its attested copy; a singleton
-// is resolved from local content, which every node holds. Returns ok=false when
-// the object is found in neither.
-func (d *DAG) mutableRefOwner(atx *types.AttestedTransaction, objectID Hash) (Hash, bool) {
-	if owner, ok := attestedReplicatedOwner(atx, objectID); ok {
-		return owner, true
-	}
-
-	data := d.coinStore.GetObject(objectID)
-	if data == nil {
-		return Hash{}, false
-	}
-
-	owner, err := readCoinOwner(data)
-	if err != nil {
-		logger.Warn("mutable ref invalid owner", "error", err)
-		return Hash{}, false
-	}
-
-	return owner, true
-}
-
-// attestedReplicatedOwner returns the owner of a replicated object as carried in
-// the ATX's attested Objects vector. Only objects with replication > 0 are
-// matched: singletons are never carried in the ATX and keep the local-content
-// check. Returns ok=false when no such attested object is present.
-//
-// This owner is authenticated: the BLS quorum proof binds it (the attestation
-// hash covers content, version, AND owner), so the proof verified at commit fails
-// unless this owner is the one the holders attested. A submitter therefore cannot
-// rewrite it to steal the object — reading it here is safe.
-func attestedReplicatedOwner(atx *types.AttestedTransaction, objectID Hash) (Hash, bool) {
-	var obj types.Object
-
-	for i := 0; i < atx.ObjectsLength(); i++ {
-		if !atx.Objects(&obj, i) {
-			continue
-		}
-
-		if obj.Replication() == 0 {
-			continue
-		}
-
-		if !bytes.Equal(obj.IdBytes(), objectID[:]) {
-			continue
-		}
-
-		ownerBytes := obj.OwnerBytes()
-		if len(ownerBytes) != 32 {
-			return Hash{}, false
-		}
-
-		var owner Hash
-		copy(owner[:], ownerBytes)
-
-		return owner, true
-	}
-
-	return Hash{}, false
 }
 
 // calculateTxFee computes the total fee from transaction header fields.
