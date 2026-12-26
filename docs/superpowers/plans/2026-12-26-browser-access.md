@@ -353,6 +353,15 @@ type Report struct {
 - [ ] **Check:** break one assertion on purpose, see the test fail in both browsers, restore it. Quote the failure.
 - [ ] Commit: `The library is tested in Chrome and Firefox`
 
+**As built, batch 2:**
+
+- `just browsers-build` builds what the browser tests load, and `browsers` depends on it. The recipes share a private one, which looks for the version of the toolchain inside the program built.
+- The program does not hold the client yet: no method calls it, so the linker leaves it out. Its weight means something from batch 6 on. Linked for a trial, it was 876 KB compressed.
+- `Report` has a `Note`, which carries what a check measured. The server and the script the pages share have files of their own, `server.go` and `pages/report.js`.
+- An error of the worker reaches a site through its calls and never as an uncaught error of the page. `TestLibrary_Crash` checks it.
+- A failure of WebCrypto itself, such as a browser without Ed25519, still reaches the caller as the browser's own error. Task 6.2 gives it a code, `unsupported`, with the other codes of the library.
+- Checking the aggregate of 67 signers takes about 40 ms in Chrome. The time to unpack 67 keys is in it, each time. Batch 8 measures it, and nothing is optimised before that.
+
 ---
 
 ## Batch 3 `review`: the entry in the node
@@ -649,8 +658,9 @@ export interface Chain {
 - **On a first visit, with nothing kept,** the round of two nodes is compared when the list has two. The page goes on with the more advanced one, and both must agree with the committee. It is the only thing that tells an old state from a recent one in this delivery.
 - Reading the network file checks each founder's proof of possession, about 10 ms each on a computer. Measure it with 100 founders, and report it.
 - A refused storage is not an error here: the library starts from the files each time.
+- **`unsupported`** is the code for a browser that lacks what the library needs: WebTransport with fingerprints, or Ed25519 in WebCrypto. `connect` and `keys` both give it, in place of the browser's own error, and its detail names what is missing.
 
-- [ ] **Tests:** each `start.kind`, with its date; a trust file of another network, refused; a file that is not there, `not_found` with its address; two tabs that write in both orders; a newer trust file that brings the round down; a network file with one byte changed, `other_network`; a first visit where the first node is a thousand rounds behind the second.
+- [ ] **Tests:** each `start.kind`, with its date; a trust file of another network, refused; a file that is not there, `not_found` with its address; two tabs that write in both orders; a newer trust file that brings the round down; a network file with one byte changed, `other_network`; a first visit where the first node is a thousand rounds behind the second. With `WebTransport` removed from the page, and with an `importKey` that refuses Ed25519: `unsupported`.
 - [ ] Commit: `A page starts from its site, then checks`
 
 ### Task 6.3: reads (complex)
@@ -660,7 +670,7 @@ export interface Chain {
 `status`, `validators`, `resolve`, `object`, `children`, `parent`, `coins`, with `Answer<T>` and the words of the first delivery's column in section 7.
 
 - The word is set in one Go function that takes how the answer was checked and `start`. No other code writes a word.
-- `resolve` compares the end of the name with the epoch the quorum names. Past it, the value is `null`. If the duration of names moves from epochs to time before this batch, it compares with the network time of the round, and that answer is `told` as long as this time is not proven.
+- `resolve` gives the entry of the registry: the name, the object it points to, its owner, and `endsAt`. It compares the end of the name with the epoch the quorum names: past it, `object` is `null`, since the network no longer follows the name, while the owner alone can still renew it. The value itself is `null` only when the registry holds no such name, which is proved. If the duration of names moves from epochs to time before this batch, it compares with the network time of the round, and that answer is `told` as long as this time is not proven.
 - `coins(key)` lists the objects of a key, `proved`, then reads each: the sum is `told`.
 - `object(id)` also gives who must hold it, computed from the verified committee, and never says that they do. The dates of an object and the end of a name can be `null`.
 
@@ -713,7 +723,7 @@ Names agreed with the explorer, which is built against them:
 ```ts
 rounds(before?: bigint): Promise<Answer<Page<Round>>>;
 round(number: bigint): Promise<Answer<Round | null>>;
-transactions(of: { before?: Position } | { round: bigint }): Promise<Answer<Page<Tx>>>;
+transactions(of: { round?: bigint; before?: Position }): Promise<Answer<Page<Tx>>>;
 transaction(hash: string): Promise<Answer<TxDetail | null>>;
 outcomes(hashes: string[]): Promise<Answer<(Outcome | null)[]>>;
 identify(id: string): Promise<Answer<Kinds>>;
@@ -726,7 +736,7 @@ type News =
       outcomes: TxOutcome[]; validators: Validator[] };
 ```
 
-- **The records are those of the explorer's plan** (`2026-12-26-explorer.md`, task 1.2, #82). `transaction(hash)` gives `null` for one never seen, else `pending`, `forgotten` or `decided`. The versions reached and the objects created are computed here: the first `n` of `types.CreatedObjectID(hash, rank)`, where `n` is the node's word. A rejected transaction changed nothing, a failed one changed the coin that pays and nothing else, and both lists are empty while the outcome is not known.
+- **The records are those of the explorer's plan** (`2026-12-26-explorer.md`, task 1.2, #82). `transaction(hash)` gives `null` for one never seen, else `pending`, `forgotten` or `decided`. The versions reached and the objects created are computed here. **Versions:** each object it modifies moves one past the version it declares, whether the program succeeded or stopped (`internal/consensus/tracker.go`, `advanceVersions`), and none moves when the transaction is refused. A program that stopped left the contents as they were, but whoever writes next must name the new version. **Objects created:** the first `n` of `types.CreatedObjectID(hash, rank)`, where `n` is the node's word. Both lists are empty while the outcome is not known. A call says whether it is one to the system pod, and which pod only in `transaction(hash)`.
 - A snapshot can come at any time, and replaces everything.
 - The library acknowledges an announcement when the caller asks for the next one, never on a timer.
 - After a cut, it resumes from the last number handled, on the same node or another. Leaving the loop closes the stream.
