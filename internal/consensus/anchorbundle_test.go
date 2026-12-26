@@ -20,13 +20,12 @@ func newBundleDAG(t *testing.T) ([]testValidator, *DAG, Hash) {
 	t.Helper()
 
 	vals, vs := newTestValidatorSet(4)
-	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
-	t.Cleanup(func() { dag.Close() })
-
 	mgr := index.NewManager()
 	mgr.ApplyEdge([32]byte{0x11}, index.KeyRootKind, [32]byte{0x01})
 	mgr.SetFrontier(receiverFrontier)
-	dag.SetIndexer(mgr)
+
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithIndexer(presetIndexer{mgr}))
+	t.Cleanup(func() { dag.Close() })
 
 	root, ok := mgr.RootAt(receiverFrontier)
 	if !ok {
