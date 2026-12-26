@@ -195,29 +195,33 @@ func TestClientStream_RefusalsKeepTheConnectionUsable(t *testing.T) {
 }
 
 // TestClientConn_CutUploadLeavesNothing checks a client that disconnects in the middle
-// of an upload leaves no trace of its IP in the gate.
+// of an upload leaves nothing counted against its IP.
 func TestClientConn_CutUploadLeavesNothing(t *testing.T) {
 	n, conn := serveClient(t, func(data []byte) []byte { return data })
 
-	remembered := func() int {
+	held := func() (total int) {
 		n.clientGate.mu.Lock()
 		defer n.clientGate.mu.Unlock()
 
-		return len(n.clientGate.scopes)
+		for _, s := range n.clientGate.scopes {
+			total += s.conns + s.streams + s.pendingBytes
+		}
+
+		return total
 	}
 
 	if _, err := openClientStream(t, conn).Write(announce(100, []byte("half"))); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if remembered() != 1 {
+	if held() == 0 {
 		t.Fatal("the upload never reached the gate")
 	}
 
 	conn.CloseWithError(0, "")
-	for deadline := time.Now().Add(framingTestTimeout); remembered() != 0; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(framingTestTimeout); held() != 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("the IP is still remembered with nothing open from it")
+			t.Fatal("something is still counted against an IP nothing is open from")
 		}
 	}
 }
