@@ -66,6 +66,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioLyingValidator` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -208,6 +209,25 @@ harness itself is never blocked, a known artifact of local testing. Both
 calls talk to the node's test-only QUIC surface, which is refused on a node
 started without `--test-hooks` (the harness always passes it).
 
+### A lying validator
+
+`Cluster.Impersonate` stops a node and puts a `Liar` in its place: test code that
+holds the validator's key and address and speaks to the others through the real
+network layer. Nothing in the node binary knows about it. Between two lies the
+`Liar` signs the vertex expected of it at each round, so a scenario measures a
+lying validator and not a missing one.
+
+`Forge` signs any vertex, `Send` and `SendTo` deliver it to all nodes or to one,
+and `Graft` ties it to the rounds in progress through a private chain, which is how
+an old or orphan vertex gets into the history honest nodes commit. A node refuses
+a vertex whose bytes are not in the one form it writes, whatever the vertex says:
+`forge.go` is the only file that knows that form, and `TestForge` fails when it
+no longer matches the node's.
+
+An attack must prove that it arrived, or a lie lost on the way would pass for one
+the nodes resisted. Ask the node with `Holds` rather than reading its events: a
+vertex set aside on arrival and stored later is not announced.
+
 ### Invariants
 
 `NewCluster` registers `Cluster.CheckInvariants` in `t.Cleanup`, ordered so
@@ -235,6 +255,9 @@ what to do when the checker is right to fail.
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
 | `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
+| `(*Cluster) Impersonate(i) *Liar` | Replace node `i` with a validator that signs what the test tells it to |
+| `(*Liar) Forge(round, parents...) Forged` / `Send(v...)` / `SendTo(i, v...)` / `Graft(root) Forged` | Sign any vertex, deliver it, or tie it to the rounds in progress |
+| `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |
