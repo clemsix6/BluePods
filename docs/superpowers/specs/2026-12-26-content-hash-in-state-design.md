@@ -17,13 +17,13 @@
 
 What it costs: a change is final about 0.7 s after it is applied, on a worldwide network, and nodes that do not hold an object sometimes run a call on it.
 
-This design builds on three others: the provable state (`2026-12-26-provable-state-design.md`), whose leaf already has room for the hash, and the transaction results (`2026-12-26-transaction-results-design.md`), whose statements it extends, and the transaction line (`2026-12-26-transaction-line-design.md`), where a transaction waits. It changes the second, as section 7 lists.
+This design builds on four others: the draw of the holders, the provable state (`2026-12-26-provable-state-design.md`), whose leaf already has room for the hash, and the transaction results (`2026-12-26-transaction-results-design.md`), whose statements it extends, and the transaction line (`2026-12-26-transaction-line-design.md`), where a transaction waits. It changes the transaction results, as section 7 lists.
 
 ## 2. Approaches
 
 | | What it trades off |
 |---|---|
-| **As many validators as copies all state the new hash. A silent one is replaced by two others, a contradiction makes every node run the call** (chosen) | Validators that miss their turn must be remembered for a while |
+| **As many validators as copies all state the new hash. A silent one is replaced by three others, a contradiction makes every node run the call** (chosen) | Validators that miss their turn must be remembered for a while |
 | Same, but silence also makes every node run the call | One rule less. A crash then makes everyone run hundreds of calls, and hostile validators can keep that queue full |
 | 67 % of the holders state it, then a delay for objections | Safe only if honest holders cannot be cut off for the length of the delay, about a second |
 | 67 % of the holders state it | The simplest. Keeps both weaknesses of today |
@@ -60,38 +60,41 @@ A hash that is not the one in the state is treated like a wrong version.
 
 ### The voices
 
-When an entrusted call is applied, each object it modifies gets its **voices**: the first validators in the order of that object, as many as it has copies. The design of the draw gives this order, over all the validators. In normal times these are its holders. Each one runs the call and states the outcome in its next vertex: failed, or succeeded with the new hash of each object it speaks for, named by its place in the call. A validator that becomes a voice for one more object of the same call speaks again for that one.
+When an entrusted call is applied, each object it modifies gets its **voices**: the first validators in the order of that object, as many as it has copies. The design of the draw gives this order, over the validators that were there when the object was drawn. An object is drawn at the start of a round, before anything runs. In normal times these are its holders. Each one runs the call and states the outcome in its next vertex: failed, or succeeded with the new hash of each object it speaks for, named by its place in the call. A validator that becomes a voice for one more object of the same call speaks again for that one.
 
-**A validator that is set aside (below) is skipped, and one more voice is asked for each one skipped.** With 19 copies and two of them set aside, 21 voices are needed, taken from the first 23 validators. Without that extra voice, an attacker would disconnect the few honest validators placed before their own, object by object.
+**A validator that is set aside (below) is skipped, and two more voices are asked for each one skipped.** With 19 copies and two of them set aside, 23 voices are needed, taken from the first 25 validators. Without those extra voices, an attacker would disconnect the few honest validators placed before their own, object by object.
 
 ### The rule
 
 - **All the voices say the same: settled**, in the round where the last one is applied.
-- **A voice is still missing after twenty rounds: it is set aside.** In every open call it has not answered yet, two others replace it at once. What it already stated elsewhere still counts.
+- **A voice is still missing after twenty rounds: it is set aside.** In every open call it has not answered yet, three others replace it at once. What it already stated elsewhere still counts.
 - **Two voices differ: every node runs the call**, and its own result settles it. Those that were wrong are set aside, and replaced in the other open calls, where what they stated no longer counts. The voices that had not spoken yet are not judged.
+- **Still open a hundred rounds after it was applied: every node runs it.** So every call ends.
 
-Missing voices are judged at the end of the round, once every statement it brings has been read, so the order of the vertices does not matter.
+Missing voices are judged at the end of a committed round, once every statement it brings has been read, so the order of the vertices does not matter. A skipped round brings none: it counts in the twenty, and nobody is judged in it. Replacements follow the order of the object at that moment, past those already called.
 
-No result ever rests on a delay. Cutting an honest voice off the network costs the attacker one more hostile voice.
+No result ever rests on a delay. Cutting an honest voice off the network costs the attacker two more hostile voices.
 
 **Where the twenty rounds start.** A voice is called in the round where it has room to run the call. The twenty rounds start at the first one where the applied vertices show, by the frontier in their headers, that validators with two thirds of the stake have applied the round that called it. Rounds can be decided in bursts after a hard moment, and twenty of them can then pass at once, before anybody could speak. In simulation, with up to a third of hostile validators delaying their turns as leaders, the last honest voice came at most six rounds after that start, over 123,000 changes. The rest is room for a node that pauses. Too short a wait would only cost useless work, never a wrong result.
 
 **A statement is sent again** if its vertex is still not applied five rounds later.
 
-**One run by everyone per round**, the oldest first. A liar can cause one: its other statements then fall by themselves. Replacements and runs by everyone use the room that the transaction line design keeps for catching up, inside the limit of the round. Payments never wait for them.
+**A liar can cause one run by everyone, not a series.** Contradictions are settled one after the other, the oldest first, and the other statements of a liar fall with the first one. Replacements and runs by everyone use the room that the transaction line design keeps for catching up, inside the limit of the round. Payments never wait for them.
 
-**Every node runs the call from the start**, and its hash is known at once, in two cases: the holders of the object are not drawn yet, or too few validators are left to give all the voices. The second takes about four validators in ten set aside, or a network hardly larger than the number of copies.
+**Every node runs the call from the start**, and its hash is known at once, in two cases: the holders of the object are not drawn yet, or too few validators are left to give all the voices. The first costs the sender the price of a run by everyone. The second takes about three validators in ten set aside, or a network hardly larger than the number of copies. If validators run out while a call is open, every node runs it too.
 
 ### Validators set aside
 
-A validator that missed a statement, or made a wrong one, is set aside for **10,000 rounds**: about ten minutes under load, an hour and a half at rest. It comes back after that, once a vertex it made in the meantime is applied. An old one that arrives late does not count.
+A validator that missed a statement, or made a wrong one, is set aside for **ten minutes of network time**. It comes back after that, once a vertex it made in the meantime is applied. An old one that arrives late does not count.
 
 It keeps its objects, its place in consensus and its right to propose. **It earns nothing while it is set aside**, and its stake is untouched.
 
 - **A crash is noticed once**, by the calls of about twenty-four rounds. After that, nobody waits for the dead machine.
-- **What it does not earn goes to the others**, by the usual sharing: the rounds it spends set aside do not count in its liveness. They still count in the choice of leaders.
-- **A restart or a faulty memory** costs its owner those minutes of income. Restarting four validators in ten within ten minutes makes every node run every call until they are back, so updates are better spread out. A node that often pauses for more than half a second is of no use as a voice, and ends up set aside most of the time.
-- **Going silent on purpose** loses nearly all the income, for a poor result. If a fifth of the validators do it for ever, each as soon as it is called again, 1.6 % of the calls take twenty rounds instead of six. If a third do, 3.8 %. With 1,000 rounds instead of 10,000, it would be 13 % and 33 %.
+- **What it does not earn is destroyed.** Shared among the others, it would pay them to cut each other off: with 20 validators in 100, an attacker would go from 20 to 34 % of the income. The rounds spent aside still count in the choice of leaders.
+- **A restart or a faulty memory** costs its owner those ten minutes of income, 1 to 2 USD at the figures of the protocol constants design. Restarting three validators in ten within ten minutes makes every node run every call until they are back, so updates are better spread out.
+- **A node must never pause for more than ten rounds**, for example while it copies its state to disk. It would be set aside each time.
+- **Going silent on purpose** loses nearly all the income, for a poor result. If a fifth of the validators do it for ever, each as soon as it is called again, 2 % of the calls take twenty rounds instead of six. If a third do, every node runs every call, and hardly any is slowed. Coming back after one minute instead of ten, a fifth of them would slow 19 %.
+- **Leaving the network** ends it, with the entry of the member.
 
 ### A call that cannot be run
 
@@ -103,7 +106,7 @@ It keeps its objects, its place in consensus and its right to propose. **It earn
 
 ### Who pays
 
-The sender pays once, at the usual price, whoever ends up running the call. The rest falls on the network: two more runs per missing voice, one run by everyone per liar.
+The sender pays once, at the usual price, whoever ends up running the call. The rest falls on the network: three more runs per missing voice, one run by everyone per liar.
 
 ### What an outage does
 
@@ -111,27 +114,32 @@ Simulated with 100 validators, 100 calls per second and 19 copies. A call is set
 
 | Validators that stop at once | Slowest call | Same, worldwide | Afterwards, validators that run each call |
 |---|---|---|---|
-| 1 | 30 rounds | 3.4 s | 19.2 |
-| 5 | 30 rounds | 3.4 s | 20.0 |
-| 20 | 32 rounds | 3.6 s | 25.2 |
-| 33 | 32 rounds | 3.6 s | 36.0 |
+| 1 | 30 rounds | 3.4 s | 19 |
+| 5 | 30 rounds | 3.4 s | 21 |
+| 20 | 32 rounds | 3.6 s | 36 |
+| 33 | 33 rounds | 3.7 s | All |
 
-If every validator already works at its limit, replacements wait for room, and the slowest call takes about twice as long with 20 stopped, two and a half times with 33 (calculated). At 50 ms per round, half of these times. Only the calls sent in the second or two around the outage are slowed. On a quiet network, dead validators are found out one after the other, and the slowest call took 54 rounds. Thirty-three is the most that consensus itself survives.
+If every validator already works at its limit, replacements wait for room, and the slowest call takes about twice as long with 20 stopped, two and a half times with 33 (calculated). At 50 ms per round, half of these times. Only the calls sent in the second or two around the outage are slowed. On a quiet network, dead validators are found out one after the other, and the slowest call took 56 rounds. Thirty-three is the most that consensus itself survives.
+
+**When a third of the validators are stopped, every node runs every call.** The network then holds 134 to 203 calls on objects per second, instead of 580 to 860 in normal times (computed from the gas of a round). That stays above the 100 aimed at.
 
 ### How solid it is
 
-How many objects an attacker could rewrite, among 100 million. The attacker sees the order of the voices of each object, and may disconnect any honest validator, as many as they like.
+Voices count validators, and consensus counts stake. The cheapest attack on an object is therefore to spread money over many validators of the smallest stake, a thousandth of the supply each. Chance that a given object can be rewritten, by an attacker who sees the order of its voices and disconnects every honest one in the way, up to the point where the network stops. The honest validators hold 30 % of the supply between them.
 
-| Validators | Hostile | 13 copies | 19 copies |
+| Money of the attacker, in share of the supply | Share of the stake | 100 honest validators | 200 honest validators |
 |---|---|---|---|
-| 100 | a fifth | 0.003 | none |
-| 100 | a third | 182 | 0.02 |
-| 200 | a third | 1,470 | 2 |
-| 1,000 | a fifth | 0.9 | none |
-| 1,000 | a quarter | 41 | 0.03 |
-| 1,000 | a third | 8,250 | 83 |
+| 5 % | 14 % | 1 in 7.7 billion | 1 in 363,000 billion |
+| 7.5 % | 20 % | 1 in 6.2 million | 1 in 157 billion |
+| 10 % | 25 % | 1 in 65,000 | 1 in 1.1 billion |
+| 12.5 % | 29 % | 1 in 2,300 | 1 in 29 million |
+| 14.5 % | 33 %, consensus is about to give way | 1 in 280 | 1 in 2.9 million |
 
-With 19 copies, objects hold up to a quarter of hostile validators whatever the size of the network, and nearly up to a third, where consensus itself gives way. The minimum is in the network file, so a very large network can raise it: with 1,000 validators, 27 copies bring the last line to 0.1.
+**At 10 % of the supply, one object in 65,000 can be rewritten by an attacker who disconnects whoever they like.** With 100 honest validators, an object holds less well than consensus against an attacker with more than about 7 % of the supply. More honest validators close the gap, and so do more copies: with 25, the line at 10 % becomes 1 in 5 million. An application can ask for more on its own objects, and the network file can raise the minimum. A network launched with fewer than 100 validators needs a higher smallest stake, as the protocol constants design explains. Coins are not concerned, since every node holds them.
+
+**Why three replacements, and not two.** With two, the line at 10 % would be 1.9 %: with half of the validators, each honest voice cut off would bring one hostile voice more, on average.
+
+**Why the order ignores the stake.** Replacements drawn by stake would do better at first, 1 in 247,000 on the same line. But money can be added to a validator once the draw of an object is known. By adding it to the best placed ones, the attacker gets to 1 in 508.
 
 This holds only if nobody can choose which validators an object falls on. That is the work of the design of the draw.
 
@@ -142,8 +150,8 @@ A game needs the next move before the previous one is settled. The next player g
 **A transaction that names an object being settled waits for it**, in the line of the transaction line design. That design holds the rules of the line: paid on entry, bounded in work for each validator, kept in order behind whatever modifies the same object, and every check on the state made again when its turn comes. This design adds one reason to wait, and its rules:
 
 - **It enters only if it names the version the object has now**, the one the change being settled gave it. If that change is itself still in line, the version does not exist yet: a node asked for the object says that it is busy.
-- **It runs once nothing it names is being settled, and there is room for it.** Hashes are checked then. If one is not what its sender signed, the transaction is refused and the fee is kept, since its sender chose to bet on it.
-- **An object it only reads is checked and frozen in the round that settles it**, even if the transaction still waits for something else. A later transaction that modifies this object neither waits for it nor makes it fail.
+- **The hash of an awaited object is checked in the round that settles it.** If it is not what the sender signed, the transaction leaves the line at once, refused, and the fee is kept, since its sender chose to bet on it. Otherwise it runs once nothing it names is being settled, and there is room for it.
+- **An object it only reads is frozen at the moment it settles**, before the next transaction of the same round, even if the transaction still waits for something else. A later transaction that modifies this object neither waits for it nor makes it fail.
 - **It sees the time of the round that runs it.** An application that sets a deadline must leave a few seconds of margin, since a silent voice can hold the previous change that long.
 
 The gas of a call is counted for its voices, a replacement included.
@@ -198,7 +206,7 @@ What stays: the numbers, the statement in the vertex and its reading before the 
 |---|---|
 | Reference to an object, in a transaction | Gains the content hash, for a replicated object. Signed by the sender |
 | Transaction as carried in a vertex | Loses the proofs and the attestation epoch. Each body is reduced to its kind and its content |
-| Vertex body | The statement: one record per call, in increasing order of number. Number (8 bytes), count (1 byte), then for each object its place in the call (1 byte) and its new hash. A count of zero means that the call failed. At most 4,096 hashes per vertex, a third of its size |
+| Vertex body | The statement: one record per call, in increasing order of number. Number (8 bytes), count (1 byte), then for each object its place in the call (1 byte) and its new hash. Places go up without repeating, or the vertex is refused. A count of zero means that the call failed. At most 4,096 hashes per vertex, a third of its size |
 | Leaf of a replicated object | Gains the two dates. The hash is filled again after each change |
 | Tracking entry | Keeps the hash for the whole life of the object, and gains the two dates |
 | Body of a replicated object | Loses the two dates. Those held by all and stake positions keep them |
@@ -206,7 +214,7 @@ What stays: the numbers, the statement in the vertex and its reading before the 
 | Validator member and registration | Lose the BLS key and its proof of possession |
 | Messages | The requests for object signatures go. One request for the inputs of open calls |
 
-The vertex header does not change.
+The vertex header does not change. Two other designs touch the same formats, and each one changes only once for all of them: the leaf, the tracking entry and the member with the draw, the transaction with the maximum price of the line.
 
 What goes with BLS: `internal/aggregation`, the signing half of `internal/attest`, the collection of signatures in `pkg/daemon`, the proof of possession at registration and at genesis, and the `blst` dependency.
 
@@ -232,11 +240,13 @@ Can wait, without touching a format that exists: private spot checks, where a no
 ## 11. Tests
 
 - **Rule:** for 1, 3, 13 and 19 copies, one voice missing settles nothing, and the last one settles. A result by voices and a result by everyone give the same state root.
-- **Forgery:** all the voices but one state the same false hash: the true one is written, they are set aside, and their other statements are dropped. Honest voices disconnected before a hostile one: one more voice is asked for each.
+- **Forgery:** all the voices but one state the same false hash: the true one is written, they are set aside, and their other statements are dropped. Honest voices disconnected before a hostile one: two more voices are asked for each.
 - **Clock:** thirty rounds decided in one go set nobody aside, with as many objects to state as the gas allows.
 - **Outage:** a third of the validators stop at once: every call ends within the simulated time, then none waits. They are called again after their return. Half of them set aside: every node runs everything, and it ends when they return.
 - **Liar:** false statements on every call of a round cause one run by everyone. Payments are not delayed.
-- **Income:** a validator set aside earns nothing for those rounds, and the supply stays exact.
+- **Income:** a validator set aside earns nothing for those rounds, the others do not earn more, and the supply stays exact.
+- **A certain end:** every voice called stays silent in turn: every node runs the call at the hundredth round.
+- **Draw:** a call on an object drawn in the same round, and one still open when the object is drawn again or the epoch changes, choose the same voices on every node.
 - **Cannot run:** a call to an unknown pod is refused everywhere, and no voice is set aside. A trap is a failed call on every node. A node whose engine does not start states nothing.
 - **Replaced for another object:** a voice of one object called later for another one of the same call: both statements count, and nobody is named a liar.
 - **Set aside:** several in one round, whatever the order of their vertices. An old vertex of a dead machine applied late does not call it back.
@@ -260,9 +270,9 @@ Can wait, without touching a format that exists: private spot checks, where a no
 
 Decided:
 
-- **19 copies at least.** 5 USD a year more per gigabyte than with 13, for a network that will hold millions of objects (section 4). An application that wants more asks for more, for its own objects.
+- **19 copies at least**, 26 USD a year per gigabyte (section 4). An application that wants more asks for more, for its own objects.
 - **A validator set aside loses its income, never its stake.** A restart or a faulty memory is forgiven, and a lie never succeeds unless all the voices lie.
 - **A second change is sent at once and waits in line**, 0.7 s after the first instead of 1.1 s.
 - **One line for transactions that wait**, held by the transaction line design.
 
-Waiting for the supervisor: the principle, and the changes of section 7 to a design already approved.
+The supervisor approved the design on 2026-12-26, with the changes of section 7 to a design already approved, and left the settings to those who balance the network. Settled since, without changing the principle: three replacements instead of two, ten minutes aside instead of 10,000 rounds, lost income destroyed instead of shared, a certain end after a hundred rounds.
