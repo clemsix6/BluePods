@@ -1446,6 +1446,7 @@ func TestMutableRefOwnership_SenderIsOwner(t *testing.T) {
 
 	// Object owned by sender
 	coinStore.SetObject(buildTestCoinObject(objID, 1000, sender, 0))
+	dag.tracker.trackObject(objID, 0, 0, 0, keyRootKind, sender)
 
 	atxBytes := buildOwnershipTestATX(t, sender, gasCoin, maxGas, []objectRef{{id: objID, version: 0}})
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
@@ -1480,6 +1481,7 @@ func TestMutableRefOwnership_NonOwnerRejected(t *testing.T) {
 
 	// Object owned by different key
 	coinStore.SetObject(buildTestCoinObject(objID, 1000, owner, 0))
+	dag.tracker.trackObject(objID, 0, 0, 0, keyRootKind, owner)
 
 	atxBytes := buildOwnershipTestATX(t, sender, gasCoin, maxGas, []objectRef{{id: objID, version: 0}})
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
@@ -1577,6 +1579,8 @@ func TestMutableRefOwnership_MultipleRefs(t *testing.T) {
 	// First object owned by sender, second by someone else
 	coinStore.SetObject(buildTestCoinObject(obj1, 1000, sender, 0))
 	coinStore.SetObject(buildTestCoinObject(obj2, 1000, other, 0))
+	dag.tracker.trackObject(obj1, 0, 0, 0, keyRootKind, sender)
+	dag.tracker.trackObject(obj2, 0, 0, 0, keyRootKind, other)
 
 	refs := []objectRef{
 		{id: obj1, version: 0},
@@ -2022,9 +2026,16 @@ func buildTestATXWithObjects(t *testing.T, funcName string, mutRefs []objectRef,
 	}
 	objVec := builder.EndVector(len(objOffsets))
 
-	// Empty proofs
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOffsets := make([]flatbuffers.UOffsetT, len(objects))
+	for i, obj := range objects {
+		proofOffsets[i] = buildProof(builder, obj.id, nil)
+	}
+
+	types.AttestedTransactionStartProofsVector(builder, len(proofOffsets))
+	for i := len(proofOffsets) - 1; i >= 0; i-- {
+		builder.PrependUOffsetT(proofOffsets[i])
+	}
+	prfVec := builder.EndVector(len(proofOffsets))
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)
