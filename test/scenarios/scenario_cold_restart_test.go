@@ -250,7 +250,7 @@ func coldRestartPhaseD(t *testing.T, c *harness.Cluster, node0 *harness.Node, cl
 //
 // TestScenarioColdRestart keeps the default epoch length and need not cross a
 // boundary, so it cannot exercise the boundary freeze after a restart. This
-// leg fills that gap: it reaches epoch >= 1, restarts node 0 over
+// leg fills that gap: a validator joins, it reaches epoch >= 1, restarts node 0 over
 // its own data directory, crosses another boundary, and relies on the
 // automatic teardown convergence check (registered by NewCluster) to assert
 // every node — the restarted one included — agrees on the committed
@@ -262,6 +262,10 @@ func TestScenarioColdRestartEpochs(t *testing.T) {
 
 	c := harness.NewCluster(t, coldRestartEpochsSize, harness.WithEpochLength(coldRestartEpochsLength))
 	node0 := c.Node(0)
+
+	// The committee of the founders alone is the one the network file gives back, whatever
+	// the restart forgot: a validator the file does not name has to be in it.
+	requireRegistered(t, node0, c.Spawn())
 
 	// Reach epoch >= 1 before restarting, so the restart happens past the
 	// genesis epoch, whose committee the network file alone would give back.
