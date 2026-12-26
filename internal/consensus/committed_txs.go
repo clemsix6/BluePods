@@ -77,6 +77,14 @@ func (ot *objectTracker) wasCommitted(validUntil uint64, txHash Hash) bool {
 	return err == nil && value != nil
 }
 
+// alreadyCommitted reports whether a transaction claims the hash and the last epoch of
+// one already processed. The claim is not checked against its content.
+func (d *DAG) alreadyCommitted(tx *types.Transaction) bool {
+	hash, ok := txCommitHash(tx)
+
+	return ok && d.tracker.wasCommitted(tx.ValidUntil(), hash)
+}
+
 // markCommitted records a transaction as processed at commit.
 func (ot *objectTracker) markCommitted(validUntil uint64, txHash Hash) {
 	_ = ot.db.Set(committedTxKey(validUntil, txHash), []byte{1})

@@ -368,6 +368,11 @@ before that boundary and `expired` after it. `expired` is final. A transaction
 refused as `valid_until_too_far` can still commit, once its last epoch is near
 enough, so the two carry distinct failure reasons in a status query as well.
 
+`duplicate` is decided on the hash a transaction declares, before its proofs and
+its signature. A copy with a damaged signature or a forged proof therefore reads
+`duplicate` once the real transaction has been processed, and
+`authenticity_failed` or `proof_failed` before that.
+
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
 anything after the reward coin, or an address that is empty or longer than an
