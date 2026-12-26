@@ -114,7 +114,7 @@ func TestPage_AChildThatStaysIsSeenOnce(t *testing.T)           // 2,000 childre
 ### Task 2: Versions kept, and answers at a given round (complex)
 
 **Files:**
-- Modify: `internal/index/manager.go` (`published`, `publish`, `BuildFromState`), `internal/index/query.go` (`ResolveDomain`, `ValidatorSet`, `Ancestors`), `cmd/node/indexqueries.go:20,118`, `internal/network/indexqueries.go` (`GetValidatorTreeRequest`)
+- Modify: `internal/index/manager.go` (`published`, `publish`, `BuildFromState`), `internal/index/query.go` (`ResolveDomain`, `ValidatorSet`, `Ancestors`), `cmd/node/indexqueries.go:20,75,118`, `internal/network/indexqueries.go` (`GetValidatorTreeRequest`, `GetAncestorsRequest`)
 - Test: `internal/index/versions_test.go`, `cmd/node/indexqueries_test.go`; adapt `pkg/client/fixture_test.go:183`
 
 **Interfaces:**
@@ -125,7 +125,8 @@ func (m *Manager) at(round uint64) *version                            // record
 func (m *Manager) ResolveDomain(round uint64, name string) DomainAnswer
 func (m *Manager) ResolveDomains(round uint64, names []string) DomainsAnswer // {Anchor; Values [][]byte; Proofs []Proof}, all from one version
 func (m *Manager) ValidatorSet(round uint64) ValidatorAnswer
-// GetValidatorTreeRequest gains Round uint64, 0 for the latest.
+func (m *Manager) Ancestors(round uint64, objectID [32]byte) AncestorAnswer
+// GetValidatorTreeRequest and GetAncestorsRequest gain Round uint64, 0 for the latest.
 ```
 
 **Why:** the signatures a client can check are those of a round slightly in the past, and an answer at the latest round folds to a root nobody has signed yet. Today such a read succeeds only if the index stands still for as long as an answer takes. Run on `main` with a round every 50 ms that each changes the index: 17 reads refused out of 50 when an answer takes 5 ms, 50 out of 50 when it takes 200 ms, none with a round every 500 ms. The committee of a new epoch is read in the same way: a hundred anchors read in a row never followed it, and two epochs later the client refused everything.
@@ -137,7 +138,7 @@ func (m *Manager) ValidatorSet(round uint64) ValidatorAnswer
 - A round that is not kept is answered at the latest version, not refused. The client sees it in the anchor.
 - `BuildFromState` drops every version kept: they describe rounds that a node restored from elsewhere does not have.
 - The epoch beside a validator set is the one of the version served, not `LiveEpoch`: each version keeps the epoch its set was built for, given to `RebuildValidators` and `BuildFromState` by whoever calls them (`internal/consensus/indexer.go:49,156`, `cmd/node/indexing.go`, their tests).
-- `Ancestors` keeps answering at the latest version. It has the same weakness, no page of this spec uses it, and it goes to `Known issues`.
+- `Ancestors` answers at a round as well. No page of this spec uses it, but the browser library does, to say who an object belongs to, and it has the same defect as the others.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -256,13 +257,14 @@ func (p *pace) wait(ctx context.Context) error
 - A list keeps its anchor from one page to the next as long as the node keeps the round, so that a long list checks signatures about once per kept window, not once per page. A walk (`RecoverObjects`, `EnumerateSubtree`) hands its anchor from one list to the next in the same way. A list or a walk that begins starts with a new anchor.
 - `pace` is shared by everything one client asks in a row. A request closed without an answer is asked again after one second, three times. So 100,000 coins take about 40 seconds with the plain client. The light client asks for the children of each object, one by one, since only a proof says that there are none: about an hour for the same key. The comment of `RecoverObjects` says so.
 - The node reads `Found` and `ObjectID` of `DomainResolve` in the leaf of the version it proves, with the epoch of that version, and no longer in the state: that read took the ledger's lock, which the commit waits on. Without an index the handler keeps the state, which only tests do.
-- `Ancestors` keeps `attest` as it is.
+- `Ancestors` goes through `readAt` like the others, and `attest` goes away.
+- `pace.go` sits above the transport and imports nothing of QUIC: the browser library compiles it (#100), and has no retry of its own. It also asks again when a node answers that it is busy, once such an answer exists.
 - The browser entry (#72) adds the committee of the caller to the anchor request, and has the same rule against going backwards. Whichever lands second uses the one it finds.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestLightClient_ReadsWhileEveryRoundMovesTheIndex(t *testing.T) // a fixture that records a new version at each request: name and list succeed; it must be seen to fail with ErrUnanchored on the code before task 2, and the report quotes that output
+func TestLightClient_ReadsWhileEveryRoundMovesTheIndex(t *testing.T) // a fixture that records a new version at each request: name, list and ancestry succeed; it must be seen to fail with ErrUnanchored on the code before task 2, and the report quotes that output
 func TestLightClient_AsksAgainWhenTheRoundIsNoLongerKept(t *testing.T) // answered at the latest: second try succeeds, three failures give ErrUnanchored
 func TestLightClient_ALongListChecksSignaturesOnce(t *testing.T)     // 20 pages, round kept: one anchor request
 func TestLightClient_ANewListStartsWithANewAnchor(t *testing.T)
