@@ -17,11 +17,12 @@
 ```json
 {
   "name": "example",
+  "born_at": 1798318800000,
   "system_pod": "<hex>",
   "epoch_length": 1000,
   "max_churn": 0,
   "founders": [
-    {"key": "<hex>", "bls_key": "<hex>", "bls_proof": "<hex>", "address": "203.0.113.4:9000", "stake": 100000000}
+    {"key": "<hex>", "owner": "<hex>", "bls_key": "<hex>", "bls_proof": "<hex>", "address": "203.0.113.4:9000", "stake": 100000000}
   ],
   "coins": [
     {"owner": "<hex>", "amount": 900000000}
@@ -33,13 +34,17 @@ It holds what may differ from one network to another. What is the same for all o
 
 **Its fingerprint is the BLAKE3 hash of its bytes.** Anyone can recompute it with a standard tool, and there is no canonical form to define. Reformatting the file makes another network, which fails loudly at the first connection. The fingerprint is that of the starting file: a setting changed later by the chain does not touch it.
 
-**Loading is strict.** Refused: an unknown field or trailing data; no founder; a key, BLS key or coin owner present twice; an invalid proof of possession; an address that does not parse or is too long; a stake below the protocol minimum; a founder that owns no starting coin, since that coin receives its rewards; an epoch length below the protocol minimum; a total supply large enough for a stake computation to overflow.
+**Loading is strict.** Refused: an unknown field or trailing data; no birth date; no founder; a founder without owner, or whose owner is its own node key; a key, BLS key or coin owner present twice; an invalid proof of possession; an address that does not parse or is too long; a stake below the protocol minimum; a founder whose owner has no starting coin, since that coin receives its rewards; an epoch length below the protocol minimum; a total supply large enough for a stake computation to overflow.
 
 **The shortest epoch is 50 rounds.** A node knows the committees of three epochs only: the one its commit cursor is in, the one before and the one after. Production can therefore run at most one epoch ahead of the cursor, and if the last round of an epoch took longer than that to be decided, each would wait for the other for ever. Fifty rounds leave room for the longest wait of the decision rule and for a long run of absent designated producers after it. It is also the window during which an attestation of the previous epoch is still accepted, which must not outlast an epoch. A test in the consensus package fails if that window ever exceeds the minimum.
 
+**Each founder names its owner,** the key its stake and its rewards belong to. The node key stays on a machine that is always on, so it must not be the one that holds the money. The owner is written now because this format cannot change once networks exist. From this work on, the rewards of a founder go to its owner's starting coin. Taking the stake out of reach of the node key comes with staked entry and exit.
+
+**The birth date** is the planned launch, in milliseconds since the Unix epoch. It is the date of everything that exists before the first decided round, the founding committee included. Nothing in the node reads it yet: the network time and the web clients that check the founders will. It enters the file now for the same reason as the owner.
+
 The total supply is the sum of the stakes and of the coins. No founder is privileged: the order of the list has no effect.
 
-**Building it.** Each founder runs one command on its own machine, which prints its entry from its node key. Another command assembles the entries and the coins, checks the result with the rules above, writes the file and prints the fingerprint. No private key leaves its machine.
+**Building it.** Each founder runs one command on its own machine, which prints its entry from its node key and the public key of its owner. It refuses the same key in both roles. Another command assembles the entries and the coins, takes the launch date or else the time of the machine, checks the result with the rules above, writes the file and prints the fingerprint. No private key leaves its machine.
 
 ## 2. Starting a node
 
@@ -64,7 +69,7 @@ The total supply is the sum of the stakes and of the coins. No founder is privil
 
 **No snapshot before the first decided round.** A snapshot cannot say that no round was decided, so a node that joined on one would skip round 0. A joiner waits for the first real one.
 
-**The faucet becomes an option, off by default.** Any caller can make a node sign a transfer out of its own starting coin, for the amount of their choice. Only the bootstrap node owned such a coin; now every founder does, and receives its rewards there. Without `--faucet`, a node answers that its faucet is disabled, and the command line shows that answer. The option is separate from `--test-hooks`, which also opens the control of network partitions: a public test network can offer the first without the second.
+**The faucet becomes an option, off by default.** Any caller can make a node sign a transfer out of its own starting coin, for the amount of their choice. Only the bootstrap node owned such a coin; now any node whose key is given one does. Without `--faucet`, a node answers that its faucet is disabled, and the command line shows that answer. The option is separate from `--test-hooks`, which also opens the control of network partitions: a public test network can offer the first without the second.
 
 ## 3. The founding committee
 
