@@ -359,12 +359,13 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
 `delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
-`bls_pop_invalid`, `stake_rejected`.
+`bls_pop_invalid`, `validator_leaving`, `stake_rejected`.
 
 `stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
-`undelegate` the protocol refused, for want of funds or of a known validator for
-instance. Moving stake is all such a transaction does, so it fails whole: no
-stake event is emitted, no object version advances, and only the fee is taken.
+`undelegate` the protocol refused: not enough funds, a validator that is unknown
+or, for a delegation, one that is leaving. Moving stake is all such a transaction
+does, so it fails whole: no stake event is emitted, no object version advances, and
+only the fee is taken.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
@@ -378,6 +379,10 @@ unproven, null or absent. It is failed whole, before any state is touched and
 without joining the validator set: an unproven key admitted into the attestation
 aggregate is forgeable by whoever chose it, and a validator without a key would be
 elected to hold objects it can never attest.
+
+`validator_leaving` is the verdict on a `register_validator` transaction whose
+sender asked to leave and is not forgotten yet. It is failed whole: the departure
+goes on, and the validator can register again once `stake.released` ended it.
 
 `proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
 more copies or proofs than the transaction has references, or attached objects that

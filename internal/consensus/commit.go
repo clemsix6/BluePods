@@ -1546,13 +1546,14 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // Network addresses are parsed from tx.Args.
 //
 // It returns the reason the whole transaction must be failed for: args that are
-// not a registration's, or an address that is empty or too long (a validator
-// nobody can reach would still be elected to hold objects), or no BLS public key
-// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
-// the address is judged: how an address parses depends on the version of the
-// library, and every node must reach the same verdict. Every other outcome,
-// including "this is not a registration at all", returns an empty reason and leaves
-// the transaction's fate to the rest of the commit path.
+// not a registration's, an address that is empty or too long (a validator nobody
+// can reach would still be elected to hold objects), no BLS public key the sender
+// proves possession of (verifiedRegistrationBLSKey), or a departure of the sender
+// that is not complete yet. Only the length of the address is judged: how an
+// address parses depends on the version of the library, and every node must reach
+// the same verdict. Every other outcome, including "this is not a registration at
+// all", returns an empty reason and leaves the transaction's fate to the rest of
+// the commit path.
 func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
@@ -1575,6 +1576,10 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 	blsPubkey, proven := verifiedRegistrationBLSKey(pubkey, blsPubkeyBytes, blsPoP)
 	if !proven {
 		return reasonBLSPoPInvalid
+	}
+
+	if d.pendingRemovals[pubkey] {
+		return reasonValidatorLeaving
 	}
 
 	// Read committed membership BEFORE recordCommittedMember below admits pubkey
@@ -1794,11 +1799,13 @@ func (d *DAG) handleUnbond(tx *types.Transaction) bool {
 }
 
 // handleDelegate applies a delegate transaction atomically: it validates the
-// target validator is known and not jailed, strictly debits the delegator's coin
-// (the first mutable_ref) by amount, adds it to the delegator's stake position
-// with that validator, created on the first delegation, and raises the validator's
-// delegated total — all or nothing. The delegated total is never raised without a
-// funded position. Returns true when the delegation was applied.
+// target validator is known, not jailed and not leaving, strictly debits the
+// delegator's coin (the first mutable_ref) by amount, adds it to the delegator's
+// stake position with that validator, created on the first delegation, and raises
+// the validator's delegated total — all or nothing. The delegated total is never
+// raised without a funded position. A departure waits for the delegators to
+// withdraw, so taking new ones would let anyone hold it back with one token.
+// Returns true when the delegation was applied.
 func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 	delegator, coinID, validator, amount, ok := d.parseDelegateTx(tx, d.isDelegateTx, true)
 	if !ok {
@@ -1806,7 +1813,7 @@ func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 	}
 
 	target := d.validators.Get(validator)
-	if target == nil || target.Jailed {
+	if target == nil || target.Jailed || d.pendingRemovals[validator] {
 		return false
 	}
 
