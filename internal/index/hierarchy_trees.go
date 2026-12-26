@@ -1,5 +1,7 @@
 package index
 
+import "github.com/zeebo/blake3"
+
 const (
 	// KeyRootKind marks a parent edge whose target is an Ed25519 public key: the
 	// object is a tree root and an ancestry walk over ParentTree leaves must
@@ -30,12 +32,12 @@ type ParentLeaf struct {
 // ParentTree is a flat SMT keyed by blake3(childID), answering "what is X's
 // parent" with one inclusion proof per edge.
 type ParentTree struct {
-	smt *SMT
+	smt SMT // smt is the underlying tree
 }
 
 // NewParentTree returns an empty parent tree.
 func NewParentTree() *ParentTree {
-	return &ParentTree{smt: New()}
+	return &ParentTree{}
 }
 
 // set inserts or overwrites child's parent edge. Unexported: callers go
@@ -115,57 +117,51 @@ func DecodeParentLeaf(data []byte) (ParentLeaf, bool) {
 // path. Its root always equals the one subtreeRoot gives for the same child set,
 // whatever the history of edits that led to it.
 type ChildrenTree struct {
-	top      *SMT                   // top maps each parent with children to its subtree root
-	children map[[32]byte]*childSet // children holds one entry per parent with children
+	top SMT // top maps each parent with children to its subtree root, beside the set itself
 }
 
 // NewChildrenTree returns an empty children tree.
 func NewChildrenTree() *ChildrenTree {
-	return &ChildrenTree{top: New(), children: make(map[[32]byte]*childSet)}
+	return &ChildrenTree{}
 }
 
-// addChild adds child to parent's set and subtree, then updates the top tree's
-// leaf for parent. Adding an already-present child leaves every root unchanged.
+// addChild adds child to parent's set and updates the top tree's leaf for parent. Adding
+// an already-present child leaves every root unchanged.
 func (t *ChildrenTree) addChild(parent, child [32]byte) {
-	set := t.children[parent]
-	if set == nil {
-		set = newChildSet()
-		t.children[parent] = set
-	}
-
-	set.add(child)
-	t.syncTop(parent)
+	t.setChildren(parent, t.childrenOf(parent).with(child))
 }
 
-// removeChild drops child from parent's set and subtree, then updates the top
-// tree: a parent losing its last child is forgotten entirely, keeping the top
-// tree's entries exactly the parents that have children. Removing an absent
+// removeChild drops child from parent's set and updates the top tree. Removing an absent
 // child leaves every root unchanged.
 func (t *ChildrenTree) removeChild(parent, child [32]byte) {
-	set := t.children[parent]
-	if set == nil {
-		return
-	}
-
-	set.remove(child)
-	if len(set.ids) == 0 {
-		delete(t.children, parent)
-	}
-
-	t.syncTop(parent)
+	t.setChildren(parent, t.childrenOf(parent).without(child))
 }
 
-// syncTop writes parent's subtree root into its top-tree leaf, or removes the
-// leaf when parent has no children.
-func (t *ChildrenTree) syncTop(parent [32]byte) {
-	set := t.children[parent]
-	if set == nil {
+// childrenOf returns parent's set, empty when it has no children.
+func (t *ChildrenTree) childrenOf(parent [32]byte) childSet {
+	e := findEntry(t.top.root, blake3.Sum256(parent[:]))
+	if e == nil {
+		return childSet{}
+	}
+
+	return *e.children
+}
+
+// setChildren makes set the children of parent. A parent left without any is forgotten
+// entirely, keeping the top tree's entries exactly the parents that have children.
+func (t *ChildrenTree) setChildren(parent [32]byte, set childSet) {
+	if set.count == 0 {
 		t.top.Delete(parent[:])
 		return
 	}
 
 	root := set.root()
-	t.top.Insert(parent[:], root[:])
+	t.top.insert(&entry{
+		keyHash:   blake3.Sum256(parent[:]),
+		valueHash: blake3.Sum256(root[:]),
+		value:     root[:],
+		children:  &set,
+	})
 }
 
 // subtreeRoot builds a fresh SMT over children (each keyed by its own ID, with
@@ -180,23 +176,13 @@ func subtreeRoot(children map[[32]byte]bool) [32]byte {
 	return sub.Root()
 }
 
-// Children returns the raw child IDs currently tracked under parent, in no
-// particular order. It backs enumeration (a client streams these and rebuilds
+// Children returns the raw child IDs tracked under parent, in the order of their
+// positions in the subtree. It backs enumeration (a client streams these and rebuilds
 // the subtree to check completeness against TopLeaf) and is not itself an
 // authenticated response — callers checking completeness recompute the root
 // from this list and compare it to TopLeaf.
 func (t *ChildrenTree) Children(parent [32]byte) [][32]byte {
-	set := t.children[parent]
-	if set == nil {
-		return [][32]byte{}
-	}
-
-	out := make([][32]byte, 0, len(set.ids))
-	for c := range set.ids {
-		out = append(out, c)
-	}
-
-	return out
+	return t.childrenOf(parent).ids()
 }
 
 // TopLeaf returns the 32-byte subtree root stored in the top tree for parent,
@@ -228,13 +214,13 @@ func (t *ChildrenTree) Prove(parent [32]byte) Proof {
 // same edge set — behind operations that keep them consistent: a caller never
 // updates one without the other.
 type HierarchyTrees struct {
-	Parent   *ParentTree
-	Children *ChildrenTree
+	Parent   ParentTree   // Parent answers what an object's parent is
+	Children ChildrenTree // Children answers what a parent's children are
 }
 
 // NewHierarchyTrees returns an empty parent tree and children tree pair.
 func NewHierarchyTrees() *HierarchyTrees {
-	return &HierarchyTrees{Parent: NewParentTree(), Children: NewChildrenTree()}
+	return &HierarchyTrees{}
 }
 
 // SetEdge inserts child's parent edge, or moves it (a reparent): when child
