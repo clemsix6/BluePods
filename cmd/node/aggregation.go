@@ -139,6 +139,8 @@ func (n *Node) initFeeSystem() {
 	// reads, so the deposit stamped on a created object always equals the storage
 	// fee debited at commit, across both validator-set growth and shrinkage. Neither
 	// the founders nor the frozen holders would do: both miss whoever registered since.
+	// TODO: a joining node adds itself to this set before its registration commits, and
+	// charges other deposits than its peers until then.
 	n.state.SetValidatorCount(live.Len)
 }
 

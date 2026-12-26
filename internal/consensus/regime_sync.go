@@ -160,6 +160,7 @@ func (d *DAG) applyRegimeState(blob []byte) {
 		return
 	}
 
+	d.clearAccumulators()
 	d.readRegimeState(blob)
 
 	// None of this is on this node's disk yet, and an ordinary round only rewrites

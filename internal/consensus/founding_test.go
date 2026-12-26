@@ -205,7 +205,13 @@ func TestSnapshotCannotGiveTheEpoch0Committee(t *testing.T) {
 		if !bytes.Equal(committeeOf(t, joiner, 0), committeeOf(t, honest, 0)) {
 			t.Fatalf("a snapshot of epoch %d gave epoch 0 another committee", epoch)
 		}
-		for round := uint64(1); round < foundingEpochLen; round++ {
+
+		// From epoch 0, the rounds past its end are read ahead with the same founders.
+		last := uint64(foundingEpochLen)
+		if epoch == 0 {
+			last = 2 * foundingEpochLen
+		}
+		for round := uint64(1); round < last; round++ {
 			got, _ := joiner.anchorProducerFor(round)
 			if want, _ := honest.anchorProducerFor(round); got != want {
 				t.Fatalf("snapshot of epoch %d: round %d designates %x, want %x", epoch, round, got[:4], want[:4])

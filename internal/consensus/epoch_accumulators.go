@@ -63,6 +63,15 @@ func (d *DAG) restoreAccumulators() {
 	}
 }
 
+// clearAccumulators empties the settlement accumulators. The decoders give nothing for
+// an empty record, so what a snapshot replaces must be emptied before it is read.
+func (d *DAG) clearAccumulators() {
+	d.epochFees = make(map[uint64]uint64)
+	d.epochRoundsProduced = make(map[uint64]map[Hash]uint64)
+	d.epochAdditions = nil
+	d.pendingRemovals = make(map[Hash]bool)
+}
+
 // appendEpochAccumulators appends the settlement accumulators to a regime blob, each
 // length-prefixed so the tail stays self-delimiting and append-only safe. A joiner
 // landing mid-epoch thus reaches the boundary with the same per-epoch fees, liveness,

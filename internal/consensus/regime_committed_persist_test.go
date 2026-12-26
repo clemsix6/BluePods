@@ -63,7 +63,7 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	db1.Close()
 
 	// Phase 2: restart over the same data dir. The live set is rebuilt from durable
-	// state exactly as the node does A single founder is given, so
+	// state exactly as the node does. A single founder is given, so
 	// the other members can only come from the restored set.
 	db2, err := storage.New(dir)
 	if err != nil {

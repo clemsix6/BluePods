@@ -72,6 +72,25 @@ func TestRefusedRegimeStateChangesNothing(t *testing.T) {
 	}
 }
 
+// TestRegimeStateReplacesTheAccumulators checks that a snapshot whose fees, liveness,
+// additions and departures are empty empties those the node held.
+func TestRegimeStateReplacesTheAccumulators(t *testing.T) {
+	vals, founders := newTestValidatorSet(4)
+	_, blob := openFounded(t, newTestStorage(t), founders).ExportRegimeState()
+
+	db := newTestStorage(t)
+	before := openFounded(t, db, founders)
+	before.epochFees = map[uint64]uint64{0: 12}
+	before.epochRoundsProduced = map[uint64]map[Hash]uint64{0: {vals[0].pubKey: 5}}
+	before.epochAdditions = []Hash{vals[2].pubKey}
+	before.pendingRemovals = memberSetOf(vals[3:])
+	persistAt(before, 3)
+
+	if _, got := openFounded(t, db, founders, WithSyncedRegimeState(blob)).ExportRegimeState(); !bytes.Equal(got, blob) {
+		t.Fatal("the node kept accumulators of its own beside the snapshot's")
+	}
+}
+
 // TestPerEpochCountersBoundedByTheirBytes checks that the number of epochs a peer
 // announces is held against the bytes that follow before any memory is reserved.
 func TestPerEpochCountersBoundedByTheirBytes(t *testing.T) {

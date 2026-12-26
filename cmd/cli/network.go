@@ -90,7 +90,9 @@ func cmdNetworkNew(args []string, out, info io.Writer) error {
 		return fmt.Errorf("write network file:\n%w", err)
 	}
 
-	fmt.Fprintf(info, "fingerprint: %x\n", checked.ID())
+	if _, err := fmt.Fprintf(info, "fingerprint: %x\n", checked.ID()); err != nil {
+		return fmt.Errorf("print fingerprint:\n%w", err)
+	}
 
 	return nil
 }
