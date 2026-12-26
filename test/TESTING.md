@@ -364,10 +364,13 @@ silent to attest anything within the wait). Such a node never emits
 `sync.completed` and never joins the convergence set.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
-`bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
-`fee_summary`, or `unknown` (a defensive fallback for a validation failure
-path that does not map to any of the above; should not occur in practice).
-A rejected vertex is dropped: not stored, not served, not relayed.
+`bad_signature`, `wrong_epoch`, `parent_round`, or `unknown` (a defensive
+fallback for a validation failure path that does not map to any of the above;
+should not occur in practice). A rejected vertex is dropped: not stored, not
+served, not relayed. Each reason depends only on the vertex's bytes and its
+parents' bytes, so every node rejects the same vertices. A vertex that names an
+absent parent, or that a producer unknown to this node signed, waits instead
+and emits nothing.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
 index root the receiving node disproved against its own committed history at

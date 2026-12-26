@@ -168,7 +168,7 @@ type ObjectRef struct {
 
 // CalculateFee computes the total fee for a transaction from its header fields.
 // Every term is derivable from the header alone, which is what lets each of the
-// four fee sites — ingress, commit, summary production and summary validation —
+// three fee sites (ingress, commit and summary production)
 // reach the same number for the same transaction without consulting state.
 // opsOnly marks a transaction that declares operations and carries no pod call:
 // it runs no metered code, so it pays a flat min_gas compute term instead of

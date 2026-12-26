@@ -7,7 +7,8 @@ import (
 	"BluePods/internal/types"
 )
 
-// processPendingVertices retries vertices whose parents may now be available.
+// processPendingVertices retries vertices whose parents may now be available, whose
+// producer may have registered, or which may have been named.
 // Processes in a loop until no more progress is made.
 func (d *DAG) processPendingVertices() {
 	for d.tryProcessPending() > 0 {
@@ -39,8 +40,9 @@ func (d *DAG) retryPending(entry *pendingEntry) bool {
 	quarantined := isQuarantineVerdict(err)
 
 	if err != nil && !quarantined {
-		// Keep in buffer if parents are missing or producer is unknown.
-		// These conditions resolve when parents arrive or producer registers.
+		// Keep in buffer if parents are missing or producer is unknown. These
+		// conditions resolve when the parents arrive, or when the producer registers
+		// or the vertex is named.
 		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
 			return false
 		}

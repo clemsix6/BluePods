@@ -152,10 +152,8 @@ func buildObjVertex(sig []byte, v testValidator, round uint64, parents []parentR
 
 	// The tagged transaction carries no gas_coin (this harness tests delivery-order
 	// determinism, not fee mechanics), so a real fee system would summarize it at
-	// zero (computeTxFeeSplit/validateFeeSummary both skip a gas-coin-less tx).
-	// mustFeeParams now requires the observer DAG to have fee params wired
-	// regardless, so the declared summary must be present to satisfy
-	// validateFeeSummary's "missing fee_summary with N transactions" check.
+	// zero (computeTxFeeSplit skips a gas-coin-less tx), which is what the vertex
+	// declares.
 	types.FeeSummaryStart(builder)
 	types.FeeSummaryAddTotalFees(builder, 0)
 	types.FeeSummaryAddTotalBurned(builder, 0)
@@ -259,9 +257,7 @@ func newUnfrozenObserver(t *testing.T, vals []testValidator, opts ...Option) *DA
 	observer := newTestValidator()
 
 	// mustFeeParams forbids a DAG built with none: this harness carries no gas
-	// coins (buildObjVertex's tagged transactions summarize at zero), but
-	// validateFeeSummary still requires feeParams wired to reach that zero
-	// rather than panic. Prepended so a caller's own WithFeeParams (none today)
+	// coins, but the commit path still reads the parameters. Prepended so a caller's own WithFeeParams (none today)
 	// would still win.
 	feeParams := DefaultFeeParams()
 	wiredOpts := append([]Option{WithFeeParams(&feeParams)}, opts...)

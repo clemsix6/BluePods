@@ -392,7 +392,7 @@ func TestCheckCommits_SkipAdvancesStragglersRideNext(t *testing.T) {
 // the anchor commit loop is the sole caller of markFullQuorumAchieved. After the
 // transition+buffer window, the first round certified DIRECTLY by a strict round-N+1
 // quorum must latch fullQuorumAchieved — otherwise production quorum stays relaxed
-// and validateVertex keeps skipping parent validation forever.
+// forever.
 func TestCheckCommits_FullQuorumLatchesAfterDirectCertification(t *testing.T) {
 	vals, _ := newTestValidatorSet(4)
 	_, vs := reuseSet(vals)

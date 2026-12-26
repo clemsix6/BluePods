@@ -29,28 +29,22 @@ func (e *pendingEntry) parents() []vertexRef {
 
 // bufferPendingVertex sets aside a vertex whose identity and signature are proven, and
 // records what it names before any share is applied, so the names hold even if the
-// vertex itself finds no room. Vertices are deduplicated by hash.
-func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
+// vertex itself finds no room. Vertices are deduplicated by hash. It reports whether the
+// vertex names another that was waiting for a name, in which case the caller must retry
+// the buffer.
+func (d *DAG) bufferPendingVertex(hash Hash, data []byte) bool {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
-	if _, exists := d.pendingVertices[hash]; exists {
-		return
+	ref := vertexRef{hash: hash, round: types.GetRootAsVertex(data, 0).Round()}
+	if !d.worthSettingAside(ref) {
+		return false
 	}
 
-	vertex := types.GetRootAsVertex(data, 0)
-	d.pendingShares.arrivals++
-	entry := &pendingEntry{
-		hash:     hash,
-		data:     append([]byte(nil), data...), // copied so the caller's buffer is not retained
-		round:    vertex.Round(),
-		producer: extractProducer(vertex),
-		arrival:  d.pendingShares.arrivals,
-	}
-
+	entry := d.newPendingEntry(ref, data)
 	d.pendingVertices[hash] = entry
 	d.pendingShares.bytes += len(entry.data)
-	d.nameParents(entry.parents(), d.holdersOf(entry))
+	gained := d.nameParents(entry.parents(), d.holdersOf(entry))
 	d.settlePendingSharesIfDue()
 
 	logger.Debug("buffered pending vertex",
@@ -58,6 +52,21 @@ func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
 		"producer", hex.EncodeToString(entry.producer[:8]),
 		"pending", len(d.pendingVertices),
 	)
+
+	return gained
+}
+
+// newPendingEntry makes the entry of an arriving vertex. Runs under pendingMu.
+func (d *DAG) newPendingEntry(ref vertexRef, data []byte) *pendingEntry {
+	d.pendingShares.arrivals++
+
+	return &pendingEntry{
+		hash:     ref.hash,
+		data:     append([]byte(nil), data...), // copied so the caller's buffer is not retained
+		round:    ref.round,
+		producer: extractProducer(types.GetRootAsVertex(data, 0)),
+		arrival:  d.pendingShares.arrivals,
+	}
 }
 
 // highestPendingRound returns the greatest round among the buffered vertices of

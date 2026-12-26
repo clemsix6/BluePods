@@ -359,9 +359,8 @@ func (d *DAG) anchorProducer(hash Hash) Hash {
 // not a BFT quorum, so latching the production posture on it would end convergence
 // early. The strict regime beginning (round >= strictStartRound) is now what makes
 // this fire — the first strict direct certification. It remains the sole caller of
-// markFullQuorumAchieved: without it fullQuorumAchieved never latches, production
-// quorum stays relaxed, and validateVertex keeps skipping validateParents, so a
-// vertex citing a fabricated parent could enter certified causal history.
+// markFullQuorumAchieved: without it fullQuorumAchieved never latches and the
+// production quorum stays relaxed.
 func (d *DAG) markQuorumIfDirect(round uint64) {
 	if d.roundIsRelaxed(round) {
 		return

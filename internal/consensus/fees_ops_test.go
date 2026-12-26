@@ -11,16 +11,13 @@ import (
 )
 
 // =============================================================================
-// Declared-operation fees: the four-site lockstep
+// Declared-operation fees: the three-site lockstep
 // =============================================================================
 
 // TestDeclaredOpFees_AgreeAcrossSites pins the kinds x sites matrix. Every
-// operation kind is priced identically by the four sites that must agree
-// byte-for-byte — the ingress fee (calculateTxFee/CalculateFee), the commit
-// split (calculateTxFeeSplit), the summary a producer builds (buildFeeSummary)
-// and the summary a receiver recomputes (validateFeeSummary) — and a summary
-// that omits the operation fees is rejected. A drift between any two of them
-// rejects honest vertices or lets a producer forge fees.
+// operation kind is priced identically by the three sites that must agree
+// byte-for-byte: the ingress fee (calculateTxFee/CalculateFee), the commit
+// split (calculateTxFeeSplit) and the summary a producer builds (buildFeeSummary).
 func TestDeclaredOpFees_AgreeAcrossSites(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
@@ -72,17 +69,6 @@ func TestDeclaredOpFees_AgreeAcrossSites(t *testing.T) {
 					wantSplit.Total, wantSplit.Burned, wantSplit.Epoch)
 			}
 
-			if err := env.validate(t, wantSplit, atxBytes); err != nil {
-				t.Errorf("the honest summary must validate, got: %v", err)
-			}
-
-			if err := env.validate(t, SplitFee(want-1, env.params), atxBytes); err == nil {
-				t.Error("a summary one unit short must be rejected")
-			}
-
-			if err := env.validate(t, SplitFee(base, env.params), atxBytes); err == nil {
-				t.Error("a summary omitting the op fee must be rejected")
-			}
 		})
 	}
 }
@@ -297,13 +283,13 @@ type opsFeeTx struct {
 	hash        Hash                 // hash is the transaction hash
 }
 
-// opsFeeEnv is a DAG with the fee system wired, used to exercise the four fee
+// opsFeeEnv is a DAG with the fee system wired, used to exercise the fee
 // sites on declared-operation transactions.
 type opsFeeEnv struct {
 	dag      *DAG           // dag is the system under test
 	coins    *mockCoinStore // coins backs the gas coin
 	params   FeeParams      // params are the frozen fee parameters the DAG reads
-	producer testValidator  // producer signs the vertices the validate site reads
+	producer testValidator  // producer is the validator fees are credited to
 }
 
 // newOpsFeeEnv builds a DAG with default fee parameters and an empty coin store.
@@ -345,18 +331,6 @@ func (e *opsFeeEnv) summary(t *testing.T, atxBytes []byte) *types.FeeSummary {
 	builder.Finish(off)
 
 	return types.GetRootAsFeeSummary(builder.FinishedBytes(), 0)
-}
-
-// validate runs the ingress site against a vertex declaring the given split.
-func (e *opsFeeEnv) validate(t *testing.T, split FeeSplit, atxBytes []byte) error {
-	t.Helper()
-
-	data := buildVertexWithFeeSummary(t, e.producer, 0, 0,
-		&feeSummaryValues{split.Total, split.Burned, split.Epoch},
-		[][]byte{atxBytes},
-	)
-
-	return e.dag.validateFeeSummary(types.GetRootAsVertex(data, 0))
 }
 
 // buildOpsFeeATX builds an AttestedTransaction carrying declared operations, a

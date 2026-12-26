@@ -30,8 +30,8 @@ const (
 	defaultVotingCapMille = 100
 
 	// transitionGraceRounds is how many rounds after minValidators is reached
-	// before full quorum is required. During this period, vertices with at least
-	// 1 valid parent are accepted to let the network converge.
+	// before full quorum is required. During this period, a node produces over a
+	// single vertex of the previous round to let the network converge.
 	transitionGraceRounds = 20
 
 	// transitionBufferRounds is extra rounds after grace where production is
@@ -497,10 +497,14 @@ func (d *DAG) AddVertex(data []byte) bool {
 
 	if err != nil && !quarantined {
 		// Buffer vertex if parents are missing or producer is unknown.
-		// Missing parents arrive later via gossip.
-		// Unknown producers become known when their register_validator tx commits.
+		// Missing parents arrive later via gossip or a fetch.
+		// An unknown producer stops mattering when its registration commits, or as
+		// soon as a known producer's vertex names this one. The vertex set aside here
+		// may be that namer for others, which nothing else would then retry.
 		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-			d.bufferPendingVertex(hash, data)
+			if d.bufferPendingVertex(hash, data) {
+				d.processPendingVertices()
+			}
 			return false
 		}
 
@@ -1249,7 +1253,7 @@ func (d *DAG) effectiveBuffer() uint64 {
 
 // isInTransitionOrBuffer returns true during transition OR the buffer period after.
 // The buffer gives extra rounds for late transition vertices to propagate through gossip
-// before parent existence validation is re-enabled.
+// before production requires a full quorum.
 // Uses the node's current round (for production-side decisions).
 func (d *DAG) isInTransitionOrBuffer() bool {
 	tr := d.transitionRound.Load()
@@ -1465,8 +1469,8 @@ func (d *DAG) collectParents(round uint64) []Hash {
 
 	// Sync mode: the first vertex after importing a snapshot references only
 	// producers the snapshot vouches for. Normal mode and the transition window
-	// keep every candidate: during the transition receiving nodes skip parent
-	// validation, so cross-references are safe and converge the network faster.
+	// keep every candidate: whatever this node stored, every other can store as well,
+	// so cross-references are safe and converge the network faster.
 	if syncActive {
 		candidates = d.trustedParents(candidates, trusted)
 	}
@@ -1523,7 +1527,8 @@ func (d *DAG) isMissingParentError(err error) bool {
 }
 
 // isUnknownProducerError checks if the error is due to an unknown producer.
-// These vertices should be buffered and retried when the producer registers.
+// These vertices should be buffered and retried when the producer registers or when the
+// vertex is named.
 func (d *DAG) isUnknownProducerError(err error) bool {
 	if err == nil {
 		return false

@@ -38,14 +38,20 @@ func (d *DAG) isNamed(hash Hash, round uint64) bool {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
-	name := d.pendingShares.names[vertexRef{hash: hash, round: round}]
+	return d.isNamedLocked(vertexRef{hash: hash, round: round})
+}
+
+// isNamedLocked is isNamed for a caller that holds pendingMu.
+func (d *DAG) isNamedLocked(ref vertexRef) bool {
+	name := d.pendingShares.names[ref]
 
 	return name != nil && name.holders.anyBut(strangers)
 }
 
 // nameParents records the references under the holders, leaving out what the store
-// already has. Runs under pendingMu.
-func (d *DAG) nameParents(refs []vertexRef, holders producerSet) {
+// already has. It reports whether a waiting vertex gained its first namer, which may be
+// all that vertex was waiting for. Runs under pendingMu.
+func (d *DAG) nameParents(refs []vertexRef, holders producerSet) bool {
 	s := &d.pendingShares
 	if s.names == nil {
 		s.names = make(map[vertexRef]*pendingName)
@@ -57,14 +63,17 @@ func (d *DAG) nameParents(refs []vertexRef, holders producerSet) {
 		}
 	}
 
-	d.spreadNames(refs, holders)
+	return d.spreadNames(refs, holders)
 }
 
 // spreadNames adds the holders to the references. A waiting vertex that gains its first
 // namer names its own parents at that moment, and so on down, so isNamed is exact
 // between two passes. A vertex that already had one is not walked again: the next pass
-// brings its history the holders it lacks. Runs under pendingMu.
-func (d *DAG) spreadNames(refs []vertexRef, holders producerSet) {
+// brings its history the holders it lacks. It reports whether any waiting vertex gained
+// its first namer. Runs under pendingMu.
+func (d *DAG) spreadNames(refs []vertexRef, holders producerSet) bool {
+	gained := false
+
 	for len(refs) > 0 {
 		ref := refs[len(refs)-1]
 		refs = refs[:len(refs)-1]
@@ -82,12 +91,17 @@ func (d *DAG) spreadNames(refs []vertexRef, holders producerSet) {
 			continue
 		}
 
+		gained = true
 		refs = append(refs, entry.parents()...)
 	}
+
+	return gained
 }
 
 // nameForCommit records what the stored history lacks under the commit loop's own
-// share. It reports whether part of it already waits in the buffer.
+// share. It reports whether part of it already waits in the buffer: a vertex that only
+// waited for a name is stored at the next retry of the buffer. This covers a stored
+// vertex that lacks a parent, which an imported snapshot can leave.
 func (d *DAG) nameForCommit(absent []vertexRef) bool {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()

@@ -158,69 +158,9 @@ func TestAddVertex_TerminalRejection_ParentRound(t *testing.T) {
 	assertSingleVertexRejected(t, buf, hash, "parent_round")
 }
 
-// TestAddVertex_TerminalRejection_ParentQuorum checks a vertex whose only parent
-// link points to an absent hash from an UNKNOWN producer (validateParentLink
-// skips it, so validateParents passes) leaves zero known parent producers, a
-// terminal rejection with reason=parent_quorum.
-func TestAddVertex_TerminalRejection_ParentQuorum(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
-
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
-	defer dag.Close()
-
-	stranger := newTestValidator()
-	data := buildTestVertexWithParentLinks(t, validators[1], 1, 0,
-		[]parentLink{{hash: Hash{0xAB}, producer: stranger.pubKey}},
-	)
-	vertex := types.GetRootAsVertex(data, 0)
-	var hash Hash
-	copy(hash[:], vertex.HashBytes())
-
-	buf := captureEvents(t)
-	if dag.AddVertex(data) {
-		t.Fatal("AddVertex should reject a vertex with no known parent producers")
-	}
-
-	assertSingleVertexRejected(t, buf, hash, "parent_quorum")
-}
-
-// TestAddVertex_TerminalRejection_FeeSummary checks a wrong declared fee summary
-// is a terminal rejection with reason=fee_summary.
-func TestAddVertex_TerminalRejection_FeeSummary(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(3)
-
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
-	defer dag.Close()
-
-	params := DefaultFeeParams()
-	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
-
-	sender := Hash{0x01}
-	gasCoin := Hash{0xCC}
-	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
-
-	// Deliberately wrong total_fees so validateFeeSummary rejects it.
-	data := buildVertexWithFeeSummary(t, validators[0], 0, 0,
-		&feeSummaryValues{totalFees: 999_999},
-		[][]byte{atxBytes},
-	)
-	vertex := types.GetRootAsVertex(data, 0)
-	var hash Hash
-	copy(hash[:], vertex.HashBytes())
-
-	buf := captureEvents(t)
-	if dag.AddVertex(data) {
-		t.Fatal("AddVertex should reject a wrong fee summary")
-	}
-
-	assertSingleVertexRejected(t, buf, hash, "fee_summary")
-}
-
-// TestAddVertex_BufferedMissingParent_EmitsNothing checks a vertex whose parent
-// hash is absent but whose parent PRODUCER is known (the missing-parent buffer
-// case, retried once the parent arrives) emits no vertex event at all.
+// TestAddVertex_BufferedMissingParent_EmitsNothing checks a vertex whose parent is
+// absent (the missing-parent buffer case, retried once the parent arrives) emits no
+// vertex event at all, whether or not the producer its link names is known.
 func TestAddVertex_BufferedMissingParent_EmitsNothing(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(4)
@@ -228,13 +168,14 @@ func TestAddVertex_BufferedMissingParent_EmitsNothing(t *testing.T) {
 	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
 	defer dag.Close()
 
-	data := buildTestVertexWithParentLinks(t, validators[1], 1, 0,
-		[]parentLink{{hash: Hash{0xDE, 0xAD}, producer: validators[0].pubKey}},
-	)
-
 	buf := captureEvents(t)
-	if dag.AddVertex(data) {
-		t.Fatal("AddVertex should buffer (not accept) a vertex with a missing parent")
+	for i, named := range []testValidator{validators[0], newTestValidator()} {
+		data := buildTestVertexWithParentLinks(t, validators[1], 1, 0,
+			[]parentLink{{hash: Hash{0xDE, 0xAD, byte(i)}, producer: named.pubKey}},
+		)
+		if dag.AddVertex(data) {
+			t.Fatal("AddVertex should buffer (not accept) a vertex with a missing parent")
+		}
 	}
 
 	assertNoVertexEvents(t, buf)
