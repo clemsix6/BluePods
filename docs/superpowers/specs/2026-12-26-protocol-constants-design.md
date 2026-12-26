@@ -2,7 +2,7 @@
 
 **Goal:** Every value of the protocol has a written reason, and the values hold together: changing one that breaks another fails a test.
 
-**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-two relations between them, and sixteen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
+**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-three relations between them, and sixteen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
 
 **Guiding principle:** A few hypotheses, and everything else computed from them. The relations matter more than the values: a value can move, a relation has to survive the move.
 
@@ -63,6 +63,7 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | One validator in ten down freezes less than one object in a thousand | 1.3% | None |
 | With a third of hostile seats, one billion attempts yield no object | One object in 73 | None |
 | The minimum stakes of all validators fit in the money staked | Holds to 300 validators | Same |
+| The minimum stake is at least a third of an average stake | Holds from 100 validators | Same |
 | A stake stays locked for twice the trust given to an old committee | 20 minutes, for 14 days | 21 days |
 | An object is drawn again before a stake is returned | Never drawn again | 21 days for both |
 | Drawing objects again takes under a hundredth of the link | Never drawn again | 43 KB per second, for 625 |
@@ -128,11 +129,12 @@ With the content hash in the state, as many validators as copies must all state 
 
 **Eighteen copies are the fewest that survive a third of hostile seats** at 200 validators. Nineteen do it with a margin of ten. Thirty copies were needed before the hash, when a quorum of holders was enough to rewrite an object.
 
-Three limits come with this figure:
+Four limits come with this figure:
 
 - **A third of the seats is not a third of consensus.** The seat price is a minimum stake of 0.1% of the supply, so a third of the seats next to 100 honest validators costs 5%, and a third of consensus 15%. With those 15%, one object in 25,000 falls.
 - **The table counts nobody disconnected.** An attacker who also cuts honest validators off does better. The content hash design has these figures, and the rule that contains them.
-- **The size of the network matters a little.** With the minimum stake of this section, about 300 validators can exist, and nineteen copies are enough for them. If that stake is lowered to let 1,000 validators in, the minimum of copies goes up with it, to 27.
+- **The minimum stake decides how many seats money buys.** At a third of the average honest stake, a tenth of the supply buys half of the seats: 100,000 tokens is that third with 100 validators. With 200 validators it is two thirds, and the same money buys a third of the seats. A network launched with 50 validators needs a minimum of 200,000 tokens, or the same money buys two thirds of the seats and nineteen copies no longer hold.
+- **About 300 validators can exist** with this minimum. To let 1,000 in, it has to go down, and the minimum of copies then goes up to 27.
 
 Silence no longer freezes an object: a silent holder is replaced. An object is lost only when all its copies are, and nobody else kept its content.
 
@@ -152,7 +154,7 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 | Deposit per entry | 25 | 900 | The ledger and index lines kept by 200 validators, the hash included, on the same basis |
 | Deposit of a coin | 1,000, plus the entry | 1,000, plus the entry | About 300 bytes on 200 validators |
 | Name | 100 per epoch | 13,700 per day, 5 tokens a year | A product choice, not a calculation |
-| Minimum stake | 1,000,000 | 100,000 tokens, 0.1% of the supply | Same share as today. At most 0.15%, or 200 validators could not all meet it |
+| Minimum stake | 1,000,000 | 100,000 tokens, 0.1% of the supply | Same share as today. At most 0.15%, or 200 validators could not all meet it. At least a third of an average stake, or seats become too cheap |
 | Return of a stake | Two epochs | 21 days | At least twice the seven days of trust. Cosmos uses the same two figures. The delay covers every way out: departure, partial withdrawal, delegation taken back |
 
 **Why storage stops dividing by the number of validators, and execution does not.** Execution is a flow: with more validators, each runs a smaller share, and the network really does more. Storage is a stock: ten copies stay ten copies, for years, whatever the size of the network.

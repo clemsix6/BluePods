@@ -95,6 +95,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 - [ ] In `internal/genesis`, on the default values, for 100 and 200 validators:
   - the minimum stakes of all validators fit in 30% of the default supply;
+  - the minimum stake is at least a third of what each of them stakes on average, when 30% of the supply is staked;
   - the supply times the largest per-mille factor fits in 64 bits.
 - [ ] In `internal/consensus`, beside `epoch_length_test.go`, since `genesis` cannot import the engine: the default epoch is no shorter than the grace given to the proofs of the previous one. The same relation for the common depth is written by #16, which brings that depth.
 - [ ] Whitepaper section 9: one table of the values with their reasons replaces the table marked as placeholders.
