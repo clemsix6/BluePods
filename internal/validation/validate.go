@@ -39,16 +39,9 @@ const (
 
 // ValidateTx validates a raw Transaction's structure before it enters consensus.
 // It checks structural integrity, hash correctness, and the Ed25519 signature.
-func ValidateTx(data []byte) (retErr error) {
-	// FlatBuffers panics on malformed data, recover gracefully
-	defer func() {
-		if r := recover(); r != nil {
-			retErr = fmt.Errorf("malformed transaction data")
-		}
-	}()
-
-	if len(data) < 8 {
-		return fmt.Errorf("transaction data too short")
+func ValidateTx(data []byte) error {
+	if err := VerifyTx(data); err != nil {
+		return err
 	}
 
 	tx := types.GetRootAsTransaction(data, 0)

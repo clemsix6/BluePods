@@ -202,23 +202,29 @@ func (n *Node) handleClientConn(conn *quic.Conn) {
 	}
 }
 
-// serveClientStream reads one request, enforces the per-IP gates, dispatches it
-// through the request handler, and writes the response.
+// serveClientStream enforces the per-IP gates on the length a request announces,
+// then reads it, dispatches it through the request handler, and writes the response.
+// The gates come before the body, so a request over an IP's budget is never read.
 func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
 	defer stream.Close()
 
 	stream.SetReadDeadline(time.Now().Add(clientIdleTimeout))
 
-	data, err := readMessage(stream)
+	length, err := readLength(stream)
 	if err != nil {
 		return
 	}
 
-	if err := n.clientGate.admitStream(ip, len(data)); err != nil {
+	if err := n.clientGate.admitStream(ip, length); err != nil {
 		logger.Debug("client request rejected", "ip", ip, "reason", err)
 		return
 	}
-	defer n.clientGate.releaseStream(ip, len(data))
+	defer n.clientGate.releaseStream(ip, length)
+
+	data, err := readPayload(stream, length)
+	if err != nil {
+		return
+	}
 
 	response, err := n.callOnRequest(nil, data)
 	if err != nil {

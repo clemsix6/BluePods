@@ -9,6 +9,7 @@ import (
 
 	"BluePods/internal/network"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 	"BluePods/pkg/daemon"
 )
 
@@ -183,7 +184,7 @@ func (c *Client) GetObject(id [32]byte) (*ObjectInfo, error) {
 		return nil, fmt.Errorf("object not found: %x", id[:8])
 	}
 
-	return parseObject(data), nil
+	return parseRequested(data, id)
 }
 
 // GetObjectLocal retrieves an object only if the node holds it locally, without
@@ -199,7 +200,7 @@ func (c *Client) GetObjectLocal(id [32]byte) (*ObjectInfo, error) {
 		return nil, nil
 	}
 
-	return parseObject(data), nil
+	return parseRequested(data, id)
 }
 
 // Status returns the node's consensus status and operational counters over QUIC.
@@ -243,15 +244,30 @@ func (c *Client) ClearPartition() error {
 	return c.transport.TestControl(&network.TestControlRequest{Op: network.TestControlOpClearPartition})
 }
 
-// ParseObject parses an Object FlatBuffer into an ObjectInfo. It is exported for
-// callers (such as the integration tests) that fetch raw object bytes over the
-// QUIC transport and need to decode them.
-func ParseObject(data []byte) *ObjectInfo {
-	return parseObject(data)
+// parseRequested parses a node's answer to a request for the object with the given ID,
+// refusing any other object: a node is not trusted to answer what it was asked.
+func parseRequested(data []byte, id [32]byte) (*ObjectInfo, error) {
+	info, err := ParseObject(data)
+	if err != nil {
+		return nil, err
+	}
+
+	if info.ID != id {
+		return nil, fmt.Errorf("node answered object %x for %x", info.ID[:8], id[:8])
+	}
+
+	return info, nil
 }
 
-// parseObject parses an Object FlatBuffer into an ObjectInfo.
-func parseObject(data []byte) *ObjectInfo {
+// ParseObject parses an Object FlatBuffer into an ObjectInfo, or fails when the bytes,
+// which come from a node, are not a well-formed object. It is exported for callers
+// (such as the integration tests) that fetch raw object bytes over the QUIC transport
+// and need to decode them.
+func ParseObject(data []byte) (*ObjectInfo, error) {
+	if err := validation.VerifyObject(data); err != nil {
+		return nil, err
+	}
+
 	obj := types.GetRootAsObject(data, 0)
 
 	info := &ObjectInfo{
@@ -264,7 +280,7 @@ func parseObject(data []byte) *ObjectInfo {
 	info.Content = make([]byte, len(obj.ContentBytes()))
 	copy(info.Content, obj.ContentBytes())
 
-	return info
+	return info, nil
 }
 
 // submit routes a signed raw transaction through the daemon. A singleton-only

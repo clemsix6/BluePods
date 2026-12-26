@@ -13,6 +13,7 @@ import (
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -475,17 +476,19 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 // causal batch containing it can still complete, and served on request, but
 // reported as not-for-relay so this node never amplifies it.
 func (d *DAG) AddVertex(data []byte) bool {
+	// Before anything reads, buffers or stores it: past this point a vertex is read
+	// again at commit, on every node at once.
+	if err := validation.VerifyVertex(data); err != nil {
+		logger.Debug("vertex rejected", "error", err)
+		events.VertexRejected(Hash{}, "malformed")
+		return false
+	}
+
 	vertex := types.GetRootAsVertex(data, 0)
 
 	// Use the hash stored inside the vertex, not a hash of the entire buffer.
 	// The hash field is computed over the unsigned vertex data.
-	var hash Hash
-	if hashBytes := vertex.HashBytes(); len(hashBytes) == 32 {
-		copy(hash[:], hashBytes)
-	} else {
-		logger.Warn("vertex missing hash field")
-		return false
-	}
+	hash := hashFrom(vertex.HashBytes())
 
 	// Check if already stored or pending
 	if d.store.has(hash) {

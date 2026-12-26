@@ -8,7 +8,7 @@ import (
 	"BluePods/internal/consensus"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
-	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -19,6 +19,11 @@ const (
 	// small, so a few hundred stay well under the network message-size limit while
 	// still closing a deep gap in a few round-trips.
 	vertexRangeChunk = 256
+
+	// maxVertexFetches caps the vertex requests in flight at once. The hashes to
+	// fetch come from vertices other nodes wrote, so their number is not this node's
+	// choice; it stays under the requests a peer accepts on one connection.
+	maxVertexFetches = 128
 )
 
 // meshVertexFetcher recovers a stalled commit cursor by requesting absent vertices
@@ -57,13 +62,14 @@ func (f *meshVertexFetcher) FetchVertices(hashes []consensus.Hash) {
 }
 
 // begin marks a hash in flight, returning false when a request is already
-// outstanding for it. This bounds concurrency to one request per hash and keeps a
+// outstanding for it, or when too many are: a later stalled tick asks again. This
+// bounds concurrency to one request per hash and keeps a
 // permanently-unfetchable hash from spawning a goroutine on every stalled tick.
 func (f *meshVertexFetcher) begin(h consensus.Hash) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if _, busy := f.inFlight[h]; busy {
+	if _, busy := f.inFlight[h]; busy || len(f.inFlight) >= maxVertexFetches {
 		return false
 	}
 
@@ -207,37 +213,21 @@ func (f *meshVertexFetcher) requestVertexFrom(peer *network.Peer, req []byte, wa
 	return resp.Data
 }
 
-// vertexHashIs reports whether the serialized vertex's own hash field equals want.
-// The fetcher discards a response that does not, so a peer cannot answer a request
-// for one hash with a different vertex. AddVertex then re-verifies the producer
-// signature over that hash, so a forged hash field is rejected downstream.
+// vertexHashIs reports whether want is the identity of the serialized vertex, computed
+// from its content rather than read from the hash it declares. The fetcher discards a
+// response for which it is not, so a peer cannot end the search for one vertex by
+// answering another, or a forged one declaring the wanted hash.
 //
-// A Byzantine peer may answer Found=true with a truncated or malformed payload; the
-// length guard rejects the obvious cases and the deferred recover contains any
-// FlatBuffers parse panic on a crafted buffer, discarding the response (ok stays
-// false) so the node tries the next peer instead of crashing (I3).
-func vertexHashIs(data []byte, want consensus.Hash) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			ok = false
-		}
-	}()
-
-	if len(data) < 4 {
+// A Byzantine peer may also answer Found=true with a malformed payload: its structure
+// is checked before anything reads it.
+func vertexHashIs(data []byte, want consensus.Hash) bool {
+	if err := validation.VerifyVertex(data); err != nil {
 		return false
 	}
 
-	v := types.GetRootAsVertex(data, 0)
+	identity, _, ok := consensus.VertexIdentity(data)
 
-	hb := v.HashBytes()
-	if len(hb) != 32 {
-		return false
-	}
-
-	var got consensus.Hash
-	copy(got[:], hb)
-
-	return got == want
+	return ok && identity == want
 }
 
 // handleGetVertex serves the single stored vertex named by the request hash to a

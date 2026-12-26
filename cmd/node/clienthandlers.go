@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
+	"BluePods/internal/sync"
 	"BluePods/internal/types"
 	"BluePods/internal/validation"
 )
@@ -27,8 +29,8 @@ const (
 )
 
 // handleClientMessage routes a tagged client message to its handler.
-// It is invoked for any request whose first byte is a client tag (>= 0x04),
-// from both ephemeral client connections and mesh peers (inter-node GetObject).
+// It is invoked for any request whose first byte is a client request tag, from
+// both ephemeral client connections and mesh peers.
 func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	tag, err := network.MessageTag(data)
 	if err != nil {
@@ -64,6 +66,8 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 		return n.handleGetAncestors(data)
 	case network.MsgTagGetValidatorTree:
 		return n.handleGetValidatorTree(data)
+	case network.MsgTagGetSnapshot:
+		return n.handleGetSnapshot()
 	case network.MsgTagStateFingerprint:
 		return n.handleStateFingerprint()
 	case network.MsgTagTestControl:
@@ -71,6 +75,15 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unhandled client message tag: 0x%02x", tag)
 	}
+}
+
+// handleGetSnapshot answers with the latest state snapshot this node serves.
+func (n *Node) handleGetSnapshot() ([]byte, error) {
+	if n.snapManager == nil {
+		return nil, fmt.Errorf("no snapshot manager")
+	}
+
+	return sync.HandleSnapshotRequest(n.snapManager)
 }
 
 // handleSubmitTx answers a submission request. The body is either a raw
@@ -158,27 +171,19 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 }
 
 // innerTx returns an ATX body's nested transaction once it is structurally
-// sound and its shape passes the network-wide gate. It recovers from the panic
-// FlatBuffers raises on malformed bytes, so every path handing it untrusted
-// bytes — a client submission, a gossiped body — is covered. reason names
+// sound and its shape passes the network-wide gate. The whole ATX is checked, its
+// objects and proofs included, so every path handing it untrusted bytes — a client
+// submission, a gossiped body — is covered. reason names
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
 // ValidateShape refusal — so every seam calling innerTx labels the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			tx, reason, err = nil, "invalid_submission", fmt.Errorf("malformed attested transaction")
-		}
-	}()
-
-	parsed := types.GetRootAsAttestedTransaction(body, 0)
-
-	tx = parsed.Transaction(nil)
-	if tx == nil {
-		return nil, "invalid_submission", fmt.Errorf("attested transaction missing transaction")
+	if err := validation.VerifyAttestedTx(body); err != nil {
+		return nil, "invalid_submission", err
 	}
 
+	tx = types.GetRootAsAttestedTransaction(body, 0).Transaction(nil)
 	if len(tx.HashBytes()) != 32 {
 		return nil, "invalid_submission", fmt.Errorf("attested transaction has invalid hash")
 	}
@@ -362,12 +367,22 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 			continue
 		}
 
-		if obj := n.requestObjectFrom(holder, reqBytes); obj != nil {
+		if obj := n.requestObjectFrom(holder, reqBytes); isObject(obj, id) {
 			return obj
 		}
 	}
 
 	return nil
+}
+
+// isObject reports whether data is a well-formed object with the given ID. A holder's
+// answer is bytes from outside: it may be malformed, or be another object.
+func isObject(data []byte, id [32]byte) bool {
+	if err := validation.VerifyObject(data); err != nil {
+		return false
+	}
+
+	return bytes.Equal(types.GetRootAsObject(data, 0).IdBytes(), id[:])
 }
 
 // buildHolderObjectRequest builds the inter-node GetObject request sent to a
