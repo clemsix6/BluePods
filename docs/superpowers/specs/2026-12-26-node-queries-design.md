@@ -73,7 +73,7 @@ Holding two thirds of the stake does not make a round final. A late vertex can s
 - **Submissions:** the hash of each transaction this node received and has not seen decided.
 - **A curve:** thirty points of thirty seconds, each with rounds, transactions executed, transactions refused and median time to final. It has its own fixed storage, so it covers fifteen minutes whatever the pace.
 
-The number of transactions of a round is known once it is final, and not before. Several vertices carry copies of the same transaction, so adding up what they carry would count it many times.
+The number of transactions of a round is known once it is final, and may still rise a little: a vertex that arrives late joins its round, and the feed announces the round again. **A decided transaction never changes.** Several vertices carry copies of the same transaction, so adding up what they carry would count it many times.
 
 ### Bounds
 
