@@ -230,8 +230,10 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 	return result, nil
 }
 
-// initSyncedConsensus builds and starts the engine of a node that has just applied a
-// snapshot, a validator or a listener alike.
+// initSyncedConsensus builds and starts the DAG of a node that just applied a snapshot.
+// A validator and a listener go through it alike: a listener produces nothing, but
+// it commits the same ordered log, and any setting or wiring it lacked would lead
+// it to a state no validator holds.
 func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
 

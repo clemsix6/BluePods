@@ -23,15 +23,24 @@ func TestClose_WaitsForTheEpochScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	file := loneNetwork(t, key)
+	file.EpochLength = 6
+
+	// The objects join the state of a founder that already runs: it starts over a
+	// directory that holds nothing, and refuses any other.
+	founding, stop := newFetchTestNodeAt(t, dir, key)
+	founding.cfg.Network = file
+	openConsensus(t, founding)
+	founding.dag.Close()
+	stop()
 	trackObjects(t, dir, scannedObjects)
 
 	n, _ := newFetchTestNodeAt(t, dir, key)
-	n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, 6
-	if err := n.initConsensus(); err != nil {
-		t.Fatalf("start the node: %v", err)
-	}
+	n.cfg.Network = file
+	openConsensus(t, n)
 
-	for deadline := time.Now().Add(30 * time.Second); n.dag.Epoch() == 0; time.Sleep(time.Millisecond) {
+	resumed := n.dag.Epoch()
+	for deadline := time.Now().Add(30 * time.Second); n.dag.Epoch() == resumed; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the node never changed epoch")
 		}
