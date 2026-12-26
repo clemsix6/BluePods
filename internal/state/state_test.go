@@ -252,7 +252,7 @@ func TestEnsureMutableVersions(t *testing.T) {
 	// Transaction declares MutableObject at version 5 → should bump to 6
 	tx := buildTxWithMutableRefs([]objectRef{{id: objID, version: 5}})
 
-	s.ensureMutableVersions(tx, nil, nil)
+	s.ensureMutableVersions(tx)
 
 	// Verify version was bumped to 6
 	stored := s.GetObject(objID)
@@ -279,7 +279,7 @@ func TestEnsureMutableVersionsAlreadyUpdated(t *testing.T) {
 	// Transaction declared version 5 → target is 6, object already at 6
 	tx := buildTxWithMutableRefs([]objectRef{{id: objID, version: 5}})
 
-	s.ensureMutableVersions(tx, nil, nil)
+	s.ensureMutableVersions(tx)
 
 	stored := s.GetObject(objID)
 	obj := types.GetRootAsObject(stored, 0)
@@ -306,7 +306,7 @@ func TestEnsureMutableVersionsMultiple(t *testing.T) {
 		{id: id2, version: 3},
 	})
 
-	s.ensureMutableVersions(tx, nil, nil)
+	s.ensureMutableVersions(tx)
 
 	obj1 := types.GetRootAsObject(s.GetObject(id1), 0)
 	obj2 := types.GetRootAsObject(s.GetObject(id2), 0)

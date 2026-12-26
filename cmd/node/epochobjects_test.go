@@ -5,12 +5,15 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	gosync "sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 )
@@ -71,10 +74,16 @@ func TestScanObjects_AsksTheHoldersOfTheEpochBefore(t *testing.T) {
 		storeReplicatedObject(h.before.state, id, trueOwner, movedVersion, movedReplication)
 	}
 
+	var buf eventstest.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
 	n.scanObjects(context.Background())
 
 	requireCopy(t, n, h.object, movedVersion, trueOwner)
 	requireCopy(t, n, kept, movedVersion, trueOwner)
+	assertEventEmitted(t, &buf, events.EvObjectAdopted)
 }
 
 // TestAdoptObject_AsksTheOtherHolders checks a new holder that the former ones cannot help
@@ -319,7 +328,17 @@ func TestClose_EndsTheObjectScan(t *testing.T) {
 	joinSecondEpoch(t, n)
 	n.isHolder = func([32]byte, uint16) bool { return true }
 	n.dag.TrackObject(h.object, movedVersion, movedReplication, 0, 0, trueOwner)
+
+	asked := make(chan struct{}, 100)
+	answer(h.before, func([32]byte) ([]byte, error) {
+		asked <- struct{}{}
+		return nil, nil
+	})
+	if _, err := n.network.Connect(h.before.network.Addr()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
 	n.startObjectScan()
+	<-asked
 
 	closed := make(chan error, 1)
 	go func() { closed <- n.Close() }()
@@ -329,7 +348,7 @@ func TestClose_EndsTheObjectScan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("close: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("the search holds the node back")
 	}
 }

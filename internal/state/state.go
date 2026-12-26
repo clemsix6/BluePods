@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"slices"
 	"sync"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -226,13 +225,10 @@ func (s *State) Execute(atxData []byte) error {
 		return fmt.Errorf("no transaction in attested transaction")
 	}
 
-	err := s.runPod(atx, tx)
+	s.storeAttached(atx)
 
-	var deleted []Hash
-	if err == nil {
-		deleted = deletedRefs(tx)
-	}
-	s.ensureMutableVersions(tx, s.extractObjects(atx), deleted)
+	err := s.runPod(atx, tx)
+	s.ensureMutableVersions(tx)
 
 	return err
 }
@@ -261,6 +257,30 @@ func (s *State) runPod(atx *types.AttestedTransaction, tx *types.Transaction) er
 	}
 
 	return nil
+}
+
+// storeAttached stores the attached copy of each object this node holds and has no current
+// copy of. A node that has just become a holder may have none yet, or an old one it kept
+// from an epoch when it held the object.
+//
+// It runs before the pod, so that this node ends the execution like any other holder. If
+// the pod fails, the object moves to its next version all the same, and only the nodes
+// that execute can follow it there: without this copy, none might have it any more. The
+// commit path has checked that a quorum of holders proved each attached copy, and that it
+// is at the committed version.
+func (s *State) storeAttached(atx *types.AttestedTransaction) {
+	for _, obj := range s.extractObjects(atx) {
+		if obj == nil || (s.isHolder != nil && !s.isHolder(objectIDOf(obj), obj.Replication())) {
+			continue
+		}
+
+		id := objectIDOf(obj)
+		if data := s.objects.get(id); data != nil && types.GetRootAsObject(data, 0).Version() >= obj.Version() {
+			continue
+		}
+
+		s.objects.set(id, obj.UnPack().Encode())
+	}
 }
 
 // extractTxHash extracts the 32-byte hash from a Transaction.
@@ -703,63 +723,42 @@ func (s *State) computeStorageDeposit(replication uint16) uint64 {
 	return safeAdd(storage, s.indexEntryFee)
 }
 
-// ensureMutableVersions advances the body of every mutable object the execution
-// left alone, because the pod did not return it or because it failed. The
-// consensus tracker advances ALL of them, and this keeps the version clients read
-// in step with the one the next transaction is checked against. An object the
-// execution deleted has no next version.
-func (s *State) ensureMutableVersions(tx *types.Transaction, attached []*types.Object, deleted []Hash) {
-	copies := inputsByID(attached)
-
+// ensureMutableVersions advances the stored body of every mutable object the
+// execution did not rewrite, because the pod did not return it or because it
+// failed. The consensus tracker advances ALL of them, and this keeps the version
+// clients read in step with the one the next transaction is checked against. A
+// body that was not at the declared version is left alone: it is a stale copy,
+// and stamping it would pass old content off as current.
+func (s *State) ensureMutableVersions(tx *types.Transaction) {
 	var ref types.ObjectRef
 
 	for i := 0; i < tx.MutableRefsLength(); i++ {
-		if !tx.MutableRefs(&ref, i) || len(ref.IdBytes()) != 32 {
+		if !tx.MutableRefs(&ref, i) {
 			continue
 		}
 
-		id := Hash(ref.IdBytes())
-		if slices.Contains(deleted, id) {
+		idBytes := ref.IdBytes()
+		if len(idBytes) != 32 {
 			continue
 		}
 
-		if obj := s.copyToAdvance(id, ref.Version(), copies[id]); obj != nil {
-			next := obj.UnPack()
-			next.Version = ref.Version() + 1
-			s.objects.set(id, next.Encode())
+		var id Hash
+		copy(id[:], idBytes)
+
+		objData := s.objects.get(id)
+		if objData == nil {
+			continue
 		}
-	}
-}
 
-// copyToAdvance returns the copy of an object that was at the given version before
-// the execution, or nil when this node has none to advance.
-//
-// A node that has just become a holder may have no body yet, or an old one it kept
-// from an epoch when it held the object. Stamping that one would pass old content
-// off as current, so the attached copy, proven by the holders, takes its place.
-// Without it the object would be lost: the former holders do not execute, and no
-// node would have a body at the new version.
-func (s *State) copyToAdvance(id Hash, version uint64, attached *types.Object) *types.Object {
-	if data := s.objects.get(id); data != nil {
-		stored := types.GetRootAsObject(data, 0)
-
-		switch {
-		case stored.Version() == version:
-			return stored
-		case stored.Version() > version:
-			return nil // the execution rewrote it
+		obj := types.GetRootAsObject(objData, 0)
+		if obj.Version() != ref.Version() {
+			continue
 		}
-	}
 
-	if attached == nil || attached.Version() != version {
-		return nil
+		next := obj.UnPack()
+		next.Version = ref.Version() + 1
+		s.objects.set(id, next.Encode())
 	}
-
-	if s.isHolder != nil && !s.isHolder(id, attached.Replication()) {
-		return nil
-	}
-
-	return attached
 }
 
 // extractPodID extracts the pod hash from a transaction.

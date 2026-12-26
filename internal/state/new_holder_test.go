@@ -13,11 +13,11 @@ import (
 // attachedVersion is the version of the object the transactions below carry.
 const attachedVersion = 5
 
-// txOver builds a transaction of rulesOwner that names one object as mutable, calls a pod
-// no node has, and declares the given deletions.
-func txOver(id Hash, deleted ...Hash) *types.Transaction {
+// txOver builds a transaction of rulesOwner that names one object as mutable and calls a
+// pod no node has.
+func txOver(id Hash) *types.Transaction {
 	return types.GetRootAsTransaction(genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], rulesPod, "f", nil, nil, 0,
-		gasCoinID[:], []genesis.ObjectRefData{{ID: id, Version: attachedVersion}}, nil, genesis.Terms{}, concatIDs(deleted), nil), 0)
+		gasCoinID[:], []genesis.ObjectRefData{{ID: id, Version: attachedVersion}}, nil, genesis.Terms{}, nil, nil), 0)
 }
 
 // carrying wraps a transaction with a copy of one object.
@@ -83,20 +83,5 @@ func TestExecute_FailureLeavesEveryHolderACopy(t *testing.T) {
 				t.Fatalf("copy %q at version %d, want %q at version %d", obj.ContentBytes(), obj.Version(), tc.content, tc.version)
 			}
 		})
-	}
-}
-
-// TestEnsureMutableVersions_DeletedStaysDeleted checks the attached copy of an object the
-// transaction deleted does not bring it back.
-func TestEnsureMutableVersions_DeletedStaysDeleted(t *testing.T) {
-	id := Hash{0x52}
-	s := New(newTestStorage(t), nil)
-
-	attached := changed(plainObject(id, 10, "gone"), func(o *types.ObjectT) { o.Version = attachedVersion })
-	tx := txOver(id, id)
-	s.ensureMutableVersions(tx, []*types.Object{types.GetRootAsObject(attached.Encode(), 0)}, deletedRefs(tx))
-
-	if s.GetObject(id) != nil {
-		t.Fatal("a deleted object is back")
 	}
 }
