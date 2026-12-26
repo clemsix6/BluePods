@@ -171,12 +171,21 @@ func TestLedgerRoundIsNeverTorn(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	requireCutsLeave(t, disk, complete)
+}
+
+// requireCutsLeave restarts a closed storage on its write-ahead log cut at every
+// byte: each cut must leave one of the complete states, and each of them must be
+// reachable.
+func requireCutsLeave(t *testing.T, disk vfs.FS, complete map[string]bool) {
+	t.Helper()
+
 	path, log := readOnlyLog(t, disk)
 	survived := make(map[string]bool)
 	for size := range len(log) + 1 {
 		got := reopenWithLog(t, disk, path, log[:size])
 		if !complete[got] {
-			t.Errorf("log cut at %d of %d bytes leaves a torn round: %q", size, len(log), got)
+			t.Errorf("log cut at %d of %d bytes leaves a torn state: %q", size, len(log), got)
 		}
 		survived[got] = true
 	}

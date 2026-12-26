@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"testing"
+	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
@@ -33,6 +34,16 @@ func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 // bootstrapTestNodeWith is bootstrapTestNode with a chosen initial validator set.
 // Given an empty one, the node produces nothing until its genesis is seeded.
 func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey, validators *consensus.ValidatorSet) (*Node, *storage.Storage) {
+	t.Helper()
+
+	n, db := unstartedTestNode(t, dir, privKey, validators)
+	n.dag.Start()
+
+	return n, db
+}
+
+// unstartedTestNode is bootstrapTestNodeWith up to the moment the DAG is started.
+func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey, validators *consensus.ValidatorSet) (*Node, *storage.Storage) {
 	t.Helper()
 
 	db, err := storage.New(dir)
@@ -72,7 +83,6 @@ func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey,
 	// The coin store the genesis ledger seed writes through. The parameters are
 	// the same allocation the option above carries.
 	n.dag.SetFeeSystem(st, n.feeParams(), nil)
-	n.dag.Start()
 
 	return n, db
 }
@@ -115,6 +125,7 @@ func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindCoin)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 
@@ -237,4 +248,31 @@ func TestSeedGenesisState_TracksReserveCoin(t *testing.T) {
 	if found.Fees != 0 {
 		t.Errorf("reserve coin tracked fees = %d, want 0 (no storage deposit)", found.Fees)
 	}
+}
+
+// TestConsensusWaitsForItsWiring checks a node decides nothing until it is started.
+// A round decided before the fee system is wired would charge no fee on this node,
+// while every other node charges it.
+func TestConsensusWaitsForItsWiring(t *testing.T) {
+	_, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var founder consensus.Hash
+	copy(founder[:], privKey.Public().(ed25519.PublicKey))
+
+	n, db := unstartedTestNode(t, t.TempDir(), privKey, consensus.NewValidatorSet([]consensus.Hash{founder}))
+	defer db.Close()
+	n.seedGenesisState()
+
+	// Several times the idle timeout that makes a founder alone produce, so a loop
+	// already running would have decided its first round.
+	time.Sleep(2 * time.Second)
+	if produced, decided := n.dag.Round(), n.dag.LastCommittedRound(); produced != 0 || decided != 0 {
+		t.Errorf("before it is started, the node produced round %d and decided up to round %d", produced, decided)
+	}
+
+	n.dag.Start()
+	defer n.dag.Close()
+	waitForCommit(t, n.dag, 0, 1)
 }

@@ -580,8 +580,14 @@ func (d *DAG) AddVertex(data []byte) bool {
 	return !quarantined
 }
 
-// SubmitTx adds a transaction to be included in the next vertex.
+// SubmitTx adds a transaction to be included in the next vertex. A listener keeps
+// none: only production takes them out, so they would pile up for as long as it
+// runs.
 func (d *DAG) SubmitTx(tx []byte) {
+	if d.listenerMode {
+		return
+	}
+
 	d.roundMu.Lock()
 	d.pendingTxs = append(d.pendingTxs, tx)
 	d.roundMu.Unlock()
@@ -977,8 +983,9 @@ func (d *DAG) EpochHoldersCount() int {
 	return d.EpochHolders().Len()
 }
 
-// OnEpochTransition sets a callback that fires on epoch boundaries.
-// Used to trigger Rendezvous rebuilding and background scanning.
+// OnEpochTransition sets a callback that fires on epoch boundaries, once the holders
+// of the new epoch are frozen. It runs on the commit path, so it must not block: the
+// node starts there its background scan for the objects that changed holders.
 func (d *DAG) OnEpochTransition(fn func(epoch uint64)) {
 	d.onEpochTransition = fn
 }

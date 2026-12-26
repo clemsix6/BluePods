@@ -341,26 +341,14 @@ func rebuildTransaction(builder *flatbuffers.Builder, tx *types.Transaction) fla
 	return genesis.RebuildTxInBuilder(builder, tx)
 }
 
-// rebuildObject rebuilds an Object in the builder. Every field the schema
-// declares is written: a field left out here would escape the body hash, so a
-// relaying peer could rewrite it and the vertex would keep its identity and its
-// signature, and it would break the BLS quorum proof, which signs every field. TestVertexIdentity_MutationMatrixMatchesSchema holds this in lockstep
-// with types/object.fbs.
+// rebuildObject rebuilds an Object in the builder, every field of the schema
+// included: a field left out here would escape the body hash, so a relaying peer
+// could rewrite it and the vertex would keep its identity and its signature, and it
+// would break the BLS quorum proof, which signs every field.
+// TestVertexIdentity_MutationMatrixMatchesSchema holds this in lockstep with
+// types/object.fbs.
 func rebuildObject(builder *flatbuffers.Builder, obj *types.Object) flatbuffers.UOffsetT {
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version())
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-	types.ObjectAddParentKind(builder, obj.ParentKind())
-
-	return types.ObjectEnd(builder)
+	return obj.UnPack().Pack(builder)
 }
 
 // rebuildQuorumProof rebuilds a QuorumProof in the builder.
