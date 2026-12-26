@@ -164,6 +164,7 @@ func writeFixtureObject(builder *flatbuffers.Builder, n int) flatbuffers.UOffset
 	types.ObjectAddContent(builder, contentVec)
 	types.ObjectAddFees(builder, uint64(500+n))
 	types.ObjectAddParentKind(builder, 1)
+	types.ObjectAddKind(builder, types.ObjectKindDelegation)
 
 	return types.ObjectEnd(builder)
 }
