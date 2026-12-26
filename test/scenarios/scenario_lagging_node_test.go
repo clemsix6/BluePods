@@ -62,14 +62,17 @@ func TestScenarioLaggingNode(t *testing.T) {
 	requireZeroRollback(t, c)
 }
 
-// requireCatchUp cuts the lagging node from the honest ones for lag rounds, runs disturb,
-// brings the node back and fails the test unless it commits every round it missed within
+// requireCatchUp cuts the lagging node from every other for lag rounds, brings it back, runs
+// disturb at once and fails the test unless the node commits every round it missed within
 // lyingBudget.
+//
+// The liar is cut from it too: were it to name a vertex that only the lagging node can
+// serve, the others would wait for that vertex and build nothing to lag behind.
 func requireCatchUp(t *testing.T, c *harness.Cluster, liar *harness.Liar, disturb func()) {
 	t.Helper()
 
 	var others []int
-	for _, n := range c.Alive() {
+	for _, n := range c.Nodes() {
 		if n.Index != laggingIndex {
 			others = append(others, n.Index)
 		}
@@ -79,8 +82,8 @@ func requireCatchUp(t *testing.T, c *harness.Cluster, liar *harness.Liar, distur
 	missed := liar.Round() + lag
 	waitRound(t, liar, missed)
 
-	disturb()
 	c.Heal()
+	disturb()
 
 	requireCommitted(t, c, missed)
 	requireHonestProgress(t, c)
