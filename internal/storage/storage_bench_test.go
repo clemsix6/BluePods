@@ -364,3 +364,36 @@ func BenchmarkSetBatchSync(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkRound compares a round's reads and writes going straight to the
+// storage with the same ones staged and written together.
+func BenchmarkRound(b *testing.B) {
+	const objects = 1000
+	value := make([]byte, 256)
+	keys := make([][]byte, objects)
+	for i := range keys {
+		keys[i] = fmt.Appendf(nil, "o:%032d", i)
+	}
+
+	run := func(b *testing.B, begin, commit func(l *Ledger)) {
+		s, err := New(b.TempDir())
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer s.Close()
+
+		l := s.Ledger()
+		for b.Loop() {
+			begin(l)
+			for _, key := range keys {
+				_, _ = l.Get(key)
+				_ = l.Set(key, value)
+				_, _ = l.Get(key)
+			}
+			commit(l)
+		}
+	}
+
+	b.Run("direct", func(b *testing.B) { run(b, func(*Ledger) {}, func(*Ledger) {}) })
+	b.Run("staged", func(b *testing.B) { run(b, (*Ledger).Begin, (*Ledger).Commit) })
+}
