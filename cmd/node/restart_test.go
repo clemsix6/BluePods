@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +149,49 @@ func TestHoldersSurviveARestart(t *testing.T) {
 	requireSoleHolder(t, restarted, "after the restart")
 	if n := restarted.dag.ValidatorSet().Len(); n != 2 || restarted.dag.Epoch() != epoch {
 		t.Fatalf("restarted with %d validators in epoch %d, want 2 in epoch %d: the test proves nothing", n, restarted.dag.Epoch(), epoch)
+	}
+}
+
+// TestRestart_StopsOnAnUnreadableCommittee cuts the committee a node froze for its epoch,
+// then restarts it: it must refuse to start, and say what is wrong, rather than run the
+// epoch with the holders it could still read.
+func TestRestart_StopsOnAnUnreadableCommittee(t *testing.T) {
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open := func() (*Node, func()) {
+		n, free := newFetchTestNodeAt(t, dir, key)
+		n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, 2
+
+		return n, free
+	}
+
+	n, free := open()
+	if err := n.initConsensus(); err != nil {
+		t.Fatalf("initConsensus: %v", err)
+	}
+	waitForCommit(t, n.dag, 0, n.cfg.EpochLength+1)
+	n.dag.Close()
+
+	holders := []byte("m:epochHolders")
+	frozen, err := n.storage.Get(holders)
+	if err != nil || len(frozen) == 0 {
+		t.Fatalf("setup: no committee on disk: %v", err)
+	}
+	if err := n.storage.Set(holders, frozen[:len(frozen)-1]); err != nil {
+		t.Fatal(err)
+	}
+	free()
+
+	restarted, free := open()
+	defer free()
+	err = restarted.initConsensus()
+	defer restarted.dag.Close()
+	if err == nil || !strings.Contains(err.Error(), "frozen committee is truncated") {
+		t.Fatalf("restart over a committee cut short: error %v", err)
 	}
 }
 

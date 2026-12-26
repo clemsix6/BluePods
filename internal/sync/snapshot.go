@@ -20,7 +20,7 @@ const (
 	// snapshotVersion is the snapshot format version. It changes with every field
 	// a node needs to reach the same state as its peers, so a snapshot missing one
 	// is rejected outright rather than applied with that field empty.
-	snapshotVersion = 17
+	snapshotVersion = 20
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32

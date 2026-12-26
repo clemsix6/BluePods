@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"encoding/binary"
+	"fmt"
 
 	"BluePods/internal/storage"
 )
@@ -129,27 +130,30 @@ func WithSyncedRegimeState(blob []byte) Option {
 			return
 		}
 
-		d.applyRegimeState(blob)
+		d.loadErr = nil // what the local directory held is replaced whole
+		if err := d.applyRegimeState(blob); err != nil {
+			d.loadErr = fmt.Errorf("install the epoch state of the snapshot:\n%w", err)
+		}
 	}
 }
 
 // applyRegimeState decodes and installs the epoch and latch state, replacing whatever
-// restoreEpochState loaded. It adopts the source's committed member set from the blob
+// restoreEpochState loaded, or fails on a committee it cannot read whole. It adopts the source's committed member set from the blob
 // at any epoch, so a node synced past the genesis epoch refreezes the same committee
 // as the network instead of rebuilding a partial set locally.
-func (d *DAG) applyRegimeState(blob []byte) {
+func (d *DAG) applyRegimeState(blob []byte) error {
 	if len(blob) < 17 {
-		return
+		return errHolderRecord
 	}
 
 	d.setCurrentEpoch(binary.BigEndian.Uint64(blob[0:8]))
 	d.strictLatched = blob[8] != 0
 	d.strictStartRound = binary.BigEndian.Uint64(blob[9:17])
 
-	rest := blob[17:]
-	d.epochHolders, rest = readHolderBlob(rest)
-	d.prevEpochHolders, rest = readHolderBlob(rest)
-	d.nextEpochHolders, rest = readHolderBlob(rest)
+	rest, err := d.readCommittees(blob[17:])
+	if err != nil {
+		return err
+	}
 
 	d.producedMembers, rest = readMemberBlob(rest)
 	d.eligibleHolders, rest = readMemberBlob(rest)
@@ -175,6 +179,26 @@ func (d *DAG) applyRegimeState(blob []byte) {
 	// (see WithSyncedRegimeState), strictly before the commit loop or any
 	// other goroutine starts, so there is nothing to race.
 	d.publishEpochMirror()
+
+	return nil
+}
+
+// readCommittees installs the three frozen committees at the head of data and returns
+// the bytes after them.
+func (d *DAG) readCommittees(data []byte) (rest []byte, err error) {
+	if d.epochHolders, data, err = readHolderBlob(data); err != nil {
+		return nil, fmt.Errorf("current epoch:\n%w", err)
+	}
+
+	if d.prevEpochHolders, data, err = readHolderBlob(data); err != nil {
+		return nil, fmt.Errorf("previous epoch:\n%w", err)
+	}
+
+	if d.nextEpochHolders, data, err = readHolderBlob(data); err != nil {
+		return nil, fmt.Errorf("next epoch:\n%w", err)
+	}
+
+	return data, nil
 }
 
 // appendHolderBlob appends a length-prefixed encoded holder snapshot to buf. A nil
@@ -213,24 +237,20 @@ func readMemberBlob(data []byte) (map[Hash]bool, []byte) {
 }
 
 // readHolderBlob reads one length-prefixed holder snapshot and returns it with the
-// remaining bytes. An empty (count-0) snapshot restores as nil, not a non-nil empty
-// set, so an absent snapshot never reads as "resolved with zero holders".
-func readHolderBlob(data []byte) (*ValidatorSet, []byte) {
+// remaining bytes. An empty snapshot restores as nil (see decodeHolderSnapshot); one
+// that is absent or cut short is an error.
+func readHolderBlob(data []byte) (*ValidatorSet, []byte, error) {
 	if len(data) < 4 {
-		return nil, nil
+		return nil, nil, errHolderRecord
 	}
 
-	n := binary.BigEndian.Uint32(data)
+	n := uint64(binary.BigEndian.Uint32(data))
 	data = data[4:]
-	if uint32(len(data)) < n {
-		return nil, nil
+	if uint64(len(data)) < n {
+		return nil, nil, errHolderRecord
 	}
 
-	set := decodeHolderSnapshot(data[:n])
-	rest := data[n:]
-	if set.Len() == 0 {
-		return nil, rest
-	}
+	set, err := decodeHolderSnapshot(data[:n])
 
-	return set, rest
+	return set, data[n:], err
 }
