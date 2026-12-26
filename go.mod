@@ -1,10 +1,11 @@
 module BluePods
 
-go 1.26
+go 1.27
 
-toolchain go1.26.4
+toolchain go1.27.5
 
 require (
+	charm.land/bubbles/v2 v2.1.0
 	charm.land/bubbletea/v2 v2.0.7
 	charm.land/lipgloss/v2 v2.0.3
 	github.com/cockroachdb/pebble v1.1.5
@@ -18,7 +19,6 @@ require (
 )
 
 require (
-	charm.land/bubbles/v2 v2.1.0 // indirect
 	github.com/DataDog/zstd v1.4.5 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
