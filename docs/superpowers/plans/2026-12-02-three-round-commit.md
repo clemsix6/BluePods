@@ -33,6 +33,7 @@
 | Batch | Subject | Spec § | Tasks | Marks | Waits for |
 |---|---|---|---|---|---|
 | 1 | What a node accepts, admissible vertices | 3.1, 3.2, 3.6 | 9 | `review`, complex (opus) | the atomic round write |
+| | A common depth for causal batches | its own spec and plan, `2026-12-26-common-dag-depth.md` | 4 | `review`, complex (opus) | |
 | 2 | Three-round decision rule | 4 | 5 | `review`, complex (opus) | |
 | 3 | Proof by delivery order | 4.7, 8 | 3 | complex (opus) | |
 | 4 | No bootstrap regime, strict production | 3.3-3.5, 3.7, 4.9, 4.10 | 8 | `review`, complex (opus) | the founding committee |
@@ -405,16 +406,18 @@ The merged change removes `WithMinValidators` and `freezeGenesis`, which the fix
 
 ### Task 5.3: Triggers and retry timer (complex)
 
-**Files:** Create `internal/consensus/production_pacing.go` (+ test); Modify `internal/sync/manager.go` (`vertexHistoryRounds` to 300, its comment stating that it must cover the sync buffer at the fastest busy cadence, with no numbers), `dag.go` (`onVertexAdded` triggers production; `shouldTriggerProduction` removed; `produceVertex` consults `productionGate` after `canProduceVertex` and arms one `time.AfterFunc` at `retryAt`, re-armed only to an earlier deadline, stopped in `Close`; `livenessLoop` ticks at `heartbeat` and still processes pending vertices).
+**Files:** Create `internal/consensus/production_pacing.go` (+ test); Modify `dag.go` (`onVertexAdded` triggers production; `shouldTriggerProduction` removed; `produceVertex` consults `productionGate` after `canProduceVertex` and arms one `time.AfterFunc` at `retryAt`, re-armed only to an earlier deadline, stopped in `Close`; `livenessLoop` ticks at `heartbeat` and still processes pending vertices).
 
 - [ ] **Test:** in-process cluster of 4 DAGs wired by an instant in-memory broadcaster (model on any existing multi-DAG test harness in the package; if none exists, a minimal fake `Broadcaster` that calls `AddVertex` on the peers): idle for a bounded wall time, rounds advance at about one per heartbeat; with transactions submitted continuously, rounds per second stay at or below `1/minRoundDelay` and above the idle rate; no node ever produces two vertices for one round; every produced vertex is admissible; with one node's anchor vertices withheld, the others still advance after `anchorTimeout`. Use generous bounds (this is a pacing test, not a benchmark) and `-race`.
 - [ ] **Commit:** `Rounds advance on evidence instead of a fixed tick`. Body: `[-]` fixed-tick production.
 
 ### Task 5.4: A vertex takes a bounded share of the pending transactions (§5.7)
 
-**Files:** Modify `internal/consensus/dag.go` (`takePendingTxs`) (+ test).
+**Files:** Create `internal/consensus/tx_selection.go` (+ test), moving `takePendingTxs` out of `dag.go`.
 
-- [ ] **Test:** pending transactions above the byte budget leave in order over several rounds, none lost or repeated; the produced vertex, with its headers, fits the network's message limit (`internal/network/protocol.go`); one transaction of the largest admitted size still leaves; a failed durable write puts the taken ones back in front of the queue.
+**Produces:** the producer also leaves out, for good, the pending transactions that are past their last epoch, already executed, or unable to pay by its own state. It is a local choice and never a validity rule: a vertex that carries one stays valid, or two nodes at different points of the log would judge it differently.
+
+- [ ] **Test:** an expired, an executed and an unpayable transaction never enter a vertex this node produces, and a vertex of another producer that carries them is stored and committed; pending transactions above the byte budget leave in order over several rounds, none lost or repeated; the produced vertex, with its headers, fits the network's message limit (`internal/network/protocol.go`); one transaction of the largest admitted size still leaves; a failed durable write puts the taken ones back in front of the queue.
 - [ ] **Commit:** `A vertex carries a bounded amount of transactions`. Body: `[!]` a vertex over the network's message limit was stored and never sent, cutting its producer off.
 
 ### Task 5.5: Integration — suite and live scenarios

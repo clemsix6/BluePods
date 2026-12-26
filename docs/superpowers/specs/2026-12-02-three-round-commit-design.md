@@ -332,7 +332,7 @@ Rounds stop being a clock: under load they run up to ten times faster than the t
 
 | Parameter | Value | Decision |
 |---|---|---|
-| `vertexHistoryRounds` (`internal/sync/manager.go:132`) | 100 | **Raised to 300.** It must cover the joiner's sync buffer (`--sync-buffer`, 12 s default, `cmd/node/config.go:113`); at 20 rounds per second that is 240 rounds, and 100 would leave every joiner under load behind a gap. |
+| `vertexHistoryRounds` (`internal/sync/manager.go:132`) | 100 | Removed by the common depth: a snapshot covers every undecided round and the depth below them. |
 | `--epoch-length` default (`cmd/node/config.go:114`) | 1000 | Unchanged by decision: epochs stay counted in rounds, and now last between about 50 s under sustained load and about 8 min idle. |
 | `EpochGraceRounds` (`epoch.go:16`) | 50 | Unchanged; the late-attestation window shrinks to about 2.5 s under load. |
 | `bundleWindow`, `anchorScanSlack` (`anchorbundle.go:17`, `:34`) | 16, 32 | Unchanged: relative to the serving node's own frontier, they cover the three-round lag at any cadence. |
@@ -343,6 +343,8 @@ Rounds stop being a clock: under load they run up to ten times faster than the t
 ### 5.7 Vertex size
 
 `takePendingTxs` puts every pending transaction in one vertex. Past the network's message limit the vertex is stored by its producer and can never be sent, so the producer cites its own vertices alone from then on. A vertex takes pending transactions in order up to a byte budget well under that limit, and the rest waits for the next round. A single transaction always fits, because its size is bounded where it enters the node.
+
+Resending an expired or executed transaction costs its sender nothing, and a producer that includes whatever it receives fills its vertices with it. So production leaves out the transactions that are past their last epoch, already executed, or unable to pay by the producer's own state. This is a local choice and never a validity rule: two nodes at different points of the log would judge such a vertex differently.
 
 ---
 
@@ -427,7 +429,7 @@ Scenarios: `test/scenarios/scenario_consensus_test.go` is extended to assert tha
 
 ## 10. Reported, not fixed
 
-- **History below a snapshot's window.** A validator that publishes an old private chain late sends every node that joined from a snapshot back towards genesis for its parents, one round at a time. If the joiner has already decided past it, nodes with full history apply vertices the joiner leaves out, and their states can differ. The cure for both is a depth common to the whole network, below which no batch reaches and no parent is required, counted from the vertex that names the old one and not from the receiver's position. It also bounds the stored DAG and the list of executed transactions. It is a change of its own, with its own spec. The walk back is confirmed by a test, the difference in state was read in the code.
+- **History below a snapshot's window.** A validator that publishes an old private chain late sends every node that joined from a snapshot back towards genesis for its parents, one round at a time. If the joiner has already decided past it, nodes with full history apply vertices the joiner leaves out, and their states can differ. The cure for both is a depth common to the whole network, below which no batch reaches and no parent is required. It has its own spec, `2026-12-26-common-dag-depth-design.md`, and lands before the three-round rule. The walk back is confirmed by a test, the difference in state was read in the code.
 - **A round wider than a range response.** Past a few hundred validators, or with that many double signatures in one round, a response holds part of a round only, and the request has no way to ask for the rest. It needs a continuation in the message.
 - **Memory of the pending buffer in a large committee.** A share must hold one message of the largest size, so the worst case grows with the number of faulty validators. Bounding the size of a vertex well under the message limit would shrink it.
 - **No cap on the committee.** A committee much larger than the parent limit could not cite its own quorum. Nothing refuses a registration past that size.
