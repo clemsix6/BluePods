@@ -158,7 +158,7 @@ Both are on `main`. They are fixed here, each in its own commit, because the sce
 - Without `--trust-checkpoint`, a join is judged by the founders as epoch 0. Whether that is allowed is decided on the epoch of the snapshot, read before the replay: with short epochs, a join begun in epoch 1 ends in epoch 2. A snapshot past epoch 1 is refused, and the refusal asks for a checkpoint.
 
 - [x] **Test, start:** each row of the table, for a node and for a listener; the four paths give the engine the same epoch length, churn cap and fee schedule, read back from the built engine; each refusal.
-- [ ] **Test, question:** a peer that holds this founder's vertex at round 0; one that holds it only past the first page; one running without round 0; one that has nothing yet; two founders asking each other at the same time, who both start; a peer that lies with a wrong signature or a malformed answer; one that accepts the connection and never answers; another key at the address; no peer at all. The error names the right peer among several. A client submission, a faucet request, a gossiped transaction and a gossiped vertex received during the question sign and write nothing, and a node killed during it starts normally afterwards.
+- [x] **Test, question:** a peer that holds this founder's vertex at round 0; one that holds it only past the first page; one running without round 0; one that has nothing yet; two founders asking each other at the same time, who both start; a peer that lies with a wrong signature or a malformed answer; one that accepts the connection and never answers; another key at the address; no peer at all. The error names the right peer among several. A client submission, a faucet request, a gossiped transaction and a gossiped vertex received during the question sign and write nothing, and a node killed during it starts normally afterwards.
 - [x] **Test, faucet:** without the option, the request is refused with that text, nothing is submitted, and the node's coin keeps its version and balance; with it, the request is served as before.
 - [ ] **Test, validators known to the network layer** (with the merge of `fix/mesh-limits`): the founders before the engine exists, the live validators after it, a founder that left included.
 - [x] **Test, join:** without a checkpoint, a snapshot of epoch 0 and of epoch 1 (accepted, a replay that crosses a boundary included) and of epoch 2 (refused); a snapshot that claims another epoch 0 committee is joined with the founders; one that claims another epoch 1 committee is refused.
@@ -172,12 +172,55 @@ Both are on `main`. They are fixed here, each in its own commit, because the sce
 - In the harness, `test/harness/network.go` writes the file, node 0 is its only founder, and every first joiner pins node 0's checkpoint: a founder alone cannot judge a late joiner when epochs are short. Task 2.3 removes both.
 - `TestScenarioDomains` fails until Task 2.3: it asks for epochs under the minimum of the file.
 
+**2.2b as built:**
+- `cmd/node/founder.go`: `runFound()` calls `answerHoldingNothing()`, starts the network, calls `askOtherFounders(limits)`, and only then builds the engine. `enterMesh()` serves the resume alone.
+- `consensus.VertexAuthor(data)` returns the author and the round of a vertex whose signature verifies, through the engine's own check. Task 3.3 changes that check, so nothing else has to follow in `founder.go`.
+- `network.DecodeWholeVertexRangeResp(data, limit)` refuses an answer that is cut, malformed or too long, where the catch-up reader keeps what it can.
+- A page shorter than the range limit is the end of what a peer holds. If answers are ever cut by size, this rule changes with them.
+- A full page that brings no later round is a refusal.
+- A founder whose address cannot be dialed, but that has a connection open to this node, counts as reached.
+- In `internal/network`, a message received while nobody handles messages is no longer recorded as seen: the same vertex, sent again just after the question, was dropped as a duplicate.
+- With a founder down, the others start about five seconds later: the timeout of the handshake.
+
+### Task 2.2c: Each founder names its owner (§1)
+
+**Files:** Modify `internal/genesis/{founder,network}.go`, `cmd/cli/{main,network}.go`, `test/harness/network.go`, their tests, and the tests that write a founder by hand (`cmd/node`, `internal/consensus`, `internal/sync`).
+
+**Produces:**
+- `Founder.Owner Hex32`, `json:"owner"`, mandatory. `NewFounder(key, owner, address, stake)`. An entry is refused when its owner is missing or is the node key itself, and says why. Two founders may have the same owner.
+- The coin a founder must own at the start is its owner's: `checkFounders` looks the owner up, and `Validators()` sets the reward coin to `GenesisCoinID(f.Owner)`. The node key may have a coin or not.
+- `bpctl network founder --key <file> --owner <pubkey-hex> --quic <addr> --stake <n>`.
+- `bpctl --key <file> pubkey` prints the public key of a wallet without connecting to a node. Before a network exists, nothing else gives it. It refuses a missing `--key`: an ephemeral key would own coins nobody can spend.
+- In the harness, the founder has an owner key of its own, with a starting coin taken out of the reserve, so that the supply does not move.
+
+The owner is not in the validator set yet: nothing reads it after genesis, and the formats of the epoch state and of the snapshot do not move. Staked entry and exit adds it there.
+
+- [ ] **Test:** an entry without owner, and one whose owner is the node key, refused by the command and by the file; a founder whose owner has no coin, refused even when its node key has one; two founders with one owner, accepted, and both rewards reach the one coin with the supply unchanged; the reward of an epoch reaches the owner's coin and leaves the node's untouched; `pubkey` prints the key of the file, creates a missing file, and refuses no file.
+- [ ] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `cmd/cli`, `internal/consensus`, `internal/sync`, `cmd/node`, `test/harness`).
+- [ ] **Commit:** `A founder names the owner of its stake`. Body: `[+]` owner of a founder in the network file (breaking); `[+]` `bpctl pubkey`; `[&]` the rewards of a founder go to its owner's coin.
+
+### Task 2.2d: The birth date of the network (§1)
+
+Same agent as Task 2.2c, in a commit of its own.
+
+**Files:** Modify `internal/genesis/network.go`, `cmd/cli/{main,network}.go`, `test/harness/network.go`, their tests, and the tests that write a network by hand.
+
+**Produces:**
+- `Network.BornAt uint64`, `json:"born_at"`, in milliseconds since the Unix epoch. A file where it is missing or zero is refused, and says so.
+- `bpctl network new [--born-at <date>]`, the date in RFC 3339 form, so that nobody writes seconds in place of milliseconds. Without it, the clock of the machine. The harness writes its own clock.
+
+Nothing in the node reads it.
+
+- [ ] **Test:** a file without the date, and with zero, refused; the command with a date writes exactly that instant, a time zone other than UTC included; without one, a value between the clocks read before and after; a date that does not parse, or before 1970, refused with nothing written.
+- [ ] **Run, expect FAIL → implement → PASS**, the same packages.
+- [ ] **Commit:** `The network file states when the network is born`. Body: `[+]` `born_at`, mandatory in the network file (breaking).
+
 ### Task 2.3: Harness, scenarios and documents (integration)
 
 **Files:** Modify `test/harness/{cluster,setup,node,options,diagnostics}.go` and their tests, the scenarios listed below, `test/TESTING.md`, `docs/WHITEPAPER.md` (sections 5 and 10, bootstrap parts of 11), `README.md`, `.github/workflows/` if a flag appears there. Create `test/scenarios/scenario_founders_test.go`.
 
 **Produces:**
-- `NewCluster` creates the keys, builds the file in process with `internal/genesis`, starts every node at once as a founder with an equal stake, and waits until every node is ready and has committed a round. Node 0 holds the reserve coin; every founder holds its own reward coin. The stake setup, the strict regime wait, `WithoutStakeSetup` and the bootstrap role of node 0 are gone. A file can be built with more founders than nodes started, for the late founder.
+- `NewCluster` creates the keys, builds the file in process with `internal/genesis`, starts every node at once as a founder with an equal stake, and waits until every node is ready and has committed a round. Node 0 holds the reserve coin; every founder has an owner key apart from its own, whose coin receives its rewards. The stake setup, the strict regime wait, `WithoutStakeSetup` and the bootstrap role of node 0 are gone. A file can be built with more founders than nodes started, for the late founder.
 - Until now every scenario went through a sync, a registration and a bond while its cluster formed. What only that passage exercised moves to a scenario written beforehand, on its own branch, that holds before and after this work: a node joins a very young cluster, registers, bonds, enters the committee at a boundary, becomes an anchor, and the quorum needs it once a founder stops. Merge it before removing the passage.
 - `Restart` is the same for every node. `Spawn` is unchanged, with its checkpoint.
 - `TestScenarioFounders`: three of four founders start and commit past the snapshot window; the fourth starts, catches up without a sync and reaches the same fingerprint; a founder restarted on an empty directory is refused and names the flag; the committee of epoch 0 is identical on all nodes after a validator joins during it.
