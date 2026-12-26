@@ -196,17 +196,20 @@ func (d *DAG) applyReparent(txHash Hash, op genesis.DeclaredOp) {
 }
 
 // rewriteBodyOwner rewrites a reparented object's stored body owner bytes,
-// parent kind, and version wherever a copy lives, restoring the invariant
+// parent kind, and version wherever a current copy lives, restoring the invariant
 // that body owner bytes equal the current parent bytes and body version
 // equals the tracker's version for every reader (gas ownership, mutable-ref
 // ownership, GetObject, pod execution, the daemon's attestation collection).
 // It rewrites the consensus-side coin store, where singletons and held
 // copies the ownership checks read live, and fires the state hook for the
-// state-held body. A body absent from either store is a no-op.
+// state-held body. A body absent from either store is a no-op, and so is a stale
+// one, left behind by a node that no longer holds the object.
 func (d *DAG) rewriteBodyOwner(objID Hash, kind byte, parent Hash, version uint64) {
 	if d.coinStore != nil {
 		if data := d.coinStore.GetObject(objID); data != nil {
-			d.coinStore.SetObject(writeObjectOwner(data, parent, kind, version))
+			if moved, ok := types.Reparent(data, parent, kind, version); ok {
+				d.coinStore.SetObject(moved)
+			}
 		}
 	}
 

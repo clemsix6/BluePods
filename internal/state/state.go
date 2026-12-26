@@ -343,8 +343,9 @@ func (s *State) DeleteObject(id [32]byte) {
 
 // ReparentObject rewrites a reparented object's stored body owner bytes,
 // parent kind, and version to the new parent reference and the tracker's
-// already-bumped version, but only for a holder that stores it; a non-holder
-// never held the object, so there is nothing to rewrite. It fires from the
+// already-bumped version, but only where a current copy is stored: a node that
+// never held the object has nothing to rewrite, and one that stopped holding it
+// keeps a stale copy that must not pass for the current one. It fires from the
 // consensus commit loop when a declared reparent settles, keeping the held
 // body's owner and version fields — which GetObject serves, pod execution
 // reads, and the daemon's attestation collection re-derives its hash from —
@@ -356,10 +357,9 @@ func (s *State) ReparentObject(id [32]byte, newKind byte, newParent [32]byte, ve
 		return
 	}
 
-	next := types.GetRootAsObject(data, 0).UnPack()
-	next.Owner, next.ParentKind, next.Version = newParent[:], newKind, version
-
-	s.objects.set(id, next.Encode())
+	if moved, ok := types.Reparent(data, newParent, newKind, version); ok {
+		s.objects.set(id, moved)
+	}
 }
 
 // serializeInput builds the FlatBuffers PodExecuteInput.

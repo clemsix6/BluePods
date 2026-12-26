@@ -82,17 +82,6 @@ func writeCoinBalance(data []byte, newBalance uint64) []byte {
 	return coin.Encode()
 }
 
-// writeObjectOwner returns a copy of an object under a new parent, stamped with
-// the version the tracker already advanced to. The body's owner bytes then equal
-// the tracker's parent, and the copy GetObject serves never falls behind the
-// version a follow-up mutation is checked against.
-func writeObjectOwner(data []byte, newOwner Hash, newParentKind byte, newVersion uint64) []byte {
-	obj := types.GetRootAsObject(data, 0).UnPack()
-	obj.Owner, obj.ParentKind, obj.Version = newOwner[:], newParentKind, newVersion
-
-	return obj.Encode()
-}
-
 // deductCoinFee reads a coin, deducts the fee, and writes back.
 // Returns the actual amount deducted and whether the full fee was covered.
 // If balance < fee, the entire balance is taken and fullyCovered = false.
