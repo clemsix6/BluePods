@@ -31,8 +31,8 @@ type Round struct {
 	State     RoundState               // State says what became of its anchor
 	Clock     int64                    // Clock is the clock its anchor signed, in Unix milliseconds, 0 when unknown
 	FinalAt   int64                    // FinalAt is when this node saw it become final, in Unix milliseconds of its own clock
-	Signed    uint64                   // Signed is the weight of its distinct producers
-	Total     uint64                   // Total is the weight of all the holders of its epoch, 0 when unknown
+	Signed    uint64                   // Signed is the weight of its distinct producers, never above a Total that is known
+	Total     uint64                   // Total is the weight of all the holders of its epoch as last told, 0 when unknown
 	Executed  uint32                   // Executed counts the transactions of its vertices decided and not refused; it claims no success, and may grow once the round is final
 	Refused   uint32                   // Refused counts the transactions of its vertices refused; it may grow once the round is final
 	Vertices  []consensus.StoredVertex // Vertices are its vertices, in the order this node learned them
@@ -41,6 +41,7 @@ type Round struct {
 // roundEntry is a round with what the window files under it.
 type roundEntry struct {
 	Round              // Round is what readers get; Vertices is only appended to, or replaced
+	weight  uint64     // weight adds up the weights of its distinct producers, each as it was first told
 	firstAt int64      // firstAt is the earliest known arrival of a vertex, 0 when none is known
 	decided []*Tx      // decided holds the transactions this round decided, by rank
 	carried []Position // carried locates in order the transactions its vertices hold
@@ -143,6 +144,7 @@ func (w *Window) addVertex(v consensus.StoredVertex) {
 	held := cap(entry.Vertices)
 	entry.Vertices = append(entry.Vertices, v)
 	entry.weigh(v, weighed)
+	entry.arrive(v.At)
 	w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
 
 	if !signed {
@@ -155,16 +157,16 @@ func (w *Window) addVertex(v consensus.StoredVertex) {
 // completeVertex fills what was not known of a recorded vertex. A correction replaces the
 // slice, since readers may hold it. Only what it changes of the round is announced.
 func (w *Window) completeVertex(entry *roundEntry, known int, told consensus.StoredVertex, weighed bool) {
-	v := complete(entry.Vertices[known], told)
-	if v == entry.Vertices[known] {
-		return
-	}
+	signed, total := entry.Signed, entry.Total
+	entry.weigh(told, weighed)
 
-	held, signed, total := cap(entry.Vertices), entry.Signed, entry.Total
-	entry.Vertices = slices.Clone(entry.Vertices)
-	entry.Vertices[known] = v
-	entry.weigh(v, weighed)
-	w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
+	if v := complete(entry.Vertices[known], told); v != entry.Vertices[known] {
+		held := cap(entry.Vertices)
+		entry.Vertices = slices.Clone(entry.Vertices)
+		entry.Vertices[known] = v
+		entry.arrive(v.At)
+		w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
+	}
 
 	if entry.Signed != signed || entry.Total != total {
 		w.draft.addRound(entry.Number)
@@ -208,18 +210,27 @@ func complete(held, told consensus.StoredVertex) consensus.StoredVertex {
 	return held
 }
 
-// weigh adds to the round what a vertex says of its weight and arrival.
+// weigh adds to the round what a vertex says of its weight. The holders may
+// grow between two vertices: the last total told wins, and bounds what signed.
 func (e *roundEntry) weigh(v consensus.StoredVertex, weighed bool) {
 	if !weighed {
-		e.Signed += v.Weight
+		e.weight += v.Weight
 	}
 
-	if e.Total == 0 {
+	if v.Total != 0 {
 		e.Total = v.Total
 	}
 
-	if v.At != 0 && (e.firstAt == 0 || v.At < e.firstAt) {
-		e.firstAt = v.At
+	e.Signed = e.weight
+	if e.Total != 0 {
+		e.Signed = min(e.weight, e.Total)
+	}
+}
+
+// arrive keeps the earliest arrival known of a vertex of the round.
+func (e *roundEntry) arrive(at int64) {
+	if at != 0 && (e.firstAt == 0 || at < e.firstAt) {
+		e.firstAt = at
 	}
 }
 

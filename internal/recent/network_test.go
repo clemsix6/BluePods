@@ -17,20 +17,24 @@ const (
 
 	// networkRounds is the number of rounds each of them decides.
 	networkRounds = 40
+
+	// networkEpoch is the number of rounds of an epoch in those networks.
+	networkEpoch = 15
 )
 
 // network drives a window and its model with the same random events.
 type network struct {
-	rng       *rand.Rand            // rng draws the events; its seed names the network
-	w         *Window               // w is the window under test
-	m         *model                // m is its plain counterpart
-	producers uint64                // producers is the number of validators
-	clock     int64                 // clock is the time, for the network and for the node
-	round     uint64                // round is the last round decided
-	skips     int                   // skips counts the anchors skipped in a row
-	known     []consensus.DecidedTx // known holds the transactions decided
-	waiting   []consensus.Hash      // waiting holds the transactions submitted
-	drawn     uint64                // drawn numbers the transactions
+	rng       *rand.Rand              // rng draws the events; its seed names the network
+	w         *Window                 // w is the window under test
+	m         *model                  // m is its plain counterpart
+	producers uint64                  // producers is the number of validators
+	clock     int64                   // clock is the time, for the network and for the node
+	round     uint64                  // round is the last round decided
+	skips     int                     // skips counts the anchors skipped in a row
+	known     []consensus.DecidedTx   // known holds the transactions decided
+	waiting   []consensus.Hash        // waiting holds the transactions submitted
+	drawn     uint64                  // drawn numbers the transactions
+	holders   *consensus.ValidatorSet // holders is the validator set, replaced as validators register
 }
 
 // newNetwork returns a random network, with bounds that some of them reach.
@@ -58,7 +62,7 @@ func (n *network) chance(count int) bool {
 func (n *network) vertex(round uint64) consensus.StoredVertex {
 	producer := n.rng.Uint64N(n.producers)
 	v := testVertex(round, producer)
-	v.Weight, v.Total, v.At = 1+producer, n.producers*(n.producers+1)/2, n.clock-n.rng.Int64N(500)
+	v.Weight, v.Total, v.At = 1+producer, n.total(), n.clock-n.rng.Int64N(500)
 
 	if n.chance(10) {
 		v.Hash = testHash('w', round<<16|producer)
@@ -71,6 +75,27 @@ func (n *network) vertex(round uint64) consensus.StoredVertex {
 	}
 
 	return v
+}
+
+// total returns the weight of all holders. It grows as validators register, from less than
+// what the producers of a round may weigh together.
+func (n *network) total() uint64 {
+	all := n.producers * (n.producers + 1) / 2
+
+	return all/2 + all*uint64(len(n.m.decided))/networkRounds
+}
+
+// register returns the validator set of the next round, which sometimes grew.
+func (n *network) register() *consensus.ValidatorSet {
+	if n.holders == nil || n.chance(3) {
+		keys := make([]consensus.Hash, len(n.m.decided)+1)
+		for i := range keys {
+			keys[i] = testHash('p', uint64(i))
+		}
+		n.holders = consensus.NewValidatorSet(keys)
+	}
+
+	return n.holders
 }
 
 // store stores vertices around the last decided round, late ones included.
@@ -120,6 +145,7 @@ func (n *network) tx() consensus.DecidedTx {
 func (n *network) decide() {
 	r := committed(n.round + 1)
 	r.Clock, r.At = n.clock-n.rng.Int64N(300), n.clock
+	r.Epoch, r.Holders = r.Round/networkEpoch, n.register()
 	if n.skips < 3 && n.chance(4) {
 		r.Committed, r.Clock = false, 0
 		n.skips++
@@ -211,6 +237,7 @@ func (n *network) compare(t *testing.T, seed uint64) {
 
 	n.compareRounds(t, seed, start)
 	n.compareTxs(t, seed, start)
+	n.compareHolders(t, seed, start)
 
 	for producer := range n.producers {
 		last, signed := n.w.Presence(testHash('p', producer))
@@ -262,6 +289,30 @@ func (n *network) compareRounds(t *testing.T, seed, start uint64) {
 	}
 
 	equal(t, "rounds listed and not expected", len(listed), 0)
+}
+
+// compareHolders checks the set of every epoch, and that the memory counted is that of the
+// rounds and sets held.
+func (n *network) compareHolders(t *testing.T, seed, start uint64) {
+	t.Helper()
+
+	bytes := 0
+	for epoch := n.m.start / networkEpoch; epoch <= n.round/networkEpoch; epoch++ {
+		got, want := n.w.HoldersAt(epoch), n.m.holders(epoch, start)
+		if got != want {
+			t.Fatalf("network %d, round %d: the holders of epoch %d are not the last told", seed, n.round, epoch)
+		}
+		if want != nil {
+			bytes += want.Len() * holderSize
+		}
+	}
+
+	for _, entry := range n.w.ring {
+		if entry != nil {
+			bytes += entry.bytes
+		}
+	}
+	equal(t, "bytes counted", n.w.bytes, bytes)
 }
 
 // compareTxs checks every transaction held: listed, by round, and alone.

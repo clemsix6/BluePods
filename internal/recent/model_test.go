@@ -72,10 +72,17 @@ func (m *model) round(number uint64) Round {
 
 	for _, v := range round.Vertices {
 		weights[v.Producer] = max(weights[v.Producer], v.Weight)
-		round.Total = max(round.Total, v.Total)
 	}
 	for _, weight := range weights {
 		round.Signed += weight
+	}
+	for _, told := range m.vertices {
+		if told.Round == number && told.Total != 0 {
+			round.Total = told.Total
+		}
+	}
+	if round.Total != 0 {
+		round.Signed = min(round.Signed, round.Total)
 	}
 	if with := m.finalizer(number); with != nil {
 		round.FinalWith, round.FinalAt = with.Round, with.At
@@ -98,6 +105,17 @@ func (m *model) round(number uint64) Round {
 	}
 
 	return round
+}
+
+// holders returns the last set told for an epoch, nil when it has no round from a round on.
+func (m *model) holders(epoch, from uint64) *consensus.ValidatorSet {
+	for _, r := range slices.Backward(m.decided) {
+		if r.Epoch == epoch && r.Round >= from {
+			return r.Holders
+		}
+	}
+
+	return nil
 }
 
 // finalizer returns the first committed round above a round, nil when there is none.
