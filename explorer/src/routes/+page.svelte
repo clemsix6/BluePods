@@ -1,9 +1,9 @@
+<script lang="ts">
+  import Overview from '#lib/pages/Overview.svelte';
+</script>
+
 <svelte:head>
   <title>BluePods explorer</title>
 </svelte:head>
 
-<main>
-  <div class="page-head">
-    <h1 class="title">BluePods explorer</h1>
-  </div>
-</main>
+<Overview />

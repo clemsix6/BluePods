@@ -108,7 +108,7 @@ test('a hundred transactions are kept, the newest', () => {
 
 const situations: (Situation | undefined)[] = ['idle', undefined, 'busy'];
 
-test.each(situations)('a snapshot and thirty seconds of updates give the snapshot of the end (%s)', async (situation) => {
+test.each(situations)('thirty seconds of updates lead to the snapshot of the end (%s)', async (situation) => {
   const network = new SampleNetwork({ situation });
   const feed = network.live();
   const first = (await feed.next()).value as Snapshot;

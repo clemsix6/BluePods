@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [
     sveltekit({
       adapter: adapter({ pages: 'dist', fallback: '200.html' }),
+      // Every page then writes the same link the same way, those that open through the fallback included.
+      paths: { relative: false },
       prerender: { crawl: false, entries: [...addresses] },
     }),
   ],

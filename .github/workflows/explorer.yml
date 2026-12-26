@@ -49,3 +49,31 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  browsers:
+    name: ${{ matrix.browser }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: explorer/.nvmrc
+          cache: npm
+          cache-dependency-path: explorer/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Install the browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Tests
+        run: npm run test:browsers -- --project=${{ matrix.browser }}

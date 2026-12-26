@@ -1,7 +1,9 @@
+import { untrack } from 'svelte';
 import { ChainError, codeOf, type ErrorCode } from '../chain/errors.ts';
 import type { Chain, News, Round, Status, Tx, Validator } from '../chain/types.ts';
 import { NodeClock } from './clock.ts';
 import { Memory } from './memory.ts';
+import { Retry } from './retry.ts';
 import { bySecond, type Second } from './seconds.ts';
 import { sleep } from './sleep.ts';
 
@@ -37,9 +39,6 @@ const VALIDATORS_EVERY = 30_000;
 /** Without news for this long, the feed is cut. */
 const SILENCE = 10_000;
 
-/** The waits before each new attempt. The last one repeats. */
-const WAITS = [1_000, 2_000, 4_000, 8_000];
-
 /** How many pages of rounds are asked for, at most, to complete a snapshot. */
 const PAGES = 5;
 
@@ -63,8 +62,7 @@ export class Live {
   #work: AbortController | null = null;
   /** The next step of the screen. */
   #step: ReturnType<typeof setTimeout> | undefined;
-  /** Ends the wait before the next attempt. */
-  #hurry: (() => void) | null = null;
+  readonly #retry = new Retry();
 
   constructor(chain: Chain) {
     this.#chain = chain;
@@ -92,7 +90,8 @@ export class Live {
   start(): () => void {
     const follow = () => (document.hidden ? this.#rest() : this.#wake());
     document.addEventListener('visibilitychange', follow);
-    follow();
+    // An effect may call this. What is read on the way must not make it start again.
+    untrack(follow);
 
     return () => {
       document.removeEventListener('visibilitychange', follow);
@@ -112,7 +111,7 @@ export class Live {
 
   /** Tries again now, when an attempt is being waited for. */
   retry(): void {
-    this.#hurry?.();
+    this.#retry.now();
   }
 
   #wake(): void {
@@ -130,23 +129,19 @@ export class Live {
 
   /** Follows the feed, and starts again each time it is lost. */
   async #keepFollowing(signal: AbortSignal): Promise<void> {
-    for (let failures = 0; !signal.aborted; failures++) {
+    while (!signal.aborted) {
       try {
-        await this.#follow(signal, () => (failures = 0));
+        await this.#follow(signal);
       } catch (error) {
-        if (!signal.aborted) this.#lose(codeOf(error));
+        if (signal.aborted) return;
+        this.#lose(codeOf(error));
+        await this.#retry.wait(signal);
       }
-      if (signal.aborted) return;
-
-      const wait = new AbortController();
-      this.#hurry = () => wait.abort();
-      await sleep(WAITS[Math.min(failures, WAITS.length - 1)], AbortSignal.any([signal, wait.signal]));
-      this.#hurry = null;
     }
   }
 
   /** Records what the feed says until it is lost. */
-  async #follow(work: AbortSignal, onNews: () => void): Promise<void> {
+  async #follow(work: AbortSignal): Promise<void> {
     const feed = this.#chain.live()[Symbol.asyncIterator]();
     const ended = new AbortController();
     const signal = AbortSignal.any([work, ended.signal]);
@@ -165,7 +160,7 @@ export class Live {
       while (true) {
         const news = await nextOf(feed);
         if (signal.aborted) return;
-        onNews();
+        this.#retry.succeeded();
         this.#take(news, signal);
       }
     } finally {
