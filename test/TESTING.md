@@ -412,6 +412,10 @@ by the journal rather than left in `Event.Attrs`.
   `test/scenarios`. The corpus is the record of what the harness proves
   about the system; a feature with no scenario is unverified by
   construction.
+- A new scenario joins the nightly corpus by existing: the workflow takes its
+  list from the test binary, so every scenario's name starts with
+  `TestScenario`. A red night opens an issue, or comments on the open one, and
+  keeps the full logs as an artifact of the run.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.

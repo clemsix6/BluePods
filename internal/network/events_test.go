@@ -7,28 +7,52 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"BluePods/internal/events"
 )
 
+// eventBuffer collects log lines written by a node's goroutines while a test reads
+// them.
+type eventBuffer struct {
+	mu  sync.Mutex   // mu protects buf
+	buf bytes.Buffer // buf holds the lines written so far
+}
+
+// Write appends one log line.
+func (b *eventBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+// String returns everything written so far.
+func (b *eventBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
 // captureEvents swaps the default slog logger for a JSON handler writing into a
 // fresh buffer, restoring the previous default on test cleanup.
-func captureEvents(t *testing.T) *bytes.Buffer {
+func captureEvents(t *testing.T) *eventBuffer {
 	t.Helper()
 
-	var buf bytes.Buffer
+	buf := &eventBuffer{}
 	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 
-	return &buf
+	return buf
 }
 
 // eventsNamed decodes one JSON object per captured line and returns those whose
 // reserved events.Key attribute equals name, in emission order.
-func eventsNamed(t *testing.T, buf *bytes.Buffer, name string) []map[string]any {
+func eventsNamed(t *testing.T, buf *eventBuffer, name string) []map[string]any {
 	t.Helper()
 
 	var out []map[string]any

@@ -5,6 +5,10 @@ on:
     - cron: "0 3 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   corpus:
     runs-on: ubuntu-latest
@@ -43,31 +47,15 @@ jobs:
       - name: Raise UDP buffer limits
         run: sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 
-      # The full 17-scenario corpus, one at a time (the testing guide's rule),
-      # every scenario always attempted: a red does not stop the sweep, the
-      # job fails at the end with the verdict table in the summary.
+      # The full corpus, one scenario at a time (the testing guide's rule). The
+      # list comes from the test binary, so a scenario cannot be left out. Every
+      # scenario is always attempted: a red does not stop the sweep, the job fails
+      # at the end with the verdict table in the summary.
       - name: Run full corpus
         run: |
-          set -u
-          scenarios="
-          TestScenarioBootstrap
-          TestScenarioConsensusBasics
-          TestScenarioObjects
-          TestScenarioFees
-          TestScenarioSponsored
-          TestScenarioStake
-          TestScenarioAggregation
-          TestScenarioJoining
-          TestScenarioJoinLoad
-          TestScenarioChurn
-          TestScenarioStress
-          TestScenarioCrash
-          TestScenarioAnchorCrash
-          TestScenarioEpochs
-          TestScenarioEpochCrash
-          TestScenarioColdRestart.*
-          TestScenarioPartition
-          "
+          set -euo pipefail
+          mkdir -p corpus-logs
+          scenarios=$(go test ./test/scenarios/ -list '^TestScenario' | grep '^TestScenario')
           failed=0
           {
             echo "| Scenario | Duration | Verdict |"
@@ -75,14 +63,42 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           for s in $scenarios; do
             start=$(date +%s)
-            if go test ./test/scenarios/ -run "^${s}\$" -v -count=1 -timeout 30m > "/tmp/${s}.log" 2>&1; then
+            if go test ./test/scenarios/ -run "^${s}\$" -v -count=1 -timeout 30m > "corpus-logs/${s}.log" 2>&1; then
               verdict=green
             else
               verdict=RED
               failed=1
+              echo "$s" >> corpus-logs/red.txt
               echo "=== FAILURE LOG: ${s} ==="
-              tail -100 "/tmp/${s}.log"
+              tail -100 "corpus-logs/${s}.log"
             fi
             echo "| ${s} | $(( $(date +%s) - start ))s | ${verdict} |" >> "$GITHUB_STEP_SUMMARY"
           done
           exit "$failed"
+
+      - name: Keep the logs of a red night
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-logs
+          path: corpus-logs
+
+      # One open issue carries every red night: opening it or commenting on it is
+      # what notifies the repository owner.
+      - name: Report a red night
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Nightly corpus is red
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          red=$(paste -sd ' ' corpus-logs/red.txt 2>/dev/null || true)
+          body="Red: ${red:-the run failed before any verdict}. ${RUN_URL}"
+          issue=$(gh issue list --state open --limit 200 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body" --assignee "$GITHUB_REPOSITORY_OWNER"
+          fi
