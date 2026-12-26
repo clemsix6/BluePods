@@ -16,8 +16,14 @@ import (
 	"time"
 )
 
-// stopDelay bounds how long a browser has to leave once asked to.
-const stopDelay = 10 * time.Second
+const (
+	// stopDelay bounds how long a browser has to leave once asked to.
+	stopDelay = 20 * time.Second
+
+	// outputDelay bounds how long the helpers of a browser that has left may hold its output.
+	// It is shorter than stopDelay: a slow helper costs time and fails nothing.
+	outputDelay = 5 * time.Second
+)
 
 // installations lists, for each browser, where to look for it: the macOS application
 // first, then the command on the PATH. A wrapper script on the PATH of macOS would not pass
@@ -56,16 +62,18 @@ func Open(t *testing.T, name, url string) {
 	}
 
 	// Asked for before the browser starts, so that it is removed after the browser left.
-	args, err := arguments(name, t.TempDir(), url)
+	profile := t.TempDir()
+
+	args, err := arguments(name, profile, url)
 	if err != nil {
 		t.Fatalf("prepare the profile: %v", err)
 	}
 
 	output := &bytes.Buffer{}
 	command := exec.Command(binary, args...)
-	command.Env = environment()
+	command.Env = environment(profile)
 	command.Stdout, command.Stderr = output, output
-	command.WaitDelay = stopDelay
+	command.WaitDelay = outputDelay
 
 	if err := command.Start(); err != nil {
 		t.Fatalf("start %s: %v", name, err)
@@ -111,14 +119,18 @@ func arguments(name, profile, url string) ([]string, error) {
 		"--headless=new", "--no-first-run", "--no-default-browser-check",
 		// Neither the keychain of the person nor their password manager is touched.
 		"--use-mock-keychain", "--password-store=basic",
+		// The built-in extensions have processes of their own, which outlive the browser.
+		"--disable-extensions", "--disable-component-extensions-with-background-pages",
 		"--user-data-dir=" + profile, url,
 	}, nil
 }
 
 // environment is that of the test, without what a test runner injects into the processes it
-// starts: a browser may refuse to run with a library it did not load itself.
-func environment() []string {
-	var kept []string
+// starts: a browser may refuse to run with a library it did not load itself. It also keeps
+// the crash reporters away from the person's own folders, which Chrome uses for that
+// whatever the profile.
+func environment(profile string) []string {
+	kept := []string{"BREAKPAD_DUMP_LOCATION=" + profile, "MOZ_CRASHREPORTER_DISABLE=1"}
 
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "DYLD_INSERT_LIBRARIES=") {
