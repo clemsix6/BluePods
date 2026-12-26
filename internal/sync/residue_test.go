@@ -8,6 +8,7 @@ import (
 	"BluePods/internal/consensus"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
+	"BluePods/internal/types"
 )
 
 // snapshotOf serializes the state a source node holds, the way it serves it to a
@@ -48,7 +49,13 @@ func TestSnapshotReplacesARefusedJoin(t *testing.T) {
 	validator, delegator := [32]byte{1}, [32]byte{2}
 	kept, withdrawn := [32]byte{0x10}, [32]byte{0x20}
 
-	position := buildTestObject(withdrawn, 1, append(validator[:], 9, 0, 0, 0, 0, 0, 0, 0))
+	position := (&types.ObjectT{
+		Id:      withdrawn[:],
+		Version: 1,
+		Owner:   delegator[:],
+		Content: append(validator[:], 9, 0, 0, 0, 0, 0, 0, 0),
+		Kind:    types.ObjectKindDelegation,
+	}).Encode()
 	first := snapshotOf(t, 5, buildTestObject(kept, 1, []byte("old")), position)
 	second := snapshotOf(t, 9, buildTestObject(kept, 2, []byte("new")))
 

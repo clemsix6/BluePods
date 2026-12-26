@@ -54,6 +54,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 
 	db := newTestStorage(t)
 	st := state.New(db, pool)
+	st.SetSystemPod(pod)
 	validators, vs := newTestValidatorSet(3)
 
 	dag := New(db, vs, &mockBroadcaster{}, pod, 0, validators[0].privKey, st)
@@ -95,10 +96,14 @@ func (r *commitRig) store(data []byte) {
 }
 
 // commit runs one attested transaction through the commit path and returns its verdict.
+// It holds the commit lock as the commit loop does, since the node's own loop is running.
 func (r *commitRig) commit(t *testing.T, atx []byte) CommittedTx {
 	t.Helper()
 
+	r.dag.commitMu.Lock()
 	split := r.dag.executeTx(types.GetRootAsAttestedTransaction(atx, 0), 1, Hash{}, nil, Hash{})
+	r.dag.commitMu.Unlock()
+
 	r.pooled += split.Epoch
 
 	select {

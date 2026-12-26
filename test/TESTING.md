@@ -354,7 +354,13 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
+`bls_pop_invalid`, `stake_rejected`.
+
+`stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
+`undelegate` the protocol refused, for want of funds or of a known validator for
+instance. Moving stake is all such a transaction does, so it fails whole: no
+stake event is emitted, no object version advances, and only the fee is taken.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,

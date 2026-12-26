@@ -1,12 +1,6 @@
 package genesis
 
-import (
-	"encoding/binary"
-
-	flatbuffers "github.com/google/flatbuffers/go"
-
-	"BluePods/internal/types"
-)
+import "BluePods/internal/types"
 
 // InitialState is the ledger a network starts from, written directly (no transactions).
 type InitialState struct {
@@ -34,25 +28,15 @@ func (n *Network) InitialState() InitialState {
 	return is
 }
 
-// buildGenesisCoin serializes a singleton Coin object owned by owner with the
-// given little-endian balance and no locked storage deposit.
+// buildGenesisCoin serializes a singleton coin owned by owner with no locked
+// storage deposit.
 func buildGenesisCoin(coinID, owner [32]byte, balance uint64) []byte {
-	content := make([]byte, 8)
-	binary.LittleEndian.PutUint64(content, balance)
+	coin := types.ObjectT{
+		Id:      coinID[:],
+		Owner:   owner[:],
+		Content: types.CoinContent(balance),
+		Kind:    types.ObjectKindCoin,
+	}
 
-	b := flatbuffers.NewBuilder(256)
-	idVec := b.CreateByteVector(coinID[:])
-	ownerVec := b.CreateByteVector(owner[:])
-	contentVec := b.CreateByteVector(content)
-
-	types.ObjectStart(b)
-	types.ObjectAddId(b, idVec)
-	types.ObjectAddVersion(b, 0)
-	types.ObjectAddOwner(b, ownerVec)
-	types.ObjectAddReplication(b, 0)
-	types.ObjectAddContent(b, contentVec)
-	types.ObjectAddFees(b, 0)
-	b.Finish(types.ObjectEnd(b))
-
-	return b.FinishedBytes()
+	return coin.Encode()
 }

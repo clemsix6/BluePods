@@ -1,6 +1,6 @@
 use pod_sdk::{
-    borsh::BorshSerialize, Context, ExecuteResult, UpdatedObject, CreatedObject,
-    ERR_INVALID_ARGS, ERR_MISSING_OBJECT,
+    borsh::BorshSerialize, Context, ExecuteResult, ObjectKind, UpdatedObject, CreatedObject,
+    ERR_INVALID_ARGS,
 };
 
 use super::Args;
@@ -24,14 +24,9 @@ pub fn execute(ctx: &Context) -> ExecuteResult {
         None => return ExecuteResult::err(ERR_INVALID_ARGS),
     };
 
-    let source: Coin = match ctx.object(0) {
-        Some(c) => c,
-        None => return ExecuteResult::err(ERR_MISSING_OBJECT),
-    };
-
-    let source_meta = match ctx.object_meta(0) {
-        Some(m) => m,
-        None => return ExecuteResult::err(ERR_MISSING_OBJECT),
+    let (source, source_meta) = match Coin::read(ctx, 0) {
+        Ok(coin) => coin,
+        Err(code) => return ExecuteResult::err(code),
     };
 
     // Check balance
@@ -64,6 +59,7 @@ pub fn execute(ctx: &Context) -> ExecuteResult {
         .with_created(CreatedObject {
             owner: args.new_owner,
             replication: 0,
+            kind: ObjectKind::Coin,
             content: new_content,
         })
 }
