@@ -118,7 +118,9 @@ func (d *Daemon) BuildATX(rawTx []byte, results []attestationResult) []byte {
 	return builder.FinishedBytes()
 }
 
-// rebuildObject copies an Object FlatBuffer into the builder.
+// rebuildObject copies an Object FlatBuffer into the builder. Every field the
+// schema declares is copied: the holders sign all of them, so a field left out
+// here would invalidate the proof collected for the object.
 func rebuildObject(builder *flatbuffers.Builder, objData []byte) flatbuffers.UOffsetT {
 	obj := types.GetRootAsObject(objData, 0)
 
@@ -133,6 +135,7 @@ func rebuildObject(builder *flatbuffers.Builder, objData []byte) flatbuffers.UOf
 	types.ObjectAddReplication(builder, obj.Replication())
 	types.ObjectAddContent(builder, contentVec)
 	types.ObjectAddFees(builder, obj.Fees())
+	types.ObjectAddParentKind(builder, obj.ParentKind())
 
 	return types.ObjectEnd(builder)
 }

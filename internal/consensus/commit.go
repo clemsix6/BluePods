@@ -691,20 +691,38 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// object creation, fees, and validator changes are never applied twice. The
 	// hash covers the mutable refs (with versions), so a legitimate retry against a
 	// newer version has a different hash and is not blocked.
-	if txCommit, ok := txCommitHash(tx); ok {
-		if d.tracker.wasCommitted(txCommit) {
-			logger.Debug("duplicate tx skipped", "func", funcName)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
-			return FeeSplit{}
-		}
-
-		d.tracker.markCommitted(txCommit)
+	txCommit, hashed := txCommitHash(tx)
+	if hashed && d.tracker.wasCommitted(txCommit) {
+		logger.Debug("duplicate tx skipped", "func", funcName)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		return FeeSplit{}
 	}
 
 	// The versions are only checked here. They advance once every check a node can
 	// make without executing has passed: advancing them earlier would let anyone
 	// invalidate an object they do not own by naming it in a doomed transaction.
-	if !d.tracker.checkVersions(tx) {
+	current := d.tracker.checkVersions(tx)
+
+	// The attached copies are what the pod executes on, so they must be the
+	// replicated objects the transaction names, under the proofs verified above.
+	// Like a proof failure, a mismatch is a defect of the wrapper, which the sender
+	// never signed: anyone can wrap a transaction badly, so it returns before the
+	// hash is recorded and leaves the sender free to submit it again. A version
+	// conflict comes from the signed transaction itself and keeps its own verdict.
+	if current {
+		if err := d.checkAttachedObjects(atx, tx); err != nil {
+			logger.Warn("attached objects rejected", "func", funcName, "error", err)
+			d.emitTransaction(tx, false, FailAuth)
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+			return FeeSplit{}
+		}
+	}
+
+	if hashed {
+		d.tracker.markCommitted(txCommit)
+	}
+
+	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
@@ -849,11 +867,12 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // the object the pod creates. When the transaction is refused or its execution
 // fails no object is created, so nothing locks the withheld storage: pooling it
 // like the consumed portion keeps the full debited fee accounted, so the supply
-// identity does not leak the storage component in the deflationary direction. The
-// verdict is network-uniform: a created-object transaction's declared replication forces
-// every validator to execute it, and its pod input is the attested transaction
-// plus the singleton gas coin every node debited identically, so the pod's
-// success or failure is the same on every node.
+// identity does not leak the storage component in the deflationary direction.
+//
+// The verdict must be the same on every node. A transaction that creates objects is
+// executed by all of them, on singletons they all hold and on the attached copies of
+// everything else: checkAttachedObjects refuses one that names a replicated object
+// without attaching it, which its holders alone could hand to the pod.
 func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	split.Total = safeAdd(split.Total, storage)
 	split.Epoch = safeAdd(split.Epoch, storage)

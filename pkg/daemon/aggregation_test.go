@@ -62,8 +62,7 @@ func newMockHolder(t *testing.T, objData []byte, negate bool) *mockHolder {
 			return nil, nil
 		}
 
-		req, err := attest.DecodeRequest(data)
-		if err != nil {
+		if _, err := attest.DecodeRequest(data); err != nil {
 			return nil, err
 		}
 
@@ -74,7 +73,7 @@ func newMockHolder(t *testing.T, objData []byte, negate bool) *mockHolder {
 		}
 
 		obj := types.GetRootAsObject(h.objData, 0)
-		hash := attest.ComputeObjectHash(obj.ContentBytes(), req.Version, obj.OwnerBytes())
+		hash := attest.ComputeObjectHash(obj)
 
 		return attest.EncodePositiveResponse(&attest.PositiveResponse{
 			Hash:      hash,

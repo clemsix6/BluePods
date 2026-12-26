@@ -343,9 +343,17 @@ without joining the validator set: an unproven key admitted into the attestation
 aggregate is forgeable by whoever chose it, and a validator without a key would be
 elected to hold objects it can never attest.
 
+`proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
+or attached objects that are not exactly the replicated objects the transaction
+names, in reference order, each under its own proof. The sender does not sign the
+wrapper, so nothing is charged and the hash is not recorded: the same transaction
+can commit later under an honest wrapper, and a journal then holds two
+`tx.committed` events for it.
+
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, or an operation list past its bound. Client
+`created_objects_replication`, an operation list past its bound, or references
+that are too many, malformed, or repeated. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
