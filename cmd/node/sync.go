@@ -73,9 +73,6 @@ func (n *Node) runValidator() error {
 	// Connect to existing validators from snapshot to form mesh network
 	n.connectToExistingValidators()
 
-	// Start processing committed transactions
-	go n.processCommitted()
-
 	// Register as validator by sending raw tx to bootstrap
 	if err := n.registerAsValidator(); err != nil {
 		return fmt.Errorf("register validator:\n%w", err)
@@ -122,9 +119,6 @@ func (n *Node) runListener() error {
 	if err := n.performSync(peer, false); err != nil {
 		return fmt.Errorf("sync failed:\n%w", err)
 	}
-
-	// Process committed transactions
-	go n.processCommitted()
 
 	return n.serve()
 }
@@ -309,6 +303,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (synced-listener construction site). A listener
 	// commits the ordered log too, so it needs active recovery for liveness.
@@ -369,6 +364,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (synced-validator construction site).
 	n.dag.SetVertexFetcher(n.newVertexFetcher())
