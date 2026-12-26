@@ -42,4 +42,16 @@ func TestScenarioSkippedRounds(t *testing.T) {
 		}
 		requireZeroRollback(t, c)
 	})
+
+	// Half of its votes are missing for as long as it wishes, and it is never absent long
+	// enough to be counted out.
+	t.Run("every_other_round", func(t *testing.T) {
+		c := harness.NewCluster(t, lyingScenarioSize)
+		liar := c.Impersonate(liarIndex)
+		requireTrusted(t, c, liar)
+
+		liar.SkipAfterEach(1)
+		requireHonestProgress(t, c)
+		requireZeroRollback(t, c)
+	})
 }

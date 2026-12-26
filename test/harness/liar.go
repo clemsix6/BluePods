@@ -49,7 +49,8 @@ type Liar struct {
 	round  uint64            // round is the highest round heard
 	anchor anchor            // anchor is the one of the last vertex heard at that round
 	clock  uint64            // clock is the last timestamp signed, never signed twice
-	spoken uint64            // spoken is the last round it signed an expected vertex for
+	spoken uint64            // spoken is the last round it signed an expected vertex for, or skipped
+	gap    uint64            // gap is how many rounds it skips after each vertex it signs
 	graft  *graft            // graft is the lie waiting for the next expected vertex, if any
 }
 
@@ -239,7 +240,7 @@ func (l *Liar) nextRound() (round uint64, parents []Link, pending *graft) {
 		return 0, nil, nil
 	}
 
-	l.spoken, pending, l.graft = below+1, l.graft, nil
+	l.spoken, pending, l.graft = below+1+l.gap, l.graft, nil
 
 	return below + 1, append([]Link{}, l.heard[below]...), pending
 }

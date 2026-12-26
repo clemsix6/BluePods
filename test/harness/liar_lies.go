@@ -36,6 +36,15 @@ func (l *Liar) Skip(rounds uint64) {
 	l.spoken += rounds
 }
 
+// SkipAfterEach makes the Liar sign nothing for that many rounds after each vertex every
+// node expects from it, from now on.
+func (l *Liar) SkipAfterEach(rounds uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.gap = rounds
+}
+
 // Round returns the highest round heard from an honest node.
 func (l *Liar) Round() uint64 {
 	l.mu.Lock()
