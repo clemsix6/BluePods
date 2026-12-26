@@ -40,17 +40,19 @@ const (
 	largestVertex = 8 << 20
 )
 
-// requireTrusted fails the test unless every honest node takes the liar for the validator it
-// replaces, and the cluster is healthy with it: only then does what follows measure the
-// lies. It returns the time the honest nodes need for lyingProgress rounds.
+// requireTrusted fails the test unless every honest node takes what the liar signs from now
+// on for the word of the validator it replaces, and the cluster is healthy with it: only
+// then does an attack measure a lie. It returns the time the honest nodes need for
+// lyingProgress rounds.
 func requireTrusted(t *testing.T, c *harness.Cluster, liar *harness.Liar) time.Duration {
 	t.Helper()
 
 	replaced := c.Node(liarIndex).Journal().Events("consensus.vertex.produced")
 	last, _ := replaced[len(replaced)-1].Attrs["round"].(float64)
+	next := max(uint64(last), liar.Round()) + 1
 
 	requireNoErr(t, c.WaitAll(stepCtx(t), "consensus.vertex.received",
-		harness.Attr("producer", hexID(liar.Pubkey())), harness.AttrGE("round", uint64(last)+1)))
+		harness.Attr("producer", hexID(liar.Pubkey())), harness.AttrGE("round", next)))
 
 	return requireHonestProgress(t, c)
 }

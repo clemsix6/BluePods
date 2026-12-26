@@ -221,12 +221,17 @@ func (l *Liar) speak() {
 	}
 
 	v := l.sign(round, parents...)
-	l.hear(v.Data)
 	l.broadcast(v)
 
-	if pending != nil {
-		pending.tied <- v
+	// What comes next names this vertex, unless it carries a graft: were the lie refused,
+	// every later vertex would be refused with it, and the Liar silent from then on. If the
+	// nodes accept it, they send it back like any other.
+	if pending == nil {
+		l.hear(v.Data)
+		return
 	}
+
+	pending.tied <- v
 }
 
 // nextRound returns the round to sign an expected vertex for, with its parents and the

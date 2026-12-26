@@ -113,5 +113,8 @@ func TestScenarioLyingValidator(t *testing.T) {
 		requireHonestProgress(t, c)
 	})
 
+	// A lie that had silenced the liar would have left the ones after it unheard.
+	t.Run("is_still_heard", func(t *testing.T) { requireTrusted(t, c, liar) })
+
 	requireZeroRollback(t, c)
 }
