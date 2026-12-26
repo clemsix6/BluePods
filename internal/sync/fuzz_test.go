@@ -8,9 +8,11 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/network"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 	"BluePods/test/fuzzguard"
 )
 
@@ -25,24 +27,6 @@ func fuzzStorage(f *testing.F) *storage.Storage {
 	f.Cleanup(func() { db.Close() })
 
 	return db
-}
-
-// FuzzSnapshotRequest checks what any client can send: a request with no known tag
-// is tried as a snapshot request before anything else is known about it.
-func FuzzSnapshotRequest(f *testing.F) {
-	manager := NewSnapshotManager(fuzzStorage(f), nil)
-
-	f.Add([]byte{})
-	f.Add([]byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0})
-	f.Add(buildSnapshotRequest(1))
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		fuzzguard.Bounded(t, data, func() {
-			if IsSnapshotRequest(data) {
-				_, _ = HandleSnapshotRequest(data, manager)
-			}
-		})
-	})
 }
 
 // FuzzBufferedVertex checks the buffer that keeps gossiped vertices, unread, while
@@ -77,23 +61,20 @@ func FuzzSnapshotResponse(f *testing.F) {
 	if err != nil {
 		f.Fatalf("compress: %v", err)
 	}
-	f.Add(buildSnapshotResponse(1, compressed))
+	f.Add(append([]byte{network.MsgTagGetSnapshotResp}, compressed...))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		requestID.Store(0)
-
 		_, _ = RequestSnapshot(answer(data))
 	})
 }
 
 // reseal gives a snapshot the checksum of its own content, as its sender can. It
-// reports whether the buffer is readable enough.
-func reseal(data []byte) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
+// reports whether the result is still well formed: in a buffer whose fields share
+// bytes, writing the checksum can break another.
+func reseal(data []byte) bool {
+	if validation.VerifySnapshot(data) != nil {
+		return false
+	}
 
 	s := types.GetRootAsSnapshot(data, 0)
 	objects := make([]objectEntry, s.ObjectsLength())
@@ -113,7 +94,7 @@ func reseal(data []byte) (ok bool) {
 		domains, extractSignatures(s), s.TotalSupply(), s.CoinsTotal(), s.IssuanceRateMicro(), s.EpochStateBytes())
 	copy(s.ChecksumBytes(), sum[:])
 
-	return true
+	return validation.VerifySnapshot(data) == nil
 }
 
 // snapshotVectors are the vtable slots of a snapshot's lists of tables.
@@ -141,17 +122,20 @@ func FuzzApplySnapshot(f *testing.F) {
 	db := fuzzStorage(f)
 
 	object := [32]byte{0x01}
-	if err := db.Set(object[:], []byte("object")); err != nil {
+	if err := db.Set(object[:], buildTestObject(object, 1, []byte("content"))); err != nil {
 		f.Fatalf("store object: %v", err)
 	}
 
 	snapshot, err := CreateSnapshot(db, 3,
 		[]*consensus.ValidatorInfo{{Pubkey: consensus.Hash{0x02}, QUICAddr: "127.0.0.1:1"}},
-		[]consensus.VertexEntry{{Round: 1, Data: []byte("vertex")}},
+		[]consensus.VertexEntry{{Round: 1, Data: buildTestVertex(1)}},
 		[]consensus.ObjectTrackerEntry{{ID: object, Version: 1}},
 		[]state.DomainEntry{{Name: "name", ObjectID: object}}, 10, 10, 0, make([]byte, 17))
 	if err != nil {
 		f.Fatalf("create snapshot: %v", err)
+	}
+	if _, err := ApplySnapshot(db, snapshot); err != nil {
+		f.Fatalf("the genuine snapshot is refused, so nothing past the first check is exercised: %v", err)
 	}
 
 	f.Add([]byte{})

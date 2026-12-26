@@ -62,8 +62,6 @@ func FuzzRequest(f *testing.F) {
 				_, _ = n.attHandler.HandleRequest(nil, data)
 			case network.IsClientMessage(data):
 				_, _ = n.handleClientMessage(data)
-			case sync.IsSnapshotRequest(data):
-				_, _ = sync.HandleSnapshotRequest(data, n.snapManager)
 			}
 		})
 	})

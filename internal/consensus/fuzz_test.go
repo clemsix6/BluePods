@@ -11,6 +11,7 @@ import (
 	"BluePods/internal/genesis"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 	"BluePods/test/fuzzguard"
 )
 
@@ -105,21 +106,22 @@ func (r *fuzzRig) seeds() [][]byte {
 }
 
 // commit runs one attested transaction through the commit path of a node, exactly
-// when a vertex could have carried it there: its body must survive the rebuild the
-// vertex body hash runs, which is the only gate that opens every field.
-func (r *fuzzRig) commit(data []byte) bool {
-	if _, ok := r.dag.tryRebuildAttestedTx(flatbuffers.NewBuilder(1024), data); !ok {
-		return false
+// when a vertex could have carried it there: ingress and gossip both verify the
+// structure of what they let in, and nothing past them checks it again.
+func (r *fuzzRig) commit(data []byte) {
+	if validation.VerifyAttestedTx(data) != nil {
+		return
 	}
 
 	atx := types.GetRootAsAttestedTransaction(data, 0)
 	r.counter++
 	binary.LittleEndian.PutUint64(padded(atx.Transaction(nil).HashBytes()), r.counter)
+	if validation.VerifyAttestedTx(data) != nil {
+		return
+	}
 
 	r.reset()
 	r.dag.executeTx(atx, 1, r.known.pubKey, nil, Hash{0x01})
-
-	return true
 }
 
 // padded returns b when it can hold a counter, or a scratch buffer.
@@ -136,7 +138,10 @@ func padded(b []byte) []byte {
 // transaction stops the whole network at once.
 func FuzzCommitTransaction(f *testing.F) {
 	r := newFuzzRig(f)
-	for _, seed := range r.seeds() {
+	for i, seed := range r.seeds() {
+		if err := validation.VerifyAttestedTx(seed); err != nil {
+			f.Fatalf("seed %d never reaches the commit path: %v", i, err)
+		}
 		f.Add(seed)
 	}
 
@@ -190,23 +195,27 @@ func danglingParents(data []byte) []byte {
 
 // reseal gives a vertex the producer, hashes and signature that make its content
 // authentic, as a hostile validator can for any content. It reports whether the
-// buffer is readable enough to be signed.
-func (r *fuzzRig) reseal(data []byte) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
+// result is still well formed: in a buffer whose fields share bytes, writing one of
+// them can break another.
+func (r *fuzzRig) reseal(data []byte) bool {
+	if validation.VerifyVertex(data) != nil {
+		return false
+	}
 
 	v := types.GetRootAsVertex(data, 0)
+	bodyField, hashField, signature := v.BodyHashBytes(), v.HashBytes(), v.SignatureBytes()
+
 	copy(v.ProducerBytes(), r.known.pubKey[:])
+	if validation.VerifyVertex(data) != nil {
+		return false
+	}
 
 	identity, body := vertexIdentity(v)
-	copy(v.BodyHashBytes(), body[:])
-	copy(v.HashBytes(), identity[:])
-	copy(v.SignatureBytes(), ed25519.Sign(r.known.privKey, identity[:]))
+	copy(bodyField, body[:])
+	copy(hashField, identity[:])
+	copy(signature, ed25519.Sign(r.known.privKey, identity[:]))
 
-	return true
+	return validation.VerifyVertex(data) == nil
 }
 
 // receive feeds a vertex to the node and then does what the node's loops do with
@@ -220,8 +229,10 @@ func (r *fuzzRig) receive(data []byte) {
 	r.dag.pendingParentSnapshot()
 	r.dag.processPendingVertices()
 
-	if hash, _, ok := VertexIdentity(data); ok && r.dag.store.has(hash) {
-		r.dag.processTransactions(r.dag.store.get(hash), hash, 1, nil)
+	if validation.VerifyVertex(data) == nil {
+		if hash, _, ok := VertexIdentity(data); ok && r.dag.store.has(hash) {
+			r.dag.processTransactions(r.dag.store.get(hash), hash, 1, nil)
+		}
 	}
 
 	r.dag.pendingMu.Lock()
@@ -240,8 +251,12 @@ func FuzzReceiveVertex(f *testing.F) {
 	f.Add([]byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0})
 	f.Add(danglingParents(r.vertex(stranger.pubKey)))
 	f.Add(r.vertex(stranger.pubKey))
-	for _, atx := range r.seeds() {
-		f.Add(r.vertex(r.known.pubKey, atx))
+	for i, atx := range r.seeds() {
+		seed := r.vertex(r.known.pubKey, atx)
+		if !r.reseal(append([]byte{}, seed...)) {
+			f.Fatalf("seed %d cannot be signed, so nothing past the structure check is exercised", i)
+		}
+		f.Add(seed)
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {

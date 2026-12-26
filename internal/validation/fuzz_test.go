@@ -13,10 +13,15 @@ import (
 )
 
 // fuzzTx builds a raw transaction with room for the hash and signature resign
-// fills in.
+// fills in. One that names no function calls no pod: it carries declared operations.
 func fuzzTx(sender ed25519.PublicKey, function string, args, deleted []byte, replication []uint16, refs []genesis.ObjectRefData, ops []genesis.DeclaredOp) []byte {
+	var pod [32]byte
+	if function != "" {
+		pod[0] = 0x01
+	}
+
 	builder := flatbuffers.NewBuilder(1024)
-	builder.Finish(genesis.BuildTxTableSponsored(builder, sender, [32]byte{0x01}, function, args, replication,
+	builder.Finish(genesis.BuildTxTableSponsored(builder, sender, pod, function, args, replication,
 		1000, make([]byte, 32), [32]byte{}, make([]byte, ed25519.SignatureSize), refs, refs[:0],
 		genesis.Sponsorship{}, nil, deleted, ops))
 
@@ -24,23 +29,26 @@ func fuzzTx(sender ed25519.PublicKey, function string, args, deleted []byte, rep
 }
 
 // resign makes a transaction authentic for its own content, as any client can. It
-// reports whether the buffer is readable enough to be signed.
-func resign(data []byte, key ed25519.PrivateKey) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
+// reports whether the result is still well formed: in a buffer whose fields share
+// bytes, writing one of them can break another.
+func resign(data []byte, key ed25519.PrivateKey) bool {
+	if VerifyTx(data) != nil {
+		return false
+	}
 
 	tx := types.GetRootAsTransaction(data, 0)
 	sender, hashField, signature := tx.SenderBytes(), tx.HashBytes(), tx.SignatureBytes()
+
 	copy(sender, key.Public().(ed25519.PublicKey))
+	if VerifyTx(data) != nil {
+		return false
+	}
 
 	hash := blake3.Sum256(rebuildUnsignedTx(tx))
 	copy(hashField, hash[:])
 	copy(signature, ed25519.Sign(key, hash[:]))
 
-	return true
+	return VerifyTx(data) == nil
 }
 
 // FuzzValidateTx checks a client's raw transaction. Ingress recovers from a
@@ -55,9 +63,16 @@ func FuzzValidateTx(f *testing.F) {
 
 	f.Add([]byte{})
 	f.Add([]byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0})
-	f.Add(fuzzTx(pub, "split", []byte{1, 2, 3}, nil, []uint16{0, 5}, refs, nil))
-	f.Add(fuzzTx(pub, "delete", nil, make([]byte, 32), nil, refs, nil))
-	f.Add(fuzzTx(pub, "", nil, nil, nil, refs, []genesis.DeclaredOp{op}))
+	for _, seed := range [][]byte{
+		fuzzTx(pub, "split", []byte{1, 2, 3}, nil, []uint16{0, 5}, refs, nil),
+		fuzzTx(pub, "delete", nil, make([]byte, 32), nil, refs, nil),
+		fuzzTx(pub, "", nil, nil, nil, refs, []genesis.DeclaredOp{op}),
+	} {
+		if signed := append([]byte{}, seed...); !resign(signed, key) || ValidateTx(signed) != nil {
+			f.Fatal("a genuine transaction is refused, so nothing past the first check is exercised")
+		}
+		f.Add(seed)
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzzguard.Bounded(t, data, func() { admit(data) })
