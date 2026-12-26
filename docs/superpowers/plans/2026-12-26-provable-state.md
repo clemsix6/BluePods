@@ -73,17 +73,19 @@ func (t StoredTree) Update(src LeafSource, changed [][32]byte) (StoredTree, erro
 func (t StoredTree) Root() [32]byte
 func (t StoredTree) Under(src LeafSource, p Prefix) (Subtree, error)
 func SubtreeRoot(p Prefix, leaves []StoredLeaf) ([32]byte, error)
-func FoldChildren(children [16]Subtree) [32]byte
+func FoldChildren(p Prefix, children [16]Subtree) ([32]byte, error)
 ```
 
 - `StoredTree` is immutable: `Update` returns a new version that shares what did not change. The zero value is the empty tree.
 - `leafHash`, `internalHash` and `defaultHashes` of `smt.go` are reused. The position of a leaf is its key, not the hash of its key. A subtree with a single leaf has the hash of that leaf, at any depth.
+- `FoldChildren` gives the hash of `p` from its 16 subtrees four levels down. It computes the hash of an empty child from its depth and never reads the one announced: a source that hides a full subtree behind the word empty is caught at once. A depth past the end of the key is refused.
 - `src` given to `Update` already holds the new leaves. A key that is no longer there is a removal.
 
 - [ ] **Test** `TestStoredTreeMatchesReference`: 5,000 random insertions, changes and removals over 2,000 keys, in batches of 1 to 200; after each batch the root equals the one of a recursive reference written in the test from the spec's rules alone, and equals `BuildStored` over the same leaves.
 - [ ] **Test** `TestStoredTreeOldVersionKeepsItsRoot`: a version kept aside still answers `Under` with its own hashes after 50 updates.
 - [ ] **Test** `TestSubtreeRootRefuses`: a leaf outside the prefix, two leaves in the wrong order, a repeated key.
 - [ ] **Test** `TestFoldChildrenMatchesUnder`: for random trees and prefixes, folding the 16 subtrees four levels down gives the hash of the prefix, including when a single leaf remains. A leaf announced as a node never makes a wrong state pass: it changes the fold, or leaves the hash of the child as it was.
+- [ ] **Test** `TestFoldChildrenRefuses`: a full subtree announced empty with its true hash gives another hash. A prefix with no room for 16 children is an error.
 - [ ] **Run** `go test ./internal/index -race -run 'TestStored|TestSubtree|TestFold' -timeout 5m`, expect FAIL, implement, expect PASS.
 - [ ] **Commit:** `A tree over leaves that stay in storage`
 
@@ -91,7 +93,7 @@ func FoldChildren(children [16]Subtree) [32]byte
 
 ## Batch 2: the root of the state (`review`, complex: `model: opus`)
 
-Marked `review` because every later batch builds on this definition of the root, and a wrong one still compiles and still agrees with itself. The review reads Task 1 again with it.
+Marked `review` because every later batch builds on this definition of the root, and a wrong one still compiles and still agrees with itself. The review is given the commit of Task 1 too, and reads it again with these.
 
 ### Task 2: What is shared, what is derived, what is local
 
@@ -204,9 +206,12 @@ func (d *DAG) SetStateKeeper(k StateKeeper)                  // before Start
 
 - The three ways to start call `OpenKeeper` and `SetStateKeeper` right before `Start`.
 - Until batch 5, nodes keep joining from the snapshot, which carries only part of the record. It gains the whole record, as (name, value) pairs read in the same consistent cut, written as they are in the same `Storage.Replace`. They replace the fields that carried the same values. Task 20 removes it with the rest.
+- These pairs come from a source nobody has checked yet, so a snapshot that names anything `Classify` does not put in the record, or the same name twice, is refused whole. Otherwise a source could write the adoption mark itself, and a refused join would resume at the next start as if it had been accepted.
+- The commit cursor of the snapshot is written in that same `Storage.Replace`: `OpenKeeper` reads there which round the state is at. Without the adoption mark, it makes nothing resume.
 
 - [ ] **Test** `TestGenesisCoinIsInTheRoot`: the first root of a founder counts the genesis coin, and a restart before and after its first decided round changes nothing.
 - [ ] **Test** `TestJoinerHasTheRootOfItsSource`: a node joined from a snapshot has the root of its source at the cut and at each of the 100 rounds that follow, across an epoch boundary, with more additions waiting than the cap allows.
+- [ ] **Test** `TestSnapshotRecordIsOnlyTheRecord`: `stateAdopted`, `commitCursor`, an unknown name and a repeated one are each refused, nothing is written, and the next start joins again.
 - [ ] **Run** the unit suite, commit, then `TestScenarioJoining` and `TestScenarioColdRestart` once each.
 - [ ] **Commit:** `Every node computes the state root, however it started`
 
@@ -292,7 +297,7 @@ func StateDiverged(round uint64, own, attested [32]byte)                 // even
 
 ### Task 11: Cuts
 
-**Files:** Create `internal/provable/cuts.go`, its test. Modify `internal/provable/keeper.go`, `internal/genesis/network.go`, `internal/events/sync.go`, `internal/events/catalog.go`, `internal/consensus/commit.go`.
+**Files:** Create `internal/provable/cuts.go`, its test. Modify `internal/provable/keeper.go`, its callers in `cmd/node`, `internal/genesis/network.go`, `internal/events/sync.go`, `internal/events/catalog.go`, `internal/consensus/commit.go`.
 
 **Interfaces produced:**
 
@@ -310,7 +315,7 @@ func (c *Cut) Acquire() (release func())                     // an answer in pro
 - `Network.CutInterval` (`cut_interval`) is refused outside 1 to 500. The network template writes 500.
 - Event `sync.cut.created` with `round` and `state_root`.
 
-- [ ] **Test:** the eleventh cut closes the snapshot of the first, unless an answer still reads it. The state after round C does not name C, the one after C + 1 does. A node killed between the two writes the same `lastCut` as the others. The first decided round is a cut. A reader of an old cut sees none of the later writes.
+- [ ] **Test:** the eleventh cut closes the snapshot of the first, unless an answer still reads it. The state after round C does not name C, the one after C + 1 does. A node killed between the two writes the same `lastCut` as the others. The first decided round is a cut. A node that joined from a snapshot keeps the `lastCut` it received. A reader of an old cut sees none of the later writes.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `Nodes keep common cuts of the state`
 
@@ -359,14 +364,16 @@ func (d *DAG) AnchorRecords(frontier uint64) map[Hash][]byte // every signed rec
 func NewCutServer(k *provable.Keeper, anchors AnchorSource) *CutServer
 func (s *CutServer) HandleGetCut(data []byte) ([]byte, error)
 func (s *CutServer) HandleGetState(data []byte, charge func(read int) error) ([]byte, error)
-func (n *Node) ChargeRead(peer *Peer, read int) error        // package network: refuses once the allowance is spent
+type Caller struct { ... }                                   // package network: who sent a request, a peer or a client without a certificate
+func (c *Caller) ChargeRead(read int) error                  // refuses once the allowance of its address is spent
 ```
 
 - `HandleGetCut` tries the frontiers of the anchor window from the highest and stops at the first where the judge's members present hold two thirds of its weight.
 - `HandleGetState` takes sizes from the tree and never opens a body it will not send. So it calls `charge` before it reads any, with the size of the answer before compression plus 4 KiB per prefix.
-- `ChargeRead` takes one request per 64 KiB, rounded up, from the allowance guests share behind one address: 256 requests per second allow about 16 MiB per second. Known validators have no allowance for their requests today. For this one they are charged like anyone else, on the same counter.
+- `ChargeRead` takes one request per 64 KiB, rounded up, from the allowance guests share behind one address: 256 requests per second allow about 16 MiB per second. Known validators have no allowance for their requests today. For this one they are charged like anyone else, on the same counter. A client without a certificate is charged on the allowance clients share behind its address. The network layer gives it no `Peer` and drops its address today, so the request handler receives a `Caller`, made for both kinds of connection.
+- A node that has restarted no longer holds the cut its record names. `HandleGetCut` then answers `Found` false, until its next cut.
 
-- [ ] **Test:** a judge that is a minority of the committee gets a lower round that satisfies it, or `Found` false. A hundred different judges cause one gathering. The bodies read are counted through a wrapper around the snapshot: zero for an answer made of hashes. An answer never exceeds 1 MiB before compression, with coins, with objects of 4 KB and with 256 prefixes. A cut no longer kept gives `Found` false. A caller that repeats an expensive request is refused after its allowance, a known validator included, and served again a second later.
+- [ ] **Test:** a judge that is a minority of the committee gets a lower round that satisfies it, or `Found` false. A hundred different judges cause one gathering. The bodies read are counted through a wrapper around the snapshot: zero for an answer made of hashes. An answer never exceeds 1 MiB before compression, with coins, with objects of 4 KB and with 256 prefixes. A cut no longer kept gives `Found` false. A caller that repeats an expensive request is refused after its allowance, a known validator and a client without a certificate included, and served again a second later. A node that has just restarted answers `Found` false to both requests.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node serves its cuts chunk by chunk`
 
@@ -427,6 +434,7 @@ type SourcePool struct { ... }                               // one source at a 
 
 - Order: the record, then transactions, domains, objects. The record is written under `aside/record/`, never under `m:`: until the adoption, the directory keeps the cursor and the committees it had, and a node that returns finds its judge there again after a crash. The mark `m:syncing` holds the round and state root of the cut and is written, on disk, before anything else.
 - A leaf is checked by building its value from the fields received and its body again from the object's fields, then hashing both. What is stored is what was rebuilt, never the bytes received.
+- The names of the record change from one cut to the next. The write that stores its entries also deletes, under `aside/record/`, every name that `CutRecord` does not list.
 - Everything under a prefix changes in one write: what the answer does not contain is deleted.
 - A wrong answer drops the source with the event `sync.source.refused` (`source`, `reason`). An unknown request or a closed connection drops it without that event. A refusal for its rate is waited for, with growing pauses.
 
@@ -452,7 +460,7 @@ func (a *Aside) FillFrom(ctx context.Context, from uint64, sources *SourcePool) 
 func (a *Aside) Drain(fn func(data []byte)) error            // by round, then forgets
 ```
 
-- Kept under `aside/` + round + hash. The share of a producer is the larger of 16 MiB and 2,000 × 128 bytes × committee size: a parent link takes about 100 bytes and an honest vertex cites the whole committee.
+- Kept under `aside/round/` + round + hash, apart from `aside/record/`, which nothing here reads or deletes. The share of a producer is the larger of 16 MiB and 2,000 × 128 bytes × committee size: a parent link takes about 100 bytes and an honest vertex cites the whole committee.
 - `FillFrom` asks for whole rounds from `causalFloor(cut + 1)`, skips what the applied list names, and keeps going until it meets what gossip brings.
 - It returns `ErrRoundLost` when every source answered and none gave a single vertex of a round.
 
@@ -479,16 +487,19 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 **Interfaces produced:** `func (n *Node) adopt(cut sync.ProvenCut) error`.
 
-- The sequence is the one of the spec, section 6. `adopt` rebuilds the leaves from the stored data and compares the state root, the record read from `aside/record/`. Then one durable write puts the record under `m:`, writes the commit cursor, the applied flags and the adoption mark, and deletes `m:syncing` and `aside/record/`.
+- The sequence is the one of the spec, section 6. `adopt` rebuilds the leaves from the stored data and compares the state root, the record read from `aside/record/`. Then one durable write puts the record under `m:`, deletes there every name of the record that the cut does not list, writes the commit cursor, the applied flags and the adoption mark, and deletes `m:syncing` and `aside/record/`.
 - The node goes live when a quorum of the committee of a later round, taken from the adopted state, signs its own two roots.
 - A start that finds `m:syncing` as joining resumes the join whatever the flags say, and refuses to do anything else. As diverged, it still refuses to run (Task 23).
 - The node changes cut for the three reasons of the spec. Each pass logs what is left to fetch.
-- `runJoin` is a loop. If a round turns out to be lost while the node catches up, it closes the DAG, writes `m:syncing` again and takes the next turn from the choice of the cut. The rounds set aside above the floor of the new cut are kept, the others dropped.
+- `runJoin` is a loop. If a round turns out to be lost while the node catches up, it closes the DAG, writes `m:syncing` again and takes the next turn from the choice of the cut.
+  - The next turn only accepts a cut above the commit cursor, and waits for one, asking again at growing intervals. It never goes back to an older state, nor adopts the same one twice.
+  - Vertices received while no DAG runs go to `Aside`. The rounds set aside above the floor of the new cut are kept, the others dropped.
+  - Once a state is adopted, a node killed while it catches up starts again through `runResume`, which drains `Aside` and enters the same loop.
 - The founders always give a judge, so nobody joins without one: the harness stops using `--insecure-bootstrap`.
 - Event `sync.cut.adopted` with `round` and `state_root`.
 
 - [ ] **Test** `TestJoinerRefusesFalseBalance`: the reported attack, one coin changed by a relay under a genuine trust checkpoint. With that relay alone the join fails and nothing is adopted; with an honest source beside it, it succeeds with the genuine balance.
-- [ ] **Test:** the node killed at each step finishes at its next start. A disk that fills up stops it with the storage error, and it resumes. A cut that expires twice during the download still ends. A round every source has lost, found out while catching up, starts another turn and the join ends. A state above 16 MB joins. After the join, the node signs the same state root as its source for 100 rounds, across an epoch boundary.
+- [ ] **Test:** the node killed at each step finishes at its next start. A disk that fills up stops it with the storage error, and it resumes. A cut that expires twice during the download still ends. A round every source has lost, found out while catching up, starts another turn and the join ends, also when the node is killed between the adoption and that discovery. While the newest cut is the one already adopted, the node waits. A second turn leaves no entry of the first one's record. A state above 16 MB joins. After the join, the node signs the same state root as its source for 100 rounds, across an epoch boundary.
 - [ ] **Run** the unit suite, commit, then `TestScenarioJoining`, `TestScenarioListener` and `TestScenarioColdRestart`, three passes each.
 - [ ] **Commit:** `A node joins on proven state only`
 
@@ -555,10 +566,10 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 **Interfaces produced:** `func (n *Node) returnJudge() (Judge, error)`, the committee of the last decided round, read from storage before anything is written.
 
-- At start, a node with an adopted state takes this path when `m:syncing` is set, or when a proven cut is above its cursor and its sources all answer without a single vertex of the first round it has not decided. No duration and no number of rounds is compared. Otherwise, or when nobody answers, it resumes as today: a whole network that restarts must not wait for a cut.
+- At start, a node with an adopted state takes this path when `m:syncing` is set, or when a proven cut is above its cursor and its sources all answer without a single vertex of round `causalFloor(cursor)`, the lowest one it may still need. Nodes forget from the bottom, so if that round is there, the following ones are too. Only vertices that pass `CheckVertexAlone` count. No duration and no number of rounds is compared. If that round disappears later, while the node catches up, the loop of Task 19 takes over. Otherwise, or when nobody answers, it resumes as today: a whole network that restarts must not wait for a cut.
 - When no answer satisfies its judge because more than a third of that stake is gone, it stops with reason `committee_too_old` and says that the operator must give a recent committee. The longest absence allowed follows the decision recorded in the spec.
 
-- [ ] **Test:** each branch above, with the marks and the messages. A cluster where every node restarts goes on without any cut.
+- [ ] **Test:** each branch above, with the marks and the messages. Sources that still have the first undecided round but not the floor send the node through the cut. A source that answers with forged vertices does not hide that a round is gone. A cluster where every node restarts goes on without any cut.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node back after a long absence takes the proven state`
 
