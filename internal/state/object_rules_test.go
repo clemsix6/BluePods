@@ -178,6 +178,39 @@ func TestOutputRules_CreatedUnderAnother(t *testing.T) {
 	})
 }
 
+// TestContentSizes verifies the size limit holds at its exact value, for what a pod
+// creates and for what it changes.
+func TestContentSizes(t *testing.T) {
+	sized := func(size int) []*types.ObjectT {
+		return []*types.ObjectT{plainObject(Hash{1}, 0, "small"), plainObject(Hash{2}, 0, strings.Repeat("x", size))}
+	}
+	full, over := sized(types.MaxObjectContent), sized(types.MaxObjectContent+1)
+
+	cases := map[string]struct {
+		updated []*types.ObjectT // updated is what the pod returns as changed
+		created []*types.ObjectT // created is what the pod returns as new
+		refusal string           // refusal is part of the expected error, empty when accepted
+	}{
+		"created at the limit":      {created: full},
+		"created one byte over":     {created: over, refusal: "created object"},
+		"updated at the limit":      {updated: full},
+		"updated one byte over":     {updated: over, refusal: "updated object"},
+		"both, the second at fault": {updated: over, created: full, refusal: "updated object"},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := validateContentSizes(podOutput(c.updated, c.created))
+			if (err != nil) != (c.refusal != "") {
+				t.Fatalf("error = %v, want one saying %q", err, c.refusal)
+			}
+			if err != nil && !strings.Contains(err.Error(), c.refusal) {
+				t.Fatalf("error = %v, want one saying %q", err, c.refusal)
+			}
+		})
+	}
+}
+
 // TestOutputRules_NoSystemPodNamed verifies a node that was never told which pod is
 // the system pod lets none create a coin, the zero pod ID included.
 func TestOutputRules_NoSystemPodNamed(t *testing.T) {
