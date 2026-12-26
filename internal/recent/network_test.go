@@ -299,7 +299,7 @@ func (n *network) compareRounds(t *testing.T, seed, start uint64) {
 			continue
 		}
 
-		if !sameRound(got, want) || !slices.Equal(got.Vertices, want.Vertices) {
+		if !sameRound(got, want) || !slices.EqualFunc(got.Vertices, want.Vertices, sameVertex) {
 			t.Fatalf("network %d, round %d:\ngot  %+v\nwant %+v", seed, n.round, got, want)
 		}
 		if len(listed) == 0 || !reflect.DeepEqual(listed[0], got) {
@@ -309,6 +309,11 @@ func (n *network) compareRounds(t *testing.T, seed, start uint64) {
 	}
 
 	equal(t, "rounds listed and not expected", len(listed), 0)
+}
+
+// sameVertex compares what readers see of two vertices.
+func sameVertex(a, b Vertex) bool {
+	return a.Hash == b.Hash && *a.Producer == *b.Producer && a.At == b.At && a.Txs == b.Txs
 }
 
 // compareHolders checks the set of every epoch, and that the memory counted is that of the

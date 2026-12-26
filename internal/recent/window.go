@@ -50,23 +50,23 @@ type Window struct {
 	flushMu sync.Mutex // flushMu is held from taking an announcement to numbering it, and is taken before mu
 	buffer  *buffer    // buffer holds the announcements, under its own lock
 
-	mu      sync.RWMutex                 // mu guards everything below
-	ring    []*roundEntry                // ring holds the entry of round n at n modulo its length
-	started bool                         // started is true once a round was decided
-	start   uint64                       // start is the oldest round held
-	top     uint64                       // top is the highest round that ever had an entry
-	decided uint64                       // decided is the last decided round
-	unfinal uint64                       // unfinal is the first round that is not final
-	bytes   int                          // bytes is the memory counted for what is held
-	visited uint64                       // visited counts the records read to drop rounds, which tests bound
-	busy    []uint64                     // busy lists in order the rounds that decided transactions
-	index   map[consensus.Hash]Position  // index finds a transaction by its hash
-	signers map[consensus.Hash]*presence // signers counts the rounds each producer signed
-	holders map[uint64]*epochHolders     // holders keeps the validator set of each epoch held
-	pulse   pulse                        // pulse measures the pace of the network
-	pending submissions                  // pending holds the transactions received here and not decided
-	series  series                       // series numbers the producers
-	draft   *draft                       // draft is the announcement in progress
+	mu      sync.RWMutex                // mu guards everything below
+	ring    []*roundEntry               // ring holds the entry of round n at n modulo its length
+	started bool                        // started is true once a round was decided
+	start   uint64                      // start is the oldest round held
+	top     uint64                      // top is the highest round that ever had an entry
+	decided uint64                      // decided is the last decided round
+	unfinal uint64                      // unfinal is the first round that is not final
+	bytes   int                         // bytes is the memory counted for what is held
+	visited uint64                      // visited counts the records read to drop rounds, which tests bound
+	busy    []uint64                    // busy lists in order the rounds that decided transactions
+	index   map[consensus.Hash]Position // index finds a transaction by its hash
+	signers map[consensus.Hash]*signer  // signers holds the producers of the vertices held
+	holders map[uint64]*epochHolders    // holders keeps the validator set of each epoch held
+	pulse   pulse                       // pulse measures the pace of the network
+	pending submissions                 // pending holds the transactions received here and not decided
+	series  series                      // series numbers the producers
+	draft   *draft                      // draft is the announcement in progress
 }
 
 // New returns an empty window.
@@ -76,7 +76,7 @@ func New(cfg Config) *Window {
 		now:     time.Now,
 		ring:    make([]*roundEntry, max(cfg.Rounds, 1)),
 		index:   make(map[consensus.Hash]Position),
-		signers: make(map[consensus.Hash]*presence),
+		signers: make(map[consensus.Hash]*signer),
 		holders: make(map[uint64]*epochHolders),
 		pulse:   newPulse(),
 		pending: newSubmissions(cfg.Submissions),

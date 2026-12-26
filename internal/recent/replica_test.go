@@ -75,10 +75,10 @@ func newReplica(t *testing.T, s Snapshot) *replica {
 	for _, round := range s.Rounds {
 		r.lowest = min(r.lowest, round.Number)
 		for _, v := range round.Vertices {
-			if r.numbers[v.Producer] == 0 {
+			if r.numbers[*v.Producer] == 0 {
 				t.Fatalf("round %d: a producer of the snapshot has no number", round.Number)
 			}
-			r.vertices[round.Number] = append(r.vertices[round.Number], VertexEntry{r.numbers[v.Producer], v.Txs, v.At})
+			r.vertices[round.Number] = append(r.vertices[round.Number], VertexEntry{r.numbers[*v.Producer], v.Txs, v.At})
 		}
 		round.Vertices = nil
 		r.rounds[round.Number] = round
@@ -155,7 +155,7 @@ func (r *replica) matches(t *testing.T, w *Window) {
 
 		var entries []VertexEntry
 		for _, v := range want.Vertices {
-			entries = append(entries, VertexEntry{r.numbers[v.Producer], v.Txs, v.At})
+			entries = append(entries, VertexEntry{r.numbers[*v.Producer], v.Txs, v.At})
 		}
 		want.Vertices = nil
 

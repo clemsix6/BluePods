@@ -63,13 +63,12 @@ func stirRound(w *Window, round uint64) {
 
 // readEverything asks each question once and reads the answers whole.
 func readEverything(w *Window) {
-	var weight uint64
 	var bytes int
 
 	snapshot := w.Snapshot()
 	for _, round := range append(w.Rounds(math.MaxUint64, 64), snapshot.Rounds...) {
 		for _, v := range round.Vertices {
-			weight += v.Weight
+			bytes += int(v.Txs) + int(v.Producer[0]) + int(v.Hash[0])
 		}
 	}
 

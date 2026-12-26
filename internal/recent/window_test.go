@@ -272,7 +272,11 @@ func TestWindow_StoredAndDecidedInEitherOrder(t *testing.T) {
 		t.Fatalf("stored first: %+v\ndecided first: %+v", got, other)
 	}
 
-	equal(t, "vertex", got.Vertices[0], testVertex(2, 1))
+	want := testVertex(2, 1)
+	equal(t, "vertex", got.Vertices[0].Hash, want.Hash)
+	equal(t, "producer", *got.Vertices[0].Producer, want.Producer)
+	equal(t, "arrival", got.Vertices[0].At, want.At)
+	equal(t, "transactions", got.Vertices[0].Txs, want.Txs)
 	equal(t, "signed", got.Signed, 10)
 	equal(t, "arrival read before the correction", held.Vertices[0].At, 0)
 }

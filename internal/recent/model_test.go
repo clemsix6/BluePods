@@ -74,10 +74,11 @@ func (m *model) decide(r *consensus.DecidedRound) {
 
 // round computes what is known of a round.
 func (m *model) round(number uint64) Round {
-	round := Round{Number: number, Vertices: m.verticesOf(number, m.step)}
+	round := Round{Number: number}
 	weights := map[consensus.Hash]uint64{}
 
-	for _, v := range round.Vertices {
+	for _, v := range m.verticesOf(number, m.step) {
+		round.Vertices = append(round.Vertices, Vertex{Hash: v.Hash, Producer: &v.Producer, At: v.At, Txs: v.Txs})
 		weights[v.Producer] = max(weights[v.Producer], v.Weight)
 	}
 	for _, weight := range weights {
@@ -152,7 +153,7 @@ func (m *model) verticesOf(number uint64, step int) []consensus.StoredVertex {
 		}
 
 		v := &vertices[i]
-		v.At, v.Weight, v.Total = cmp.Or(v.At, told.At), cmp.Or(v.Weight, told.Weight), cmp.Or(v.Total, told.Total)
+		v.At, v.Weight = cmp.Or(v.At, told.At), cmp.Or(v.Weight, told.Weight)
 	}
 
 	return vertices

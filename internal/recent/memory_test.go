@@ -48,7 +48,7 @@ func TestWindow_CountsItsMemoryRight(t *testing.T) {
 					w.Stored(testVertex(round, producer))
 				}
 				w.Decide(loadedRound(round, c.txs))
-				told += c.txs*(txSize+indexSize) + int(c.vertices)*vertexSize
+				told += c.txs*(txSize+indexSize) + int(c.vertices)*vertexSize + roundSize
 			}
 
 			taken := heapInUse() - before
@@ -65,4 +65,42 @@ func TestWindow_CountsItsMemoryRight(t *testing.T) {
 			runtime.KeepAlive(w)
 		})
 	}
+}
+
+// idleValidators is the number of validators of an idle network in these tests.
+const idleValidators = 100
+
+// idleRound stores the vertices of a round as they come, the last third of the round before
+// among them, and decides the round before.
+func idleRound(w *Window, round uint64) {
+	const quorum = idleValidators*2/3 + 1
+
+	for producer := range uint64(quorum) {
+		w.Stored(testVertex(round, producer))
+		if late := quorum + producer/2; producer%2 == 0 && late < idleValidators {
+			w.Stored(testVertex(round-1, late))
+		}
+	}
+
+	w.Decide(committed(round - 1))
+}
+
+// TestWindow_HoldsAllItsRoundsWhenIdle checks that a hundred validators with nothing to do
+// fill the rounds of the window before its memory, counted and taken.
+func TestWindow_HoldsAllItsRoundsWhenIdle(t *testing.T) {
+	before := heapInUse()
+	w := New(Defaults())
+	for round := uint64(2); round <= defaultRounds+1_000; round++ {
+		idleRound(w, round)
+	}
+
+	taken := heapInUse() - before
+	held := len(w.Rounds(math.MaxUint64, math.MaxInt))
+	t.Logf("%d rounds held, %d bytes counted, %d taken", held, w.bytes, taken)
+
+	equal(t, "rounds", held, defaultRounds)
+	if taken > defaultBytes {
+		t.Fatalf("memory taken: got %d, over %d", taken, defaultBytes)
+	}
+	runtime.KeepAlive(w)
 }

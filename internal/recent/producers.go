@@ -72,7 +72,7 @@ func (w *Window) renewSeries() {
 
 	for _, round := range w.latestRounds(math.MaxUint64, snapshotRounds) {
 		for i := range round.Vertices {
-			w.giveNumber(round.Vertices[i].Producer)
+			w.giveNumber(*round.Vertices[i].Producer)
 		}
 	}
 }
