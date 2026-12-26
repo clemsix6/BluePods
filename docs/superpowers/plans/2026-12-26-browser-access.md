@@ -49,7 +49,7 @@ The inputs the spec implies and that no obvious test covers, each pinned in the 
 | 1 | The Go client compiles and passes its tests as WebAssembly | nothing |
 | 2 | Certificates, entry records, the module, its worker, keys, tests in browsers | batch 1 |
 | 3 `review` | The entry in the node | #55, #33 |
-| 4 `review` | A committee believed by its age, on both clients | #33, the trust file of the forgetting history work, the birth date the object dates design adds to the network file |
+| 4 `review` | A committee believed by its age, on both clients | #33, which also brings the birth date of a network (`Network.BornAt`, milliseconds), and the trust file of the forgetting history work |
 | 5 | Replicated objects through one node, and the general call | #19, #35, batch 3 |
 | 6 | The library a site uses, against a real cluster | batches 2 to 5 |
 | 7 | Recent rounds, transactions and the live feed | #69 |
@@ -125,7 +125,7 @@ func NewTransport(send Sender) *Transport
 func NewQUICTransport(nodeAddr string) *Transport
 ```
 
-`Ask` keeps the bounds and the size limit the three copies have today, 5 s to dial and 8 s in all: callers without a deadline pass the second. It replaces three copies of the same dial, frame and deadline: `QUICTransport.roundTrip`, `Daemon.roundTripAddr`, `Daemon.attestRoundTrip`. The copy in `cmd/node/registration.go` stays: the staked entry work deletes that file. Every method of `QUICTransport` becomes a method of `Transport`, with the same name and result.
+`Ask` keeps the bounds and the size limit the three copies have today. The dial now counts inside the time of the whole exchange, `network.AskTimeout`, which callers without a deadline pass, and cancelling the context ends a read under way. It replaces three copies of the same dial, frame and deadline: `QUICTransport.roundTrip`, `Daemon.roundTripAddr`, `Daemon.attestRoundTrip`. The copy in `cmd/node/registration.go` stays: the staked entry work deletes that file. Every method of `QUICTransport` becomes a method of `Transport`, with the same name and result.
 
 - [ ] **Test** `TestTransport_AsksThroughItsSender`: a fake sender records the request and answers `EncodeStatusResp`. `Status()` returns it, and the request is `EncodeStatus()`.
 - [ ] **Test** `TestTransport_ErrorNamesTheQuestion`: a sender that fails gives an error that contains `status` and wraps the cause.
@@ -156,7 +156,7 @@ type Signer interface {
 func NewWalletFromSigner(s Signer) *Wallet
 ```
 
-`buildSignedTx`, `buildSignedGasTx` and `buildSignedOpsTx` differ by one argument each and sign in three places. They become one function that takes a `Signer` and returns an error: the network identity work adds its prefix there. The bytes produced do not change.
+`buildSignedTx`, `buildSignedGasTx` and `buildSignedOpsTx` differ by one argument each and sign in three places. They become one function that takes a `Signer` and returns an error. The one place that signs, sponsored operations included, is `signTx` in `pkg/client/signer.go`: the network identity work adds its prefix there. The bytes produced do not change.
 
 **One other place keeps signing by itself:** `RegisterValidator`, through `genesis.BuildRegisterValidatorRawTx`, which needs a BLS secret. It stays as it is. The staked entry work replaces it by a registration the owner sends from their wallet, without any BLS secret, and that one goes through the `Signer`.
 
@@ -213,6 +213,8 @@ func NewClientOver(t *Transport, systemPod [32]byte) *Client
 - [ ] **Check:** `GOOS=js GOARCH=wasm go test ./internal/attest/... ./internal/index ./internal/genesis ./pkg/client -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"` passes under Node.js. A test moves to a file tagged `!js` only if it needs a network, a disk, a BLS secret or `internal/consensus`, whose database does not compile there. It moves alone, not with its file. No test is skipped, and the report names each one that moved. What must still run there: `TestVectors`, the anchor and committee tests, the signer tests, the two above.
 - [ ] **Check, unchanged node:** `go build ./... && go vet ./...`, then `./internal/network`, `./internal/genesis`, `./pkg/client`, `./pkg/daemon`.
 - [ ] Commit: `The Go client runs in a browser`
+
+**As built:** two concurrency tests of `internal/index` yield in their loops, since WebAssembly has one thread. `purebls` has no test in that build, `TestVectors` exercises it there. `pkg/client` does not import `attest` in the browser until batch 5.
 
 ---
 
@@ -487,7 +489,7 @@ type Committee struct {
 func FromFounders(n *genesis.Network) Committee         // dated by the birth of the network
 func FromTrustFile(f genesis.TrustFile) Committee       // the type the forgetting history work brings
 func (c Committee) Believed(now time.Time) bool          // seven days, whatever the origin, false before Since minus an hour
-func Newest(now time.Time, candidates ...Committee) (Committee, bool)
+func Newest(now time.Time, candidates ...Committee) (Committee, bool) // among those believed only
 func NewLightClient(src LightClientSource, c Committee) *LightClient
 func (lc *LightClient) Committee() Committee              // what a caller saves
 ```
@@ -500,6 +502,7 @@ Rules, each with its test:
 - [ ] `TestLightClient_LoadsTheFullSet`: from a trust file of the present epoch, the set holds the BLS keys and a jailed member after one anchor. A node that serves another set for that root is refused.
 - [ ] `TestCommittee_JudgeLeavesOutZeroWeights`: a committee with a jailed member asks for an anchor, and the node does not refuse the request as malformed.
 - [ ] `TestCommittee_VerifyingDoesNotMakeItYounger`: after a hundred verified epochs, `Since` has not moved.
+- [ ] `TestCommittee_NewestOfThoseBelieved`: when the most recent is not believed, for its date is two hours ahead, the next one is used.
 - [ ] `TestCommittee_NewestWinsWhole`: a trust file more recent than the kept committee replaces it, its round included, even when that round is lower.
 - [ ] `TestLightClient_NeverBackwards`: an anchor under `Round` is refused with `ErrBackwards`. The same round is accepted.
 - [ ] `TestLightClient_FollowsTheEpochTheQuorumNames`: the present test on the epoch label passes unchanged, and an old committee judges a round many epochs later as long as it holds two thirds.
@@ -542,6 +545,7 @@ func Agree(nodes []Named, now time.Time) (Committee, error)
 - Each holder asked is charged to the visitor who started the gathering. Those who share it pay one request.
 - 128 questions per second for all visitors, by one bucket of the node. Past it, a visitor waits up to two seconds, then gets `busy`.
 - An object the node does not have is found with the same charges, on the entry only.
+- **Who holds an object** is computed in one place, `attest.ComputeHolders`, for the node, the Go client and the page. A value drawn by the network is about to enter it: the page then receives that value from the node with its proof, and nothing here computes holders in another way.
 
 - [ ] **Test** `TestAttested_OneRoundForManyVisitors`: 50 visitors, one object, each holder asked once.
 - [ ] **Test** `TestAttested_ChargesTheHolders`: an object with ten holders costs eleven requests to the first visitor, and one to the second.
@@ -566,7 +570,7 @@ func (c Committee) VerifyAttested(a Attested) error
 
 ```
 
-The submitter of `NewClientOver` (task 1.4) gathers with `GetAttested` what it refused until now, and `ErrNeedsAttestations` goes.
+The submitter of `NewClientOver` (task 1.4) gathers with `GetAttested` what it refused until now, and `ErrNeedsAttestations` goes. `daemon.ReplicatedRefs` leaves out an object the node does not find, and the transaction is then sent as it is: here, an object that is not found is an error, given before anything is signed.
 
 Errors: `ErrChanged` when an object no longer has the version the transaction names, `ErrNoQuorum`, `ErrUnknownEpoch` when the committee of that epoch is not verified, after one more question.
 
@@ -658,6 +662,7 @@ export interface Chain {
 - The word is set in one Go function that takes how the answer was checked and `start`. No other code writes a word.
 - `resolve` compares the end of the name with the epoch the quorum names. Past it, the value is `null`. If the duration of names moves from epochs to time before this batch, it compares with the network time of the round, and that answer is `told` as long as this time is not proven.
 - `coins(key)` lists the objects of a key, `proved`, then reads each: the sum is `told`.
+- `object(id)` also gives who must hold it, computed from the verified committee, and never says that they do. The dates of an object and the end of a name can be `null`.
 
 - [ ] **Tests with the liar**, one per line of section 15's list that concerns this delivery. Each lie gives an error or `told`, never more. A table in the test holds the lie, the call and the expected result.
 - [ ] **Test**, types: a TypeScript file that uses `value` without looking at `trust` compiles, and one that treats an `Answer` as its value does not. Checked with `tsc --noEmit`, run by `npx` at a fixed version, in the browser job only.
@@ -721,6 +726,7 @@ type News =
       outcomes: TxOutcome[]; validators: Validator[] };
 ```
 
+- **The records are those of the explorer's plan** (`2026-12-26-explorer.md`, task 1.2, #82). `transaction(hash)` gives `null` for one never seen, else `pending`, `forgotten` or `decided`. The versions reached and the objects created are computed here: the first `n` of `types.CreatedObjectID(hash, rank)`, where `n` is the node's word. A rejected transaction changed nothing, a failed one changed the coin that pays and nothing else, and both lists are empty while the outcome is not known.
 - A snapshot can come at any time, and replaces everything.
 - The library acknowledges an announcement when the caller asks for the next one, never on a timer.
 - After a cut, it resumes from the last number handled, on the same node or another. Leaving the loop closes the stream.
