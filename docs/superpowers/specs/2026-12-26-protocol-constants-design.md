@@ -102,7 +102,7 @@ Payments stop at 1,000 per second because they run one after the other. Two paym
 
 | Value | From | To | Calculation |
 |---|---|---|---|
-| Copies, minimum | 10, never checked | 30, provisional, in the network file | See below, and section 6 for what could lower it |
+| Copies, minimum | 10, never checked | 30, in the network file. 19 once the content hash is in the state | See below, and section 6 for the 19 |
 
 A cheater who holds a quorum of an object's holders writes what it contains. The cheater does not rely on luck: they create objects until one falls into their hands.
 
@@ -186,9 +186,9 @@ A hostile quorum could still announce a false hash, and silence could still free
 | Copies, with that rule | Resists, over a billion attempts | Seats to add to 100 honest validators | A gigabyte for a year |
 |---|---|---|---|
 | 13 | 20% of hostile seats | 32 | 21 USD |
-| 19 | A third, like consensus | 60 | 26 USD |
+| 19 | A third | 60 | 26 USD |
 
-Both hold whatever the number of validators. Nineteen gives the network a single rule: an object is as solid as consensus itself. For comparison, thirty copies without the rule resist 20% and cost 33 USD. Below sixteen copies, the price of a copy has to rise as well: at thirteen, an object would pay 845 and a coin 1,000, although the coin weighs less.
+Both hold whatever the number of validators. **Nineteen is the value chosen** if the content hash enters the state: an object then resists the same share of validators as consensus. The same share, not the same money: a third of the seats next to 100 honest validators costs 5% of the supply, a third of consensus 15%. With those 15%, one object in 25,000 falls. For comparison, thirty copies without the rule resist 20% and cost 33 USD. Below sixteen copies, the price of a copy has to rise as well: at thirteen, an object would pay 845 and a coin 1,000, although the coin weighs less.
 
 The rule needs a limit of its own, because at thirteen copies one hostile seat in a hundred can dispute one object in eight, and more with more copies. The calculation gives 1,250 gas per round, taken out of the 5,000: enough for the whole target load to be disputed without waiting. Whoever announced a false hash has to pay for the work it caused, or disputing costs almost nothing.
 
@@ -228,7 +228,7 @@ One table lists the values with their reasons, and replaces the fee table marked
 
 ## 10. What stays with the supervisor
 
-1. **Copies of an object:** 30 at least, until the study of section 6 is decided. Ten make storage about half as expensive, and forging an object five times cheaper.
+1. **Copies of an object:** 19 at least with the content hash in the state, 30 until then. Ten make storage about half as expensive, and forging an object five times cheaper.
 2. **Entering as a validator:** 100,000 tokens. Less opens the door wider, and lowers the price of the attack by as much.
 3. **The level of prices:** a payment costs a hundredth of a cent. Keeping a gigabyte for a year costs 33 USD with thirty copies, 17 USD with ten. The Internet Computer asks 14 USD for thirteen copies, Amazon S3 0.28 USD.
 4. **A name:** 5 tokens a year, like ENS. A `.com` costs about 10 USD.

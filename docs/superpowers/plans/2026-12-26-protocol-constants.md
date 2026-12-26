@@ -131,7 +131,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] The deposit of an object is `copies × copy_deposit + entry`, without the number of validators.
 - [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
-- [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: charging it means settling it when it is topped up, rewarded and taken back, which the staked entry work owns. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
+- [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: the staked entry work gives it that of a coin, and settles it when the position is topped up, rewarded and taken back. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
 - [ ] Arguments pay 1 unit per 256 bytes, rounded up. The compute term keeps its share of holders.
 - [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
@@ -146,7 +146,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 # Batch 6: the minimum of copies
 
-**Waits for the number.** The spec says 30, provisional. The signatures study may bring it to 19 or 13.
+**The number depends on the signatures study.** It is 19 with the content hash in the state, and 30 without. One default in `internal/genesis` holds it, so only that value changes.
 
 ### Task 6.1: An object below the minimum is refused (integration)
 
