@@ -49,6 +49,8 @@ func TestUntrustedRequests_LeaveTheNodeServing(t *testing.T) {
 		"snapshot, none built":   {network.MsgTagGetSnapshot},
 		"every round":            network.EncodeGetVertexRange(&network.GetVertexRangeRequest{To: math.MaxUint64}),
 		"rounds nobody has":      network.EncodeGetVertexRange(&network.GetVertexRangeRequest{From: 1 << 63, To: math.MaxUint64}),
+		"last vertex, cut":       {network.MsgTagGetLastVertex, 1, 2},
+		"last vertex of nobody":  network.EncodeGetLastVertex(&network.GetLastVertexRequest{}),
 	}
 
 	for from, send := range senders {

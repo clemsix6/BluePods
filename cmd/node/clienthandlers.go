@@ -57,6 +57,8 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 		return n.handleGetVertex(data)
 	case network.MsgTagGetVertexRange:
 		return n.handleGetVertexRange(data)
+	case network.MsgTagGetLastVertex:
+		return n.handleGetLastVertex(data)
 	case network.MsgTagGetIndexAnchor:
 		return n.handleGetIndexAnchor()
 	case network.MsgTagListChildren:

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"sync"
 	"time"
 
@@ -21,39 +20,56 @@ import (
 
 // questionLimits bounds the question a founder asks the others before its first start.
 type questionLimits struct {
-	request time.Duration // request bounds one page asked to one founder
-	pause   time.Duration // pause is the wait between two tries of the same page
-	tries   int           // tries is how many times a page is asked before giving up on it
-	total   time.Duration // total bounds the whole question
+	request time.Duration // request bounds one try with one founder
+	pause   time.Duration // pause is the wait between two tries
+	tries   int           // tries is how many times a founder is asked before giving up on it
 }
 
-// foundingLimits are the limits a node starts with. The total leaves a founder that starts
-// late the time to read a long history, and ends the reading of a peer that would go on
-// for ever.
+// foundingLimits are the limits a node starts with.
 var foundingLimits = questionLimits{
 	request: vertexFetchTimeout,
 	pause:   500 * time.Millisecond,
 	tries:   3,
-	total:   10 * time.Minute,
 }
 
 // answerHoldingNothing has the node answer the question of the other founders while it
 // asks its own: it holds no vertex. It refuses any other request, and handles no gossip.
 func (n *Node) answerHoldingNothing() {
 	n.network.OnRequest(func(_ *network.Peer, data []byte) ([]byte, error) {
-		if _, err := network.DecodeGetVertexRange(data); err != nil {
+		if _, err := network.DecodeGetLastVertex(data); err != nil {
 			return nil, errors.New("this node has not started yet")
 		}
 
-		return network.EncodeGetVertexRangeResp(&network.GetVertexRangeResponse{}), nil
+		return network.EncodeGetLastVertexResp(&network.GetLastVertexResponse{}), nil
 	})
 }
 
+// handleGetLastVertex answers a founder that asks whether it signed before: the last
+// vertex this node holds from it, and the lowest round this node holds. The vertex is read
+// first. Rounds only ever leave by the bottom, so one removed in between raises the round
+// answered, and its absence never passes for a vertex nobody signed.
+func (n *Node) handleGetLastVertex(data []byte) ([]byte, error) {
+	req, err := network.DecodeGetLastVertex(data)
+	if err != nil {
+		return nil, err
+	}
+
+	// A node still building its engine cannot say what it holds, and must not say nothing.
+	if n.dag == nil {
+		return nil, errors.New("consensus not available")
+	}
+
+	resp := &network.GetLastVertexResponse{Vertex: n.dag.LastVertexOf(req.Producer)}
+	resp.LowestRound, resp.Held = n.dag.LowestRound()
+
+	return network.EncodeGetLastVertexResp(resp), nil
+}
+
 // askOtherFounders asks every other founder of the network file, all at once, for the
-// vertices it holds. It returns an error as soon as one shows that this node may have
-// signed before, or gives no answer to conclude from.
+// last vertex it holds from this node. It returns an error as soon as one shows that this
+// node may have signed before, or gives no answer to conclude from.
 func (n *Node) askOtherFounders(limits questionLimits) error {
-	ctx, cancel := context.WithTimeout(context.Background(), limits.total)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	founders := n.cfg.Network.Founders
@@ -76,11 +92,11 @@ func (n *Node) askOtherFounders(limits questionLimits) error {
 	asked.Wait()
 	close(refusals)
 
-	// The first one is the reason. The others may only be readings it interrupted.
+	// The first one is the reason. The others may only be questions it interrupted.
 	return <-refusals
 }
 
-// askFounder connects to a founder and reads what it holds. One that cannot be reached is
+// askFounder connects to a founder and judges its answer. One that cannot be reached is
 // no obstacle, or the first founder up would never start.
 func (n *Node) askFounder(ctx context.Context, f genesis.Founder, limits questionLimits) error {
 	peer, err := n.network.Connect(f.Address)
@@ -94,70 +110,41 @@ func (n *Node) askFounder(ctx context.Context, f genesis.Founder, limits questio
 		return nil
 	}
 
-	return n.readFounder(ctx, f, limits)
-}
-
-// readFounder reads the vertices a founder holds from round 0 to its last, page by page. A
-// page can stop in the middle of a round, so the next one starts at the last round read.
-func (n *Node) readFounder(ctx context.Context, f genesis.Founder, limits questionLimits) error {
-	for from := uint64(0); ; {
-		page, err := n.askPage(ctx, f, from, limits)
-		if err != nil {
-			return fmt.Errorf("was reached and gave no usable answer:\n%w", err)
-		}
-
-		last, err := n.checkPage(page, from)
-		if err != nil {
-			return err
-		}
-
-		// A short page is the end. Asking on until nothing comes would never finish with
-		// a network that decides rounds faster than its answers travel.
-		if len(page) < vertexRangeChunk {
-			return nil
-		}
-
-		if last <= from {
-			return fmt.Errorf("cannot be read past round %d: a whole page brings nothing after it", from)
-		}
-
-		from = last
-	}
-}
-
-// checkPage looks in one page, asked from the given round, for a reason not to start. It
-// returns the last round the page reaches. A vertex whose signature does not verify
-// proves nothing, and is ignored.
-func (n *Node) checkPage(page [][]byte, from uint64) (last uint64, err error) {
-	first := uint64(math.MaxUint64)
-	held := false
-
-	for _, data := range page {
-		author, round, ok := consensus.VertexAuthor(data)
-		if !ok {
-			continue
-		}
-
-		if author == n.myPubkey() {
-			return 0, fmt.Errorf("holds a vertex signed by this node's key at round %d", round)
-		}
-
-		held, first, last = true, min(first, round), max(last, round)
+	answer, err := n.askLastVertex(ctx, f, limits)
+	if err != nil {
+		return fmt.Errorf("was reached and gave no usable answer:\n%w", err)
 	}
 
-	if held && from == 0 && first > 0 {
-		return 0, fmt.Errorf("holds vertices from round %d on, and cannot show whether this node signed any before", first)
-	}
-
-	return last, nil
+	return n.checkAnswer(answer)
 }
 
-// askPage asks a founder for one page, again after a failure as long as tries are left.
-func (n *Node) askPage(ctx context.Context, f genesis.Founder, from uint64, limits questionLimits) ([][]byte, error) {
+// checkAnswer looks in the answer of a founder for a reason not to start. A vertex this
+// node did not sign proves nothing about it, but an honest founder never answers one: it
+// is not an absence either, and nothing can be concluded.
+func (n *Node) checkAnswer(answer *network.GetLastVertexResponse) error {
+	if len(answer.Vertex) > 0 {
+		author, round, ok := consensus.VertexAuthor(answer.Vertex)
+		if !ok || author != n.myPubkey() {
+			return errors.New("was reached and gave no usable answer: it shows a vertex this node did not sign")
+		}
+
+		return fmt.Errorf("holds a vertex signed by this node's key at round %d", round)
+	}
+
+	if answer.Held && answer.LowestRound > 0 {
+		return fmt.Errorf("holds vertices from round %d on, and cannot show whether this node signed any before", answer.LowestRound)
+	}
+
+	return nil
+}
+
+// askLastVertex asks a founder for the last vertex it holds from this node, again after a
+// failure as long as tries are left.
+func (n *Node) askLastVertex(ctx context.Context, f genesis.Founder, limits questionLimits) (*network.GetLastVertexResponse, error) {
 	for try := 1; ; try++ {
-		page, err := n.requestPage(ctx, f, from, limits.request)
+		answer, err := n.requestLastVertex(ctx, f, limits.request)
 		if err == nil || try >= limits.tries {
-			return page, err
+			return answer, err
 		}
 
 		select {
@@ -168,9 +155,8 @@ func (n *Node) askPage(ctx context.Context, f genesis.Founder, from uint64, limi
 	}
 }
 
-// requestPage asks a founder once for the vertices it holds from a round on. Unlike the
-// fetcher of missing vertices, it tells an answer that holds nothing from no answer.
-func (n *Node) requestPage(ctx context.Context, f genesis.Founder, from uint64, timeout time.Duration) ([][]byte, error) {
+// requestLastVertex asks a founder once for the last vertex it holds from this node.
+func (n *Node) requestLastVertex(ctx context.Context, f genesis.Founder, timeout time.Duration) (*network.GetLastVertexResponse, error) {
 	peer := n.network.GetPeer(f.Key[:])
 	if peer == nil {
 		return nil, errors.New("connection lost")
@@ -179,15 +165,15 @@ func (n *Node) requestPage(ctx context.Context, f genesis.Founder, from uint64, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	data, err := peer.Request(ctx, network.EncodeGetVertexRange(&network.GetVertexRangeRequest{From: from, To: math.MaxUint64}))
+	data, err := peer.Request(ctx, network.EncodeGetLastVertex(&network.GetLastVertexRequest{Producer: n.myPubkey()}))
 	if err != nil {
-		return nil, fmt.Errorf("request vertices from round %d:\n%w", from, err)
+		return nil, fmt.Errorf("request the last vertex:\n%w", err)
 	}
 
-	resp, err := network.DecodeWholeVertexRangeResp(data, vertexRangeChunk)
+	answer, err := network.DecodeGetLastVertexResp(data)
 	if err != nil {
-		return nil, fmt.Errorf("read vertices from round %d:\n%w", from, err)
+		return nil, fmt.Errorf("read the last vertex:\n%w", err)
 	}
 
-	return resp.Vertices, nil
+	return answer, nil
 }

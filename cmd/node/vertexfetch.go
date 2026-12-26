@@ -17,8 +17,7 @@ const (
 
 	// vertexRangeChunk caps how many vertices a range response carries. A vertex is
 	// small, so a few hundred stay well under the network message-size limit while
-	// still closing a deep gap in a few round-trips. A founder's first start also relies
-	// on it: to it, a response with fewer vertices is the end of what the peer holds.
+	// still closing a deep gap in a few round-trips.
 	vertexRangeChunk = 256
 )
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -157,8 +158,12 @@ func TestLostFounderIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
+	_, last, ok := consensus.VertexAuthor(nodes[1].dag.LastVertexOf(n.myPubkey()))
+	if !ok || last == 0 {
+		t.Fatalf("fixture: the other founder holds this one up to round %d, %v", last, ok)
+	}
 	err = n.goLive()
-	requireRefusal(t, n, err, founders[1], "signed by this node's key at round 0")
+	requireRefusal(t, n, err, founders[1], fmt.Sprintf("signed by this node's key at round %d", last))
 	n.Close()
 
 	resumed := startNode(t, cfg)

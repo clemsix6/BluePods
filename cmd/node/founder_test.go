@@ -15,34 +15,37 @@ import (
 )
 
 // testLimits are the limits of a question asked over the loopback address.
-var testLimits = questionLimits{request: 500 * time.Millisecond, pause: 10 * time.Millisecond, tries: 2, total: 20 * time.Second}
+var testLimits = questionLimits{request: 500 * time.Millisecond, pause: 10 * time.Millisecond, tries: 2}
 
 // answer is how a peer of these tests answers the requests it receives.
 type answer func(request []byte) ([]byte, error)
 
-// heldVertex is a vertex a peer holds, at the round it lists it under.
+// heldVertex is a vertex a peer holds, under the round and the producer it lists it at.
 type heldVertex struct {
-	round uint64 // round is the one the peer keeps the vertex at
-	data  []byte // data is the serialized vertex
+	round    uint64   // round is the one the peer keeps the vertex at
+	producer [32]byte // producer is the one the peer keeps the vertex under
+	data     []byte   // data is the serialized vertex
 }
 
-// holding answers range requests as a node that holds the given vertices, in ascending
-// order of rounds, does.
+// holding answers as a node that holds the given vertices does.
 func holding(vertices ...heldVertex) answer {
 	return func(request []byte) ([]byte, error) {
-		req, err := network.DecodeGetVertexRange(request)
+		req, err := network.DecodeGetLastVertex(request)
 		if err != nil {
 			return nil, err
 		}
 
-		resp := &network.GetVertexRangeResponse{}
+		resp, last := &network.GetLastVertexResponse{}, uint64(0)
 		for _, v := range vertices {
-			if v.round >= req.From && v.round <= req.To && len(resp.Vertices) < vertexRangeChunk {
-				resp.Vertices = append(resp.Vertices, v.data)
+			if !resp.Held || v.round < resp.LowestRound {
+				resp.Held, resp.LowestRound = true, v.round
+			}
+			if v.producer == req.Producer && v.round >= last {
+				last, resp.Vertex = v.round, v.data
 			}
 		}
 
-		return network.EncodeGetVertexRangeResp(resp), nil
+		return network.EncodeGetLastVertexResp(resp), nil
 	}
 }
 
@@ -52,7 +55,7 @@ func signedAt(t *testing.T, key ed25519.PrivateKey, round, epoch uint64) heldVer
 
 	data, _ := buildVertexAt(t, key, round, epoch)
 
-	return heldVertex{round, data}
+	return heldVertex{round, deriveOwner(key), data}
 }
 
 // history returns count vertices signed by key, perRound of them in each round from
@@ -170,34 +173,35 @@ func requireRefusal(t *testing.T, n *Node, err error, met genesis.Founder, shown
 func TestWhatForbidsAFirstStart(t *testing.T) {
 	own, other := testNodeKey(t), testNodeKey(t)
 	mine := func(round, epoch uint64) heldVertex { return signedAt(t, own, round, epoch) }
+	long := history(t, other, 600, 4)
 
-	// The page ends in the middle of a round, and this node's vertex is in the rest of it.
-	cutRound := append(history(t, other, vertexRangeChunk+2, 7), mine(uint64(vertexRangeChunk+1)/7, 0))
-	threePages := append(history(t, other, 2*vertexRangeChunk+10, 4), mine(5000, 0))
-	crowded := history(t, other, 3, 1)
-	for range vertexRangeChunk {
-		crowded = append(crowded, crowded[2])
-	}
-	whole, _ := holding(history(t, other, 3, 1)...)(network.EncodeGetVertexRange(&network.GetVertexRangeRequest{To: 9}))
+	// Vertices listed under this node's name that it did not sign.
+	tampered, unreadable, anothers := signedAt(t, other, 0, 0), mine(0, 0), signedAt(t, other, 0, 0)
+	tampered.data = bytes.ReplaceAll(tampered.data, other[ed25519.SeedSize:], own[ed25519.SeedSize:])
+	tampered.producer, anothers.producer = unreadable.producer, unreadable.producer
+	unreadable.data = []byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0}
 
+	const notSigned = "a vertex this node did not sign"
 	for name, tc := range map[string]struct {
 		respond answer // respond is what the founder answers
 		shown   string // shown is what the refusal says of it
 	}{
-		"holds this node's round 0":          {holding(mine(0, 0)), "signed by this node's key at round 0"},
-		"holds a later one, of a next epoch": {holding(append(history(t, other, 3, 1), mine(70, 1))...), "signed by this node's key at round 70"},
-		"holds it past the first page":       {holding(threePages...), "signed by this node's key at round 5000"},
-		"holds it where a page was cut":      {holding(cutRound...), "signed by this node's key at round 36"},
-		"holds it above round 0 only":        {holding(mine(9, 0)), "signed by this node's key at round 9"},
-		"runs without round 0":               {holding(signedAt(t, other, 3, 0), signedAt(t, other, 4, 0)), "from round 3"},
-		"one round fills a page":             {holding(history(t, other, vertexRangeChunk, vertexRangeChunk)...), "past round 0"},
-		"a later round fills a page":         {holding(crowded...), "past round 2"},
-		"answers an error":                   {func([]byte) ([]byte, error) { return nil, errors.New("no") }, "no usable answer"},
-		"answers another message":            {func([]byte) ([]byte, error) { return network.EncodeHealthResp(true), nil }, "no usable answer"},
-		"answers nothing at all":             {func([]byte) ([]byte, error) { return nil, nil }, "no usable answer"},
-		"cuts its answer":                    {func([]byte) ([]byte, error) { return whole[:len(whole)-1], nil }, "no usable answer"},
-		"announces more than it sends":       {func([]byte) ([]byte, error) { return []byte{network.MsgTagGetVertexRangeResp, 0, 0, 0, 1}, nil }, "no usable answer"},
-		"never answers":                      {func([]byte) ([]byte, error) { time.Sleep(3 * time.Second); return nil, nil }, "no usable answer"},
+		"holds this node's round 0":            {holding(mine(0, 0)), "signed by this node's key at round 0"},
+		"holds a later one, of a next epoch":   {holding(append(history(t, other, 3, 1), mine(70, 1))...), "signed by this node's key at round 70"},
+		"holds it far above a long history":    {holding(append(long, mine(5000, 0))...), "signed by this node's key at round 5000"},
+		"holds it early in a long history":     {holding(append(long, mine(2, 0))...), "signed by this node's key at round 2"},
+		"holds several, the last one twice":    {holding(mine(0, 0), mine(36, 0), mine(36, 1)), "signed by this node's key at round 36"},
+		"holds it above round 0 only":          {holding(mine(9, 0)), "signed by this node's key at round 9"},
+		"runs without round 0":                 {holding(signedAt(t, other, 3, 0), signedAt(t, other, 4, 0)), "from round 3"},
+		"runs without round 0 alone":           {holding(signedAt(t, other, 1, 0)), "from round 1"},
+		"forges this node's vertex":            {holding(inTheNameOf(t, own, other, 0)), notSigned},
+		"forges a later one, among true ones":  {holding(append(history(t, other, 3, 1), inTheNameOf(t, own, other, 5))...), notSigned},
+		"forges it, and runs without round 0":  {holding(inTheNameOf(t, own, other, 5)), notSigned},
+		"puts this node's name on another one": {holding(tampered), notSigned},
+		"shows the vertex of another":          {holding(anothers), notSigned},
+		"shows an unreadable vertex":           {holding(unreadable), notSigned},
+		"answers an error":                     {func([]byte) ([]byte, error) { return nil, errors.New("no") }, "no usable answer"},
+		"never answers":                        {func([]byte) ([]byte, error) { time.Sleep(3 * time.Second); return nil, nil }, "no usable answer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			keys := []ed25519.PrivateKey{testNodeKey(t), testNodeKey(t), testNodeKey(t)}
@@ -212,22 +216,15 @@ func TestWhatForbidsAFirstStart(t *testing.T) {
 	}
 }
 
-// TestWhatAllowsAFirstStart asks a founder that shows nothing against the start, or
-// nothing that proves anything.
+// TestWhatAllowsAFirstStart asks a founder that shows nothing against the start.
 func TestWhatAllowsAFirstStart(t *testing.T) {
 	own, other := testNodeKey(t), testNodeKey(t)
-	tampered := signedAt(t, other, 0, 0)
-	tampered.data = bytes.ReplaceAll(tampered.data, other[ed25519.SeedSize:], own[ed25519.SeedSize:])
 
 	for name, respond := range map[string]answer{
-		"holds nothing":                        holding(),
-		"runs without this node":               holding(history(t, other, 2*vertexRangeChunk+10, 4)...),
-		"stops at the end of a page":           holding(history(t, other, vertexRangeChunk, 4)...),
-		"forges this node's vertex":            holding(inTheNameOf(t, own, other, 0)),
-		"forges a later one, and nothing else": holding(inTheNameOf(t, own, other, 5)),
-		"forges it among true ones":            holding(append(history(t, other, 3, 1), inTheNameOf(t, own, other, 0))...),
-		"puts this node's name on another one": holding(tampered),
-		"holds an unreadable vertex":           holding(heldVertex{0, []byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0}}, heldVertex{0, nil}),
+		"holds nothing":                holding(),
+		"runs without this node":       holding(history(t, other, 600, 4)...),
+		"holds round 0 alone":          holding(signedAt(t, other, 0, 0)),
+		"holds many at the same round": holding(history(t, other, 300, 300)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := testNodeKey(t)
@@ -266,35 +263,6 @@ func TestAnotherKeyAtTheAddress(t *testing.T) {
 	n := firstStart(t, testNodeKey(t), met)
 
 	requireRefusal(t, n, n.askOtherFounders(testLimits), met, fmt.Sprintf("%x", deriveOwner(stranger)))
-}
-
-// TestAnswersWithoutEnd asks a founder that has one more round to show at each page. The
-// question ends all the same, and an unfinished reading is no absence.
-func TestAnswersWithoutEnd(t *testing.T) {
-	key, own := testNodeKey(t), testNodeKey(t)
-	met := founderAt(t, key, startPeer(t, key, func(request []byte) ([]byte, error) {
-		req, err := network.DecodeGetVertexRange(request)
-		if err != nil {
-			return nil, err
-		}
-
-		page := make([]heldVertex, vertexRangeChunk)
-		for i := range page {
-			page[i] = heldVertex{req.From, nil}
-		}
-		page[0], page[1] = signedAt(t, key, req.From, 0), signedAt(t, key, req.From+1, 0)
-		page[1].round = req.From
-
-		return holding(page...)(request)
-	}).Addr())
-	n := firstStart(t, own, met)
-
-	limits, began := testLimits, time.Now()
-	limits.total = time.Second
-	requireRefusal(t, n, n.askOtherFounders(limits), met, "no usable answer")
-	if took := time.Since(began); took < limits.total || took > 5*limits.total {
-		t.Errorf("gave up after %s, want about %s", took, limits.total)
-	}
 }
 
 // TestFounderThatCalledFirst cannot dial a founder, which has dialed this node itself. It
