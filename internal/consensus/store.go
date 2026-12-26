@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"sort"
 	"sync"
 
@@ -25,6 +26,7 @@ type store struct {
 	// In-memory indexes rebuilt from storage on startup.
 	mu          sync.RWMutex
 	byRound     map[uint64][]Hash // vertex hashes per round
+	rounds      []uint64          // rounds that hold a vertex, ascending: the keys of byRound
 	latestRound uint64            // highest round seen
 
 	// committedVertices is the set of vertex hashes already folded into a commit
@@ -80,9 +82,20 @@ func (s *store) loadByRound() {
 		var hash Hash
 		copy(hash[:], key[len(prefixRound)+8:])
 
-		s.byRound[round] = append(s.byRound[round], hash)
+		s.indexLocked(round, hash)
 		return nil
 	})
+}
+
+// indexLocked records a vertex under its round. Rounds mostly arrive in order, so
+// keeping them sorted usually costs one append. Caller holds mu.
+func (s *store) indexLocked(round uint64, hash Hash) {
+	if len(s.byRound[round]) == 0 {
+		at, _ := slices.BinarySearch(s.rounds, round)
+		s.rounds = slices.Insert(s.rounds, at, round)
+	}
+
+	s.byRound[round] = append(s.byRound[round], hash)
 }
 
 // add stores a vertex. Returns false if already exists.
@@ -108,7 +121,7 @@ func (s *store) add(data []byte, hash Hash, round uint64, producer Hash) bool {
 	}
 	_ = s.db.SetBatch(pairs)
 
-	s.byRound[round] = append(s.byRound[round], hash)
+	s.indexLocked(round, hash)
 
 	return true
 }
@@ -170,33 +183,42 @@ func (s *store) getByRoundProducer(round uint64, producer Hash) ([]Hash, bool) {
 	return matches, len(matches) > 0
 }
 
-// rawRange returns the raw bytes of every stored vertex in the round span [from, to],
+// rawRange returns the raw bytes of the stored vertices in the round span [from, to],
 // ordered by round ascending and capped at limit vertices. The ascending order and the
 // cap let a catch-up requester march up a deep gap over successive chunked responses:
 // the lowest absent rounds arrive first and bridge the cursor upward. A non-positive
 // limit or an inverted span returns nothing.
+//
+// The vertices are read outside the lock: a request from outside never holds back the
+// vertices this node is storing.
 func (s *store) rawRange(from, to uint64, limit int) [][]byte {
-	if limit <= 0 || to < from {
-		return nil
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	var out [][]byte
 
-	for round := from; round <= to; round++ {
-		for _, hash := range s.byRound[round] {
-			if data := s.getRaw(hash); data != nil {
-				out = append(out, data)
-				if len(out) >= limit {
-					return out
-				}
-			}
+	for _, hash := range s.hashesWithin(from, to, limit) {
+		if data := s.getRaw(hash); data != nil {
+			out = append(out, data)
 		}
 	}
 
 	return out
+}
+
+// hashesWithin returns the first limit vertices of the rounds in [from, to], ascending.
+// It goes straight to the first round and stops at the limit, so it costs what it
+// returns: the span comes from a peer or a client, nothing limits how wide it is, and
+// the history it runs over only grows.
+func (s *store) hashesWithin(from, to uint64, limit int) []Hash {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var hashes []Hash
+
+	at, _ := slices.BinarySearch(s.rounds, from)
+	for ; at < len(s.rounds) && s.rounds[at] <= to && len(hashes) < limit; at++ {
+		hashes = append(hashes, s.byRound[s.rounds[at]]...)
+	}
+
+	return hashes[:min(len(hashes), max(limit, 0))]
 }
 
 // producerAt reads the producer recorded for a vertex in the round index. It
@@ -410,7 +432,7 @@ func (s *store) importVertexLocked(entry VertexEntry) bool {
 		{Key: makeVertexKey(hash), Value: entry.Data},
 		{Key: makeRoundKey(entry.Round, hash), Value: producer[:]},
 	})
-	s.byRound[entry.Round] = append(s.byRound[entry.Round], hash)
+	s.indexLocked(entry.Round, hash)
 
 	if entry.Committed {
 		s.markVertexCommittedLocked(hash)
