@@ -54,13 +54,17 @@ The total supply is the sum of the stakes and of the coins. No founder is privil
 | Left by a sync that was refused or interrupted | yes | any | Syncs again, as today |
 | Left by a sync that was refused or interrupted | no | any | Refuses, and asks for an upstream |
 
-**A founder that lost its disk must not start again from the file:** it would sign its first rounds twice. Before writing anything, a founder with an empty directory asks the others for round 0. If one of them holds a vertex signed by this key, or is running without round 0 to show, the node refuses to start and asks for an upstream. The error names that peer, by key and address, and what it showed: a single lying founder can block a start, so the operator must know which one. When nobody answers, it starts: this is what the first founder up looks like. The consensus work covers what remains, a node receiving a vertex of its own that it does not hold.
+**A founder that lost its disk must not start again from the file:** it would sign its first rounds twice. Before signing, accepting or writing anything, a founder with an empty directory asks the others for the vertices they hold, from round 0 to the last. If one of them holds a vertex signed by this key, whatever its round, or is running without round 0 to show, the node refuses to start and asks for an upstream. So it does when a founder is reached and gives no usable answer, since that is not an absence. The error names that peer, by key and address, and what it showed: a single lying founder can block a start, so the operator must know which one. When nobody can be reached, it starts: this is what the first founder up looks like. The consensus work covers what remains, a node receiving a vertex of its own that it does not hold.
 
 **A founder that starts late** does not sync. It starts from the file and catches up like a node that was stopped at round 0.
 
 **Genesis is one write.** Coins, counters, tracker entries, live validators, commit cursor, fingerprint and the mark that this state is the node's own reach the disk together, before any background loop runs. A sync does the same when it adopts its state. The mark alone then says that the directory is complete, and a node killed at any moment either redoes the whole step or resumes.
 
-**One list of settings.** The four ways to build the consensus engine (start, resume, sync, listen) take their options from the same function, fed by the file alone.
+**One list of settings.** The four ways to build the consensus engine (start, resume, sync, listen) take their options from the same function, fed by the file alone. A listener follows the table above like any node, and stays a listener when it resumes.
+
+**No snapshot before the first decided round.** A snapshot cannot say that no round was decided, so a node that joined on one would skip round 0. A joiner waits for the first real one.
+
+**The faucet becomes an option, off by default.** Any caller can make a node sign a transfer out of its own starting coin, for the amount of their choice. Only the bootstrap node owned such a coin; now every founder does, and receives its rewards there. Without `--faucet`, a node answers that its faucet is disabled, and the command line shows that answer. The option is separate from `--test-hooks`, which also opens the control of network partitions: a public test network can offer the first without the second.
 
 ## 3. The founding committee
 
@@ -104,7 +108,7 @@ This is a convenience, not the protection. Someone who copies the name gets a co
 
 ## 7. Observable changes
 
-- **Breaking, node flags:** `--network` appears. `--bootstrap`, `--initial-mint`, `--min-validators`, `--epoch-length`, `--max-churn`, `--transition-grace`, `--transition-buffer` and `--insecure-bootstrap` disappear.
+- **Breaking, node flags:** `--network` appears. So does `--faucet`, without which a node no longer serves the faucet. `--bootstrap`, `--initial-mint`, `--min-validators`, `--epoch-length`, `--max-churn`, `--transition-grace`, `--transition-buffer` and `--insecure-bootstrap` disappear.
 - **Breaking, formats:** sync state, persisted epoch state, node status (the strict latch leaves it), every signed message, transaction hashes. A chain started before this change cannot be continued.
 - **Breaking, client library:** the client is built from a network file instead of a system pod ID.
 - **Command line:** `--network`, and the two commands of section 1.
@@ -124,6 +128,7 @@ This is a convenience, not the protection. Someone who copies the name gets a co
 - **Founders:** each row of the table in section 2; a founder whose vertex a peer already holds refuses to start, and the error names the peer; founders started one after the other leave round 0.
 - **Settings:** the four constructions hold identical settings.
 - **Supply:** a founder that withdrew its whole stake and restarts gets nothing back, and the supply identity holds. Today each restart gives it its genesis stake again.
+- **Faucet:** without the option, the request is refused with its reason and the node's coin has not moved.
 - **Connection:** two networks refuse each other, and so do two versions with the same file.
 - **Signatures:** the three existing failing tests on network replay become the regression tests; for each type of message, a signature made for another network or under another label is refused, by the node and by the client.
 - **Scenarios:** a founder started long after the others catches up; a node and a client carrying another file are refused, and a payment captured on one network changes nothing on the other. The harness writes the keys and the file before launching, so every node is a founder with an equal stake and the stake setup phase disappears. What only that phase exercised (sync, registration and bond while the cluster forms) moves to dedicated scenarios first. Nodes that join later take the verified path. The founder-heavy option goes, with the one scenario using it moved to equal founders. The one scenario whose epochs are shorter than the minimum is raised to it, with its waits.
@@ -131,4 +136,4 @@ This is a convenience, not the protection. Someone who copies the name gets a co
 
 ## 10. Order
 
-Two batches. The first is sections 1 to 4, which the consensus work waits for. The second is sections 5 and 6, after the change that makes an attestation cover the whole object.
+Two deliveries. The first is sections 1 to 4, which the consensus work waits for. The second is sections 5 and 6, after the change that makes an attestation cover the whole object.
