@@ -25,11 +25,11 @@ const (
 )
 
 // TestScenarioHostileTransactions submits transactions an attacker would write to
-// a real cluster: registrations whose args lie about their own length, and
-// transactions naming objects their sender does not own. No node may stop, every
-// node must reach the same verdict, and the owner of a named object must still be
-// able to use it afterwards. The teardown invariants then check that every node
-// ended in the same state.
+// a real cluster: registrations whose args lie about their own length, transactions
+// naming objects their sender does not own, and wrappers carrying objects nobody
+// attested. No node may stop, every node must reach the same verdict, and the owner
+// of a named object must still be able to use it afterwards. The teardown invariants
+// then check that every node ended in the same state.
 func TestScenarioHostileTransactions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -53,6 +53,10 @@ func TestScenarioHostileTransactions(t *testing.T) {
 
 	t.Run("failed_call_does_not_freeze_a_replicated_object", func(t *testing.T) {
 		testFailedCallOnReplicatedObject(t, c, cli, node0)
+	})
+
+	t.Run("forged_wrapper_is_refused_and_does_not_burn_the_transaction", func(t *testing.T) {
+		testForgedWrapperIsRefused(t, c, cli, node0)
 	})
 }
 
@@ -312,6 +316,7 @@ type hostileTx struct {
 	fn      string                  // fn is the pod function, empty for declared operations
 	args    []byte                  // args are the encoded arguments
 	reps    []uint16                // reps are the created objects' replication factors
+	maxGas  uint64                  // maxGas is the declared gas budget, zero for the client library's
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	refs    []genesis.ObjectRefData // refs are the mutable references
 	ops     []genesis.DeclaredOp    // ops are the declared operations
@@ -319,7 +324,10 @@ type hostileTx struct {
 
 // buildHostileTx signs a hostile transaction. Returns the tx bytes and hash.
 func buildHostileTx(tx hostileTx) ([]byte, [32]byte) {
-	const maxGas = 1000
+	maxGas := tx.maxGas
+	if maxGas == 0 {
+		maxGas = 1000
+	}
 
 	pub := tx.key.Public().(ed25519.PublicKey)
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,

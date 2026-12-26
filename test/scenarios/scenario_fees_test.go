@@ -1,9 +1,11 @@
 package scenarios
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 
+	"BluePods/internal/consensus"
 	"BluePods/pkg/client"
 	"BluePods/test/harness"
 )
@@ -12,9 +14,10 @@ import (
 // deduction visible through fees.deducted events and balance reads, a split
 // whose amount exceeds the coin's balance failing execution rather than fee
 // deduction, the underfunded-gas-coin rejection with its partial amount
-// pooled and the per-node supply identity asserted right after, and the
+// pooled and the per-node supply identity asserted right after, the
 // three gas-coin validation rejections (missing, not owned, not a
-// singleton).
+// singleton), and the declared gas budget, which stops a pod that exceeds
+// it and is refused when it is out of bounds.
 //
 // The execution_error step's before/after Fingerprint delta holds, because a
 // failed created-object transaction pools its already-debited storage
@@ -53,6 +56,10 @@ func TestScenarioFees(t *testing.T) {
 
 	t.Run("gas_coin_not_singleton", func(t *testing.T) {
 		testGasCoinNotSingleton(t, c, cli, node0)
+	})
+
+	t.Run("gas_budget_is_enforced", func(t *testing.T) {
+		testGasBudget(t, c, cli, node0)
 	})
 }
 
@@ -279,5 +286,35 @@ func requireUnchangedOwner(t *testing.T, cli *client.Client, coinID, owner [32]b
 	requireNoErr(t, err)
 	if obj.Owner != owner {
 		t.Fatalf("rejected tx changed the coin owner: got %x, want %x", obj.Owner[:8], owner[:8])
+	}
+}
+
+// testGasBudget creates an object under three budgets. The smallest one allowed
+// cannot cover the work, so every node stops the pod at the same instruction and
+// fails the call. One past the cap is refused before anything runs. The client
+// library's covers it.
+func testGasBudget(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	key := newHostileKey(t)
+	owner := client.NewWalletFromKey(key)
+	gas := fundWallet(t, cli, node0, owner)
+	params := consensus.DefaultFeeParams()
+
+	pubkey := owner.Pubkey()
+	args := append(binary.LittleEndian.AppendUint16(pubkey[:], aggReplication), borshBytes(make([]byte, 4000))...)
+	create := hostileTx{key: key, pod: cli.SystemPod(), fn: "create_object", args: args, reps: []uint16{aggReplication}, gasCoin: gas[:]}
+
+	for _, tc := range []struct {
+		budget uint64 // budget is the declared max_gas
+		reason string // reason is the verdict every node must reach, empty for a success
+	}{
+		{params.MinGas, "execution_error"},
+		{params.MaxGas + 1, "fee_rejected"},
+		{0, ""},
+	} {
+		create.maxGas = tc.budget
+		hash := submitHostile(t, node0, create)
+		requireVerdictAll(stepCtx(t), t, c, hash, tc.reason == "", tc.reason)
 	}
 }

@@ -50,7 +50,7 @@ type FailReason uint8
 const (
 	FailNone    FailReason = 0 // FailNone means the transaction executed successfully
 	FailVersion FailReason = 1 // FailVersion is a version conflict on a referenced object
-	FailFee     FailReason = 2 // FailFee is a missing, unowned, or underfunded gas coin, or below min_gas
+	FailFee     FailReason = 2 // FailFee is a missing, unowned, or underfunded gas coin, or a gas budget out of bounds
 	FailOwner   FailReason = 3 // FailOwner is a mutable-ref ownership mismatch
 	FailAuth    FailReason = 4 // FailAuth is a failed proof, signature, or hash check, or a refused validator registration
 	FailRevert  FailReason = 5 // FailRevert is a pod execution error

@@ -18,11 +18,6 @@ import (
 	"BluePods/internal/types"
 )
 
-const (
-	// defaultGasLimit is the default gas limit for transaction execution.
-	defaultGasLimit = 10_000_000
-)
-
 // State manages objects and transaction execution.
 type State struct {
 	db              *storage.Ledger                                                                                      // db is the ledger the state is stored in, retained for protocol-counter persistence
@@ -31,7 +26,7 @@ type State struct {
 	pods            *podvm.Pool                                                                                          // pods is the WASM runtime pool
 	isHolder        func(objectID [32]byte, replication uint16) bool                                                     // isHolder checks if this node stores an object
 	onObjectCreated func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) // onObjectCreated is called when a new object is created
-	signObject      func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte)                  // signObject eagerly attests a held object at the version actually persisted
+	signObject      func(id [32]byte, obj *types.Object)                                                                 // signObject eagerly attests a held object as it was persisted
 	parentValidator func(kind byte, parent [32]byte, sender [32]byte, tx *types.Transaction) bool                        // parentValidator asks consensus whether sender controls a created object's declared object-parent
 	epochSource     func() uint64                                                                                        // epochSource reports the epoch domain leases are measured against (nil = epoch 0)
 
@@ -41,6 +36,8 @@ type State struct {
 	storageRefundBPS uint64     // storageRefundBPS is the refund ratio in basis points (9500 = 95%)
 	totalValidators  int        // totalValidators is the fallback validator count when validatorCount is unset
 	validatorCount   func() int // validatorCount returns the live validator count; set to the consensus set so the storage-deposit formula matches consensus
+
+	instructionsPerGas uint64 // instructionsPerGas is how many WASM instructions a unit of declared gas buys
 
 	// Supply accounting.
 	supplyMu    sync.Mutex // supplyMu guards totalSupply and its persistence
@@ -164,11 +161,10 @@ func (s *State) SetOnObjectCreated(fn func(id [32]byte, version uint64, replicat
 
 // SetObjectSigner sets a callback that fires when a held, replicated object is
 // persisted at a new version, so the node can eagerly produce and store its BLS
-// attestation. The callback is invoked with the version actually written and the
-// object's owner, which the attestation hash binds so the eager signature covers
-// the same owner the verifier recomputes against at commit.
+// attestation. The callback receives the object exactly as it was stored, which is
+// what the attestation hash covers.
 // State holds only the func, so it never imports the aggregation package.
-func (s *State) SetObjectSigner(fn func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte)) {
+func (s *State) SetObjectSigner(fn func(id [32]byte, obj *types.Object)) {
 	s.signObject = fn
 }
 
@@ -193,6 +189,14 @@ func (s *State) SetStorageFees(storageFee, indexEntryFee, storageRefundBPS uint6
 	s.indexEntryFee = indexEntryFee
 	s.storageRefundBPS = storageRefundBPS
 	s.totalValidators = totalValidators
+}
+
+// SetInstructionsPerGas sets how many WASM instructions a unit of a transaction's
+// declared gas budget buys. It must be the value the fee parameters hold, since every
+// node has to stop a pod at the same instruction. Until it is called every execution
+// runs out of gas, so a node that forgets the wiring fails loudly.
+func (s *State) SetInstructionsPerGas(instructions uint64) {
+	s.instructionsPerGas = instructions
 }
 
 // SetValidatorCount wires a live validator-count source for the storage-deposit
@@ -234,7 +238,7 @@ func (s *State) runPod(atx *types.AttestedTransaction, tx *types.Transaction) er
 	}
 
 	podID := extractPodID(tx)
-	output, _, err := s.pods.Execute(podID, input, defaultGasLimit)
+	output, _, err := s.pods.Execute(podID, input, tx.MaxGas()*s.instructionsPerGas)
 	if err != nil {
 		return fmt.Errorf("execute pod:\n%w", err)
 	}
@@ -472,27 +476,27 @@ func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]b
 
 		events.ObjectUpdated(id, txHash, newVersion)
 
-		// Eagerly sign the version actually persisted (old version + 1). The owner
-		// is bound into the attestation hash, so pass the persisted object's owner.
-		// There is no holder filter on updates, so guard it explicitly.
-		s.eagerlySign(id, obj.ContentBytes(), newVersion, obj.Replication(), obj.OwnerBytes())
+		// There is no holder filter on updates, so eagerlySign guards it explicitly.
+		s.eagerlySign(id, data)
 	}
 }
 
 // eagerlySign invokes the object-signer callback for a held, replicated object.
 // Singletons (replication 0) are never attested, and objects this node does not
-// hold are skipped, so the work stays bounded by the held-object count. The owner
-// is threaded through because the attestation hash binds it.
-func (s *State) eagerlySign(id Hash, content []byte, version uint64, replication uint16, owner []byte) {
-	if s.signObject == nil || replication == 0 {
+// hold are skipped, so the work stays bounded by the held-object count. data is
+// the object as it was persisted, so the signature covers what this node serves.
+func (s *State) eagerlySign(id Hash, data []byte) {
+	obj := types.GetRootAsObject(data, 0)
+
+	if s.signObject == nil || obj.Replication() == 0 {
 		return
 	}
 
-	if s.isHolder != nil && !s.isHolder(id, replication) {
+	if s.isHolder != nil && !s.isHolder(id, obj.Replication()) {
 		return
 	}
 
-	s.signObject(id, content, version, replication, owner)
+	s.signObject(id, obj)
 }
 
 // rebuildObjectIncrementVersion rebuilds an Object as a standalone FlatBuffer with version+1.
@@ -571,9 +575,8 @@ func (s *State) applyCreatedObjects(output *types.PodExecuteOutput, txHash [32]b
 		data := rebuildObjectWithIDAndFees(id, &obj, fees)
 		s.objects.set(id, data)
 
-		// Eagerly sign the created object at its initial version, binding its owner
-		// into the attestation hash.
-		s.eagerlySign(id, obj.ContentBytes(), obj.Version(), obj.Replication(), obj.OwnerBytes())
+		// Eagerly sign the created object at its initial version.
+		s.eagerlySign(id, data)
 	}
 }
 

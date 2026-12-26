@@ -697,20 +697,38 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// object creation, fees, and validator changes are never applied twice. The
 	// hash covers the mutable refs (with versions), so a legitimate retry against a
 	// newer version has a different hash and is not blocked.
-	if txCommit, ok := txCommitHash(tx); ok {
-		if d.tracker.wasCommitted(txCommit) {
-			logger.Debug("duplicate tx skipped", "func", funcName)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
-			return FeeSplit{}
-		}
-
-		d.tracker.markCommitted(txCommit)
+	txCommit, hashed := txCommitHash(tx)
+	if hashed && d.tracker.wasCommitted(txCommit) {
+		logger.Debug("duplicate tx skipped", "func", funcName)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		return FeeSplit{}
 	}
 
 	// The versions are only checked here. They advance once every check a node can
 	// make without executing has passed: advancing them earlier would let anyone
 	// invalidate an object they do not own by naming it in a doomed transaction.
-	if !d.tracker.checkVersions(tx) {
+	current := d.tracker.checkVersions(tx)
+
+	// The attached copies are what the pod executes on, so they must be the
+	// replicated objects the transaction names, under the proofs verified above.
+	// Like a proof failure, a mismatch is a defect of the wrapper, which the sender
+	// never signed: anyone can wrap a transaction badly, so it returns before the
+	// hash is recorded and leaves the sender free to submit it again. A version
+	// conflict comes from the signed transaction itself and keeps its own verdict.
+	if current {
+		if err := d.checkAttachedObjects(atx, tx); err != nil {
+			logger.Warn("attached objects rejected", "func", funcName, "error", err)
+			d.emitTransaction(tx, false, FailAuth)
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+			return FeeSplit{}
+		}
+	}
+
+	if hashed {
+		d.tracker.markCommitted(txCommit)
+	}
+
+	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
@@ -720,7 +738,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// Protocol-level fee deduction (before execution)
 	feeSplit, storageDeposit, proceed := d.deductFees(tx, atx, producer)
 
-	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, min_gas violation)
+	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, gas budget out of bounds)
 	if !proceed {
 		logger.Debug("fee deduction rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailFee)
@@ -1051,14 +1069,21 @@ func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, v
 // against the object the pod creates; the caller pools it instead when execution
 // creates no object, so the debited fee never leaks from the supply identity.
 // proceed=true means fees were successfully handled (or no coin store is wired).
-// proceed=false means tx must be rejected (missing/invalid gas_coin, min_gas,
-// insufficient funds).
+// proceed=false means tx must be rejected (missing/invalid gas_coin, a gas budget
+// out of bounds, insufficient funds).
 func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, producer Hash) (FeeSplit, uint64, bool) {
 	if d.coinStore == nil {
 		return FeeSplit{}, 0, true
 	}
 
 	params := d.mustFeeParams() // fail loud: see mustFeeParams
+
+	// The declared budget is what the pod may consume on every node that executes,
+	// so it is bounded for every transaction, the fee-exempt ones included.
+	if gas := tx.MaxGas(); gas < params.MinGas || gas > params.MaxGas {
+		logger.Warn("max_gas out of bounds", "max_gas", gas, "min_gas", params.MinGas, "cap", params.MaxGas)
+		return FeeSplit{}, 0, false
+	}
 
 	// No gas coin: reject, unless this is a validator-set-management action.
 	// Genesis is seeded state and protocol actions (issuance, reward crediting,
@@ -1077,12 +1102,6 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 
 	var gasCoinID [32]byte
 	copy(gasCoinID[:], gasCoinBytes)
-
-	// min_gas anti-spam check
-	if tx.MaxGas() < params.MinGas {
-		logger.Warn("max_gas below minimum", "max_gas", tx.MaxGas(), "min_gas", params.MinGas)
-		return FeeSplit{}, 0, false
-	}
 
 	// Validate gas_coin ownership: must belong to sender
 	if err := d.validateGasCoin(tx, gasCoinID); err != nil {

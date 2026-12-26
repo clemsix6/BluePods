@@ -12,6 +12,8 @@ import (
 type FeeParams struct {
 	GasPrice           uint64 // GasPrice is the price per unit of gas
 	MinGas             uint64 // MinGas is the minimum gas per transaction (anti-spam), and the flat compute a declared-operation transaction pays for running no metered code
+	MaxGas             uint64 // MaxGas is the largest gas budget a transaction may declare, which bounds what any one of them makes a node execute
+	InstructionsPerGas uint64 // InstructionsPerGas is how many WASM instructions one unit of gas buys
 	TransitFee         uint64 // TransitFee is the fixed fee per standard object in the ATX
 	StorageFee         uint64 // StorageFee is the fixed fee per created object (flat 4 KB)
 	RentalRatePerEpoch uint64 // RentalRatePerEpoch is what one epoch of a domain lease costs; a register or renew pays it times the term declared in the header
@@ -52,6 +54,8 @@ func DefaultFeeParams() FeeParams {
 	return FeeParams{
 		GasPrice:           1,
 		MinGas:             100,
+		MaxGas:             10_000,
+		InstructionsPerGas: 1000,
 		TransitFee:         10,
 		StorageFee:         1000,
 		RentalRatePerEpoch: 100,
