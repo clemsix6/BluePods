@@ -1,37 +1,90 @@
 package attest
 
-import "testing"
+import (
+	"bytes"
+	"os"
+	"regexp"
+	"testing"
 
-// TestComputeObjectHash tests hash computation consistency.
-func TestComputeObjectHash(t *testing.T) {
-	content := []byte("test content for hashing")
-	version := uint64(42)
-	owner := []byte("owner-public-key-32-bytes-padxxx")
+	flatbuffers "github.com/google/flatbuffers/go"
 
-	hash1 := ComputeObjectHash(content, version, owner)
-	hash2 := ComputeObjectHash(content, version, owner)
+	"BluePods/internal/types"
+)
 
-	// Same input should produce same hash
-	if hash1 != hash2 {
-		t.Error("hash not deterministic")
+// hashedObject holds one value per field of the Object schema.
+type hashedObject struct {
+	id, owner, content []byte // id, owner and content are the variable-length fields
+	version, fees      uint64 // version and fees are the wide integers
+	replication        uint16 // replication is the holder count
+	parentKind         byte   // parentKind says what owner names
+}
+
+// hash builds the object and returns its attestation hash.
+func (o hashedObject) hash() [32]byte {
+	builder := flatbuffers.NewBuilder(256)
+	idVec := builder.CreateByteVector(o.id)
+	ownerVec := builder.CreateByteVector(o.owner)
+	contentVec := builder.CreateByteVector(o.content)
+
+	types.ObjectStart(builder)
+	types.ObjectAddId(builder, idVec)
+	types.ObjectAddVersion(builder, o.version)
+	types.ObjectAddOwner(builder, ownerVec)
+	types.ObjectAddReplication(builder, o.replication)
+	types.ObjectAddContent(builder, contentVec)
+	types.ObjectAddFees(builder, o.fees)
+	types.ObjectAddParentKind(builder, o.parentKind)
+	builder.Finish(types.ObjectEnd(builder))
+
+	return ComputeObjectHash(types.GetRootAsObject(builder.FinishedBytes(), 0))
+}
+
+// TestComputeObjectHash_CoversEveryField checks the hash is stable and changes
+// with every field the schema declares, so a proof never outlives a rewrite of the
+// object. A field added to the schema without a case here fails the test.
+func TestComputeObjectHash_CoversEveryField(t *testing.T) {
+	base := hashedObject{
+		id: bytes.Repeat([]byte{1}, 32), owner: bytes.Repeat([]byte{2}, 32), content: []byte("content"),
+		version: 42, fees: 7, replication: 10,
 	}
 
-	// Different version should produce different hash
-	hash3 := ComputeObjectHash(content, version+1, owner)
-	if hash1 == hash3 {
-		t.Error("different version should produce different hash")
+	if base.hash() != base.hash() {
+		t.Fatal("the hash of one object is not stable")
 	}
 
-	// Different content should produce different hash
-	hash4 := ComputeObjectHash([]byte("different content"), version, owner)
-	if hash1 == hash4 {
-		t.Error("different content should produce different hash")
+	mutations := map[string]func(*hashedObject){
+		"id":          func(o *hashedObject) { o.id = bytes.Repeat([]byte{9}, 32) },
+		"version":     func(o *hashedObject) { o.version++ },
+		"owner":       func(o *hashedObject) { o.owner = bytes.Repeat([]byte{9}, 32) },
+		"replication": func(o *hashedObject) { o.replication++ },
+		"content":     func(o *hashedObject) { o.content = []byte("other") },
+		"fees":        func(o *hashedObject) { o.fees++ },
+		"parent_kind": func(o *hashedObject) { o.parentKind++ },
 	}
 
-	// Different owner should produce different hash: this is what makes a
-	// quorum proof reject an object whose owner was rewritten.
-	hash5 := ComputeObjectHash(content, version, []byte("another-owner-public-key-32-byte"))
-	if hash1 == hash5 {
-		t.Error("different owner should produce different hash")
+	schema, err := os.ReadFile("../../types/object.fbs")
+	if err != nil {
+		t.Fatalf("read the schema: %v", err)
+	}
+
+	for _, field := range regexp.MustCompile(`(?m)^\s+([a-z_]+)\s*:`).FindAllSubmatch(schema, -1) {
+		mutate, ok := mutations[string(field[1])]
+		if !ok {
+			t.Errorf("%s: no case, make sure the hash covers it", field[1])
+			continue
+		}
+
+		changed := base
+		mutate(&changed)
+		if changed.hash() == base.hash() {
+			t.Errorf("%s: a rewritten object keeps the hash of the original", field[1])
+		}
+	}
+
+	// The same bytes, split differently between two fields.
+	shifted := base
+	shifted.owner, shifted.content = append(bytes.Clone(base.owner), 'c'), []byte("ontent")
+	if shifted.hash() == base.hash() {
+		t.Error("moving a byte from one field to the next keeps the hash")
 	}
 }
