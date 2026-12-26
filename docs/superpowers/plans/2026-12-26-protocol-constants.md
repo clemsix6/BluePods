@@ -114,7 +114,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 ### Task 5.2: The unit and the amounts (complex)
 
 - [ ] One token is 1,000,000 units: `genesis.Token`, used by `bpctl` to read and print amounts. The default supply is 100 million tokens, and the default minimum stake is a thousandth of it.
-- [ ] **Before anything else, the entry is weighed**: a directory of a million objects, with the ledger, the state tree and the index on disk, after compaction. The deposit is the bytes per object that a node without the content keeps, times 3.19 units, rounded up to the next hundred. The 1,200 below assume 370 bytes, 150 of them estimated. If the index is not on disk yet, a prototype of it is weighed.
+- [ ] **Before anything else, the entry is weighed**: a directory of a million objects, with the ledger, the state tree and the index on disk, after compaction. The deposit is the bytes per object that a node without the content keeps, times 3.19 units, rounded up to the next hundred. The 1,200 below come from 368 bytes, 148 of them measured on a prototype of the index. If the index is on disk by then, the real one is weighed, before and after compaction, with one child per parent, the worst case. Otherwise the figure of the prototype stands, and the work that brings the index weighs it.
 - [ ] Prices, in units: gas 1, minimum 100, entry 1,200. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
 - [ ] **The price of a name is not here.** 13,700 a day needs leases counted in days, and comes with them (#74). Charged by epoch, a name would cost 120 tokens a year at rest and 800 under load, instead of 5. Until then the rate per epoch stays.
 - [ ] A payment declares 100 gas in the client, where it declares 1,000 today. Without this, it costs ten times the approved price. The constant is shared, so each call gets its own budget:
@@ -223,7 +223,7 @@ It is part of the staked entry work, whose section 11 left the delay open.
 | Compact parent links | Consensus | An empty vertex of 200 parents weighs under 1 KB |
 | A transaction in a few vertices | Transactions | At 10 nodes, a payment sits in 3 vertices at most, and still commits when the first node that took it stops |
 | The hash of the content in the state (#95) | Signatures | What a validator set aside does not earn leaves the supply, with the event `supply.burned` and the reason `set_aside`; nobody else earns more. Whitepaper section 10, on the total supply |
-| Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache |
+| Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache. An object alone under its parent takes no more than the bytes its deposit pays for, 148 for the index, which needs the tree from child to parent to disappear |
 
 Without the first two, the relation on the link stays broken. Without the fourth, 100 million objects do not fit in memory.
 

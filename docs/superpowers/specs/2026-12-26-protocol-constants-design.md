@@ -212,10 +212,10 @@ Everything else goes to the rewards: the fees at the normal price, the 5% kept w
 |---|---|---|
 | Line of the ledger | 149 | Measured |
 | Leaf of the state tree | 71 | Measured |
-| Line of the index, on disk | 150 | **Estimated**: the index lives in memory today |
-| **Entry** | **370** | 1,179 units, so 1,200 |
+| Lines of the index, on disk | 148 | Measured on a prototype, for an object alone under its parent. The index lives in memory today |
+| **Entry** | **368** | 1,173 units, so 1,200 |
 
-The index has to be weighed on disk, on a million objects, before the code fixes the deposit. At 300 bytes instead of 150, the entry would cost 1,700.
+The deposit covers the worst case. Someone who keeps twenty objects under the same key costs 43 bytes of index for each. Two conditions come with the 148 bytes, measured on a million objects after compaction. The tree that goes from a child to its parent disappears, since the state tree already proves the parent: with it, the entry would cost 1,500. And the margin is thin, eight bytes, so the final index is weighed again, before compaction too.
 
 **Why storage stops dividing by the number of validators, and execution does not.** Execution is a flow: with more validators, each runs a smaller share, and the network really does more. Storage is a stock: ten copies stay ten copies, for years, whatever the size of the network.
 
