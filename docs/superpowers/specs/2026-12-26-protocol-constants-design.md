@@ -2,7 +2,7 @@
 
 **Goal:** Every value of the protocol has a written reason, and the values hold together: changing one that breaks another fails a test.
 
-**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty relations between them, and sixteen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
+**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-two relations between them, and sixteen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
 
 **Guiding principle:** A few hypotheses, and everything else computed from them. The relations matter more than the values: a value can move, a relation has to survive the move.
 
@@ -70,6 +70,8 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | A coin costs no more than an object, which weighs more | Ten times more | Half |
 | Naming an object pays for what it costs | 10, for a cost of 48 | 25, for a cost of 18 |
 | A day of payments moves less than the whole supply | Ten times the supply | 0.02% of it |
+| The price of gas about doubles, at most, while a full line empties | Never moves | 2.1 times |
+| Blocking the network for a day costs more than a third of consensus | No limit to fill | 28.8 million tokens, for 15 |
 
 **One relation stays broken.** At 100 million objects, a newcomer needs 18 hours to copy its share at the measured 286 objects per second. If every newcomer is to be ready within an epoch, the network holds about 5.4 million objects at rest, and 800,000 under load, when the same epoch lasts nine minutes. Fetching objects in groups removes the limit. A late newcomer does not break an object by itself: it counts as one absent holder.
 
@@ -157,9 +159,35 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 
 **A coin and another singleton cannot share a price.** Every node keeps both, but a coin weighs 300 bytes and another singleton can weigh 4 KB. At the price of a coin, someone could fill every node. The deposit of a singleton has to follow its real size. The transactions work decides how.
 
+### The price of a busy round
+
+The transaction line design says how the price of gas moves: up at the end of each round where work still waits for room, down otherwise. It is paid on entry, at the price of the round, and the sender signs the highest one they accept. These are its figures, simulated:
+
+| Value | Figure | Calculation |
+|---|---|---|
+| Rise, per round where work waits | 1.5% | Someone can fill the whole line at the normal price, and let the price climb alone while it empties. At 1.5% it doubles meanwhile. At 12.5%, the step of Ethereum, it would be multiplied by 360 |
+| Fall, per round without waiting | 6% | Holding a high price takes four rounds out of five, instead of one out of two if it fell as slowly as it rises. After a rush of honest payments, 95% of the room stays used instead of 80% |
+| Ceiling | 10,000 times the normal price, 1 USD per payment | Blocking the network for a day has to cost more than a third of consensus, 15 million tokens. At 1,000 times, it would cost 3 to 9 |
+| Highest price a wallet signs by default | 100 times the normal price, one cent per payment | Choice |
+
+The normal price is one unit, so the price is counted in thousandths of it. The first three go in the network file, with the other prices.
+
+| What an attacker wants, for an hour | What it costs | What an honest payment costs |
+|---|---|---|
+| Block everyone, at a fixed price | 360 USD at most | It does not pass |
+| Keep out those who refuse 0.1 cent | 850 to 2,700 USD | 0.1 cent |
+| Keep out those who refuse 1 cent | 8,500 to 26,500 USD | 1 cent |
+| Block everyone | 1.2 to 3.5 million USD | It does not pass |
+
+The lower figure holds when object calls use their half and rounds last 75 ms.
+
+**Object calls are ten times cheaper to disturb.** One validator with waiting work is enough to raise their price for all, so keeping out those who refuse 100 times the normal price costs 1,700 to 2,500 USD an hour at 100 validators, and half of that at 200. A price per validator would barely help: ten well-chosen validators touch nine calls out of ten. This is the first setting to simulate again.
+
+Ethereum moves by 12.5% per block of 12 seconds, [without a ceiling](https://eips.ethereum.org/EIPS/eip-1559): multiplying the price by 100 takes 8 minutes, against 15 to 23 seconds here. On Solana the [price of a signature](https://github.com/anza-xyz/solana-sdk/blob/master/fee-structure/src/lib.rs) is fixed, and senders outbid each other. On Sui the validators set a [reference price](https://docs.sui.io/concepts/tokenomics/gas-pricing) at each epoch, and on a [busy object](https://docs.sui.io/guides/developer/objects/local-fee-markets) the highest bidder passes first.
+
 ### Kept as they are
 
-The refund of 95%, no burn, the commission of 10%, the largest gas budget, 40 objects per transaction, 4 KB per object, the lifetime of a transaction, the interval and number of cuts, and the network limits per address. No relation contradicts them. The first three have no calculation behind them: they are product choices.
+The refund of 95%, no burn at the normal price, the commission of 10%, the largest gas budget, 40 objects per transaction, 4 KB per object, the lifetime of a transaction, the interval and number of cuts, and the network limits per address. No relation contradicts them. The first three have no calculation behind them: they are product choices.
 
 ## 5. What the values depend on
 
@@ -216,6 +244,7 @@ This part is a feature of its own, and gets its own plan. Until it exists, chang
 - **A relation is tested when its values are in the code**, in the pull request that sets them. None is written for a value that does not exist yet.
 - **Prices:** the same object costs the same deposit at 10 and 1,000 validators; a megabyte of arguments is refused; an object below the minimum copies is refused, by name.
 - **Gas per round:** a round that receives more than its share runs the rest in the following ones, in the same order on every node, after a restart included. A busy object does not delay payments, and no validator goes past its limit when every call goes to the same holders.
+- **Price of a busy round:** raised at every round of a full line, it stays under 2.2 times the normal price. At the ceiling, a day of full rounds costs more than half of the money staked.
 - **Objects changed:** a transaction that declares less than 8 gas per object it changes or creates is refused by name. One that fails still pays for the versions it advances, and still counts for every validator.
 
 ## 9. Whitepaper
@@ -236,6 +265,7 @@ One table lists the values with their reasons, and replaces the fee table marked
 - **The cost of the state tree** was measured on fewer objects than the target, on one core. At 100 million objects, both its time and what a newcomer downloads again will be a little higher. Spreading it over several cores would raise the object calls.
 - **The price of storage counts a quarter of the server for its disk.** That is an estimate, and it is high next to the price of a bare drive. It moves the deposits and the 26 USD in proportion.
 - **The real price of a token** is unknown. If it is worth ten times more, every price is ten times too high until the rules change.
+- **How people react to a price** is guessed. With twice the demand the network can take, spread evenly between those who accept the normal price and those who accept a thousand times that, the price settles about three times too high.
 - **Silence, sanctions and the value held in one object** are not priced. A cheater who gets the stake back loses only the time it was locked.
 
 The simulations and their order are kept apart from this document. They start once these rules are in `main`.

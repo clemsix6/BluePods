@@ -167,6 +167,7 @@ What it must satisfy, as tests:
 
 - [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects, except for one transaction that exceeds it alone and is paid back by the following rounds.
 - [ ] The 8 gas per object changed or created count for every validator, holder or not.
+- [ ] The price of a busy round takes its three values from the network file: `price_rise` 15 and `price_fall` 60, in thousandths per round, and `price_ceiling` 10,000. Relation tests on the default values: raised at each round of a full line, the price stays under 2.2 times the normal one; at the ceiling, a day of full rounds costs more than half of the money staked.
 - [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
 - [ ] Two transactions on the same object keep their order.
 - [ ] Every node runs the same transactions in the same rounds, after a restart and after a sync.
