@@ -231,13 +231,20 @@ Nothing in the node reads it.
 - `askFounder` asks once, with the same tries and time limit per request. It refuses on: a vertex signed by this node's key; a lowest round above 0; an answer that is unreadable, or that shows a vertex this node did not sign, since that is not an absence. `answerHoldingNothing` answers this request, and no longer the range request.
 - Gone: `readFounder`, `checkPage`, the total time limit, `DecodeWholeVertexRangeResp`, and the sentence about the first start on `vertexRangeChunk`.
 
-- [ ] **Test:** the tables of 2.2b follow, with their page cases replaced by: a vertex of this founder far above round 0 in a long history; a producer with several vertices at its last round; a vertex in this node's name that another key signed, refused; a peer that holds vertices but none of this founder. On the engine: the last vertex of a producer after a restart, of an unknown producer, and the lowest round of an empty store. On the messages: cut, too long, another tag. The tests of the start (together, one missing, alone, what enters during the question, killed during it) keep their assertions.
-- [ ] **Run, expect FAIL → implement → PASS** (`internal/network`, `internal/consensus`, `cmd/node`).
-- [ ] **Commit:** `A founder asks for its last vertex, not for the whole history`.
+- [x] **Test:** the tables of 2.2b follow, with their page cases replaced by: a vertex of this founder far above round 0 in a long history; a producer with several vertices at its last round; a vertex in this node's name that another key signed, refused; a peer that holds vertices but none of this founder. On the engine: the last vertex of a producer after a restart, of an unknown producer, and the lowest round of an empty store. On the messages: cut, too long, another tag. The tests of the start (together, one missing, alone, what enters during the question, killed during it) keep their assertions.
+- [x] **Run, expect FAIL → implement → PASS** (`internal/network`, `internal/consensus`, `cmd/node`).
+- [x] **Commit:** `A founder asks for its last vertex, not for the whole history`.
 
-### Task 2.3: Harness, scenarios and documents (integration)
+**As built:**
+- The messages are in `internal/network/lastvertex.go`, the engine side in `internal/consensus/last_vertex.go`, and the handler beside the question, in `cmd/node/founder.go`. A node whose engine is not built yet answers an error: it cannot say what it holds, and must not say nothing.
+- **`LowestRound` is the first round above the commit floor when a snapshot set one.** The lowest vertex held was not enough: any node accepts a round 0 vertex from a validator it knows, so a node that joined on a snapshot claimed to go back to round 0 as soon as a late founder sent its first vertex, and a founder that had lost its disk could start again.
+- A founder reached on an older version gives no usable answer, so the start is refused.
 
-**Files:** Modify `test/harness/{cluster,setup,node,options,diagnostics}.go` and their tests, the scenarios listed below, `test/TESTING.md`, `docs/WHITEPAPER.md` (sections 5 and 10, bootstrap parts of 11), `README.md`, `.github/workflows/` if a flag appears there. Create `test/scenarios/scenario_founders_test.go`.
+### Task 2.3: Harness and scenarios (integration)
+
+**In a pull request of its own,** on branch `feat/founded-clusters`, based on `feat/network-file`. Until it lands, seven scenarios are red on this branch alone, because their cluster has a single founder: it is alone in the committee of epoch 0, so it holds every object and leads every round (`Objects`, `ConsensusBasics`, `CLI`, `AnchorCrash`), decides as fast as its traffic asks (`JoinLoad`, `FullDisk`), and one asks for an epoch below the minimum (`Domains`). It is merged into this branch once reviewed, and the whole enters `main` at once.
+
+**Files:** Modify `test/harness/{cluster,setup,node,options,diagnostics}.go` and their tests, the scenarios listed below, `test/TESTING.md`, `.github/workflows/` if a flag appears there. The whitepaper and the README went with the first pull request, their commands run as written. Create `test/scenarios/scenario_founders_test.go`.
 
 **Produces:**
 - `NewCluster` creates the keys, builds the file in process with `internal/genesis`, starts every node at once as a founder with an equal stake, and waits until every node is ready and has committed a round. Node 0 holds the reserve coin; every founder has an owner key apart from its own, whose coin receives its rewards. The stake setup, the strict regime wait, `WithoutStakeSetup` and the bootstrap role of node 0 are gone. A file can be built with more founders than nodes started, for the late founder.
@@ -245,7 +252,6 @@ Nothing in the node reads it.
 - `Restart` is the same for every node. `Spawn` is unchanged, with its checkpoint.
 - `TestScenarioFounders`: three of four founders start and commit past the snapshot window; the fourth starts, catches up without a sync and reaches the same fingerprint; a founder restarted on an empty directory is refused and names the flag; the committee of epoch 0 is identical on all nodes after a validator joins during it.
 - `TestScenarioChurn` starts from two equal founders. Every other scenario that relied on node 0 being the founder, or on the setup's registrations, is corrected. `TestScenarioDomains` moves to the shortest epoch the file accepts, and its waits, counted in epochs, follow.
-- The README shows a local network from the two commands to three running nodes.
 
 - [ ] **Compile and run** the harness's own unit tests; `go vet ./test/...`.
 - [ ] **Commit:** `Scenario clusters are founded from a network file`.
@@ -254,6 +260,8 @@ Nothing in the node reads it.
 ---
 
 # Batch 3: the identity in signatures and connections
+
+**In a pull request of its own,** after the first one is in `main`.
 
 Starts once the change that makes an attestation cover the whole object is in the branch.
 
