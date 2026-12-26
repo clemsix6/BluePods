@@ -1,14 +1,12 @@
 package state
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 	"math/bits"
 	"sync"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-	"github.com/zeebo/blake3"
 
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
@@ -590,11 +588,7 @@ func txLocksDeposits(tx *types.Transaction) bool {
 
 // computeObjectID generates a deterministic object ID: blake3(txHash || index_u32_LE).
 func computeObjectID(txHash [32]byte, index uint32) Hash {
-	var buf [36]byte
-	copy(buf[:32], txHash[:])
-	binary.LittleEndian.PutUint32(buf[32:], index)
-
-	return blake3.Sum256(buf[:])
+	return types.CreatedObjectID(txHash, index)
 }
 
 // rebuildObjectWithIDAndFees rebuilds an Object with a custom ID and overridden fees.

@@ -328,7 +328,7 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field, or
@@ -347,6 +347,12 @@ names, in reference order, each under its own proof. The sender does not sign th
 wrapper, so nothing is charged and the hash is not recorded: the same transaction
 can commit later under an honest wrapper, and a journal then holds two
 `tx.committed` events for it.
+
+`delete_not_global` is the verdict on a pod call that declares an object deleted
+while only some nodes would execute it: it names a replicated object as mutable and
+creates none. The deletion stands only if the pod succeeds, and the nodes that do not
+execute could not tell. `tx.executed` therefore precedes the `state.object.deleted`
+of a pod call.
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
