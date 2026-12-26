@@ -599,10 +599,13 @@ func TestChecksumVerification_Corrupted(t *testing.T) {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 
-	// Corrupt the data (flip a byte in the middle)
-	corrupted := make([]byte, len(data))
-	copy(corrupted, data)
-	corrupted[len(corrupted)/2] ^= 0xFF
+	// Corrupt the content of the object, which only the checksum can tell
+	corrupted := bytes.Clone(data)
+	var carried types.SnapshotObject
+	if !types.GetRootAsSnapshot(corrupted, 0).Objects(&carried, 0) {
+		t.Fatal("the snapshot carries no object")
+	}
+	carried.DataBytes()[len(carried.DataBytes())/2] ^= 0xFF
 
 	// Apply should fail with corrupted data
 	db2, cleanup2 := createTestStorage(t)

@@ -52,6 +52,8 @@ func newReplayNode(t *testing.T, snapshot []byte) *replayNode {
 	var opts []consensus.Option
 	if snapshot != nil {
 		opts = applySnapshot(t, db, st, validators, snapshot)
+	} else {
+		validators.AddWithStake(consensus.Hash{0xFF}, "", [48]byte{}, 1, 0, false)
 	}
 
 	_, key, err := ed25519.GenerateKey(rand.Reader)

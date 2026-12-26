@@ -1,10 +1,19 @@
 package storage
 
 import (
+	"bytes"
+	"errors"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
 )
+
+// scanChunk is how many pairs a scan of the ledger reads each time it takes the
+// lock. It trades the cost of taking it again for the time a writer waits.
+const scanChunk = 1024
+
+// errChunkFull stops an iteration that has read a whole chunk.
+var errChunkFull = errors.New("chunk full")
 
 // Ledger is the part of the storage that holds what rounds produce: objects and
 // their versions, counters, validators, and the cursor saying how far the node
@@ -103,13 +112,49 @@ func (l *Ledger) SetBatch(pairs []KeyValue) error {
 }
 
 // IteratePrefix calls fn for each pair whose key has the given prefix, in key
-// order. It stops at the first error fn returns, and returns it. fn must not
-// write to the ledger.
+// order. It stops at the first error fn returns, and returns it.
+//
+// It holds the lock for one chunk of pairs at a time, never while fn runs, so a
+// scan of every object does not hold back the round being committed. A scan that
+// runs beside a round therefore sees each pair as it is when the scan gets there.
 func (l *Ledger) IteratePrefix(prefix []byte, fn func(key, value []byte) error) error {
+	from := prefix
+
+	for {
+		chunk := l.readChunk(from, prefixUpperBound(prefix))
+
+		for _, pair := range chunk {
+			if err := fn(pair.Key, pair.Value); err != nil {
+				return err
+			}
+		}
+
+		if len(chunk) < scanChunk {
+			return nil
+		}
+
+		// The smallest key after the last one read.
+		from = append(bytes.Clone(chunk[len(chunk)-1].Key), 0)
+	}
+}
+
+// readChunk copies the first pairs between two keys, at most scanChunk of them.
+func (l *Ledger) readChunk(lower, upper []byte) []KeyValue {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	return iterate(l.current(), prefix, fn)
+	var chunk []KeyValue
+
+	_ = iterate(l.current(), lower, upper, func(key, value []byte) error {
+		chunk = append(chunk, KeyValue{Key: bytes.Clone(key), Value: bytes.Clone(value)})
+		if len(chunk) == scanChunk {
+			return errChunkFull
+		}
+
+		return nil
+	})
+
+	return chunk
 }
 
 // current returns what reads and writes go to. The caller must hold mu.
