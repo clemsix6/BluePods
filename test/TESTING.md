@@ -78,6 +78,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioFullDisk` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -352,8 +353,8 @@ seat in it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`,
-`stake_rejected`.
+`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
+`bls_pop_invalid`, `stake_rejected`.
 
 `stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
 `undelegate` the protocol refused, for want of funds or of a known validator for
@@ -381,11 +382,18 @@ wrapper, so nothing is charged and the hash is not recorded: the same transactio
 can commit later under an honest wrapper, and a journal then holds two
 `tx.committed` events for it.
 
+`delete_not_global` is the verdict on a pod call that declares an object deleted
+while only some nodes would execute it: it names a replicated object as mutable and
+creates none. The deletion stands only if the pod succeeds, and the nodes that do not
+execute could not tell. `tx.executed` therefore precedes the `state.object.deleted`
+of a pod call.
+
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, an operation list past its bound, or references
-that are too many, malformed, repeated, or that give both an ID and a domain name.
-It is reached before any signature is checked. Client
+`created_objects_replication`, an operation list past its bound, references that
+are too many, malformed, repeated, or that give both an ID and a domain name, or a
+sender or sponsor that is a small-order key, under which anyone can forge a
+signature. It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.

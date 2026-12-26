@@ -792,6 +792,17 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return failedSplit
 	}
 
+	// A declared deletion only stands if the pod succeeds, which only the nodes that
+	// execute learn. So it needs every node to execute, or the object would survive
+	// on some and not on others. A replicated object is deleted by a declared
+	// operation, which takes no pod.
+	if tx.DeletedObjectsLength() > 0 && !d.executedByAll(tx) {
+		logger.Debug("declared deletion outside global execution rejected", "func", funcName)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_not_global")
+		return failedSplit
+	}
+
 	// Handle system transactions. A refused registration fails the whole
 	// transaction here, before any state is touched: joining the validator set is
 	// the only thing the transaction does. The verdict comes from committed bytes
@@ -818,16 +829,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	d.tracker.advanceVersions(tx)
 
 	d.handleDeregisterValidator(tx, commitRound)
-
-	// Deletion accounting runs here, on EVERY node, before the execution-sharding
-	// skip below: a replicated object lives only on its holders and a non-holder
-	// never executes, so releasing the storage deposit, refunding the gas coin, and
-	// burning the remainder must happen in the commit loop from the declared
-	// deletion set and the network-uniform tracker deposit — exactly as fee
-	// deduction does. Placing it before the skip is what keeps coins_total,
-	// deposits, and total_supply identical across holders and non-holders. Physical
-	// content removal stays holder-only in the execution path.
-	d.settleDeclaredDeletions(tx, txHash)
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
@@ -864,7 +865,12 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	logger.Debug("tx completed", "func", funcName, "success", success)
 
 	reason := FailNone
-	if !success {
+	if success {
+		// Every node reaches this point with the same verdict when the transaction
+		// deletes or creates anything, so the accounting below is the same everywhere.
+		d.settleDeclaredDeletions(tx, txHash)
+		feeSplit = poolUnlockedStorage(feeSplit, d.unusedStorage(tx, txHash, storageDeposit))
+	} else {
 		reason = FailRevert
 		feeSplit = failedSplit
 	}
@@ -882,8 +888,8 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // poolUnlockedStorage folds a storage deposit that was debited but never locked
 // into a fee split's epoch pool. A created-object transaction pays its storage
 // deposit up front, withheld from the pool in anticipation of locking it against
-// the object the pod creates. When the transaction is refused or its execution
-// fails no object is created, so nothing locks the withheld storage: pooling it
+// the object the pod creates. When the transaction is refused, its execution fails
+// or the pod creates fewer objects than declared, nothing locks it: pooling it
 // like the consumed portion keeps the full debited fee accounted, so the supply
 // identity does not leak the storage component in the deflationary direction.
 //
@@ -898,13 +904,36 @@ func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	return split
 }
 
+// unusedStorage returns the part of a withheld storage deposit that no object
+// locked: a transaction pays for every object it declares, and its pod may create
+// fewer. The tracker holds each created object's deposit, on every node. A free
+// transaction withholds nothing, so its declared creations, whose number only the size
+// of the transaction bounds, are not looked up.
+func (d *DAG) unusedStorage(tx *types.Transaction, txHash Hash, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+
+	var locked uint64
+	for i := 0; i < tx.CreatedObjectsReplicationLength(); i++ {
+		locked = safeAdd(locked, d.tracker.getFees(types.CreatedObjectID(txHash, uint32(i))))
+	}
+
+	if locked >= withheld {
+		return 0
+	}
+
+	return withheld - locked
+}
+
 // settleDeclaredDeletions runs the deposit accounting for every object the
 // transaction declares deleted, once per object, on every node. The declared set
 // (tx.deleted_objects) is intersected with the mutable_refs validateMutableRefOwnership
 // already verified are owned by the sender, so only an owned, referenced object is
 // settled — a tampered ID for an object the sender does not reference is ignored.
 // The caller has already refused a deletion that would orphan a child
-// (deletesParentedObject).
+// (deletesParentedObject) or that some nodes could not observe (executedByAll), and
+// runs this once the pod has succeeded: a failed call deletes nothing.
 func (d *DAG) settleDeclaredDeletions(tx *types.Transaction, txHash Hash) {
 	if d.coinStore == nil {
 		return
@@ -929,6 +958,30 @@ func (d *DAG) deletesParentedObject(tx *types.Transaction) bool {
 	}
 
 	return false
+}
+
+// executedByAll reports whether every node executes the transaction, whatever it
+// holds: the transaction creates objects, or names nothing but singletons as
+// mutable. A reference by domain name says nothing of its target's replication, so
+// it does not qualify. The state layer holds the deletions a pod returns to the
+// same rule.
+func (d *DAG) executedByAll(tx *types.Transaction) bool {
+	if tx.CreatedObjectsReplicationLength() > 0 {
+		return true
+	}
+
+	var ref types.ObjectRef
+	for i := 0; i < tx.MutableRefsLength(); i++ {
+		if !tx.MutableRefs(&ref, i) {
+			return false
+		}
+
+		if id, ok := mutableRefID(&ref); !ok || d.tracker.getReplication(id) > 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ownedDeletedRefs returns the IDs a transaction both declares deleted and

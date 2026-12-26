@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"slices"
 
 	"BluePods/internal/types"
 )
@@ -84,8 +85,13 @@ func validateDomainRegistrations(output *types.PodExecuteOutput) error {
 // domain reference, or an object created earlier in this same output.
 // Same-output parents are staged in output order so a nested creation (B under
 // a just-created A) is authorized before the tracker has learned A.
+//
+// An object the transaction deletes is no parent for anyone: its deletion settles
+// right after the pod, and a child left under it would answer to nobody. A
+// transaction that creates runs on every node, so they all refuse it alike.
 func (s *State) validateCreatedParents(output *types.PodExecuteOutput, tx *types.Transaction, txHash Hash) error {
 	sender := extractSender(tx)
+	deleted := deletedRefs(tx)
 	domainParents := s.domainReferencedParents(tx)
 	staged := make(map[Hash]bool, output.CreatedObjectsLength())
 
@@ -93,6 +99,10 @@ func (s *State) validateCreatedParents(output *types.PodExecuteOutput, tx *types
 	for i := 0; i < output.CreatedObjectsLength(); i++ {
 		if !output.CreatedObjects(&obj, i) {
 			continue
+		}
+
+		if obj.ParentKind() != parentKindKeyRoot && slices.Contains(deleted, objectOwner(&obj)) {
+			return fmt.Errorf("created object %d hangs under an object this transaction deletes", i)
 		}
 
 		if !s.createdParentAllowed(obj.ParentKind(), objectOwner(&obj), sender, staged, domainParents, tx) {
