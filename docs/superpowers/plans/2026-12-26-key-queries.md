@@ -50,13 +50,15 @@
 | 5 | Payments live | batch 5 of the same | opus |
 | 6 | Speed, scenario, documents | batch 5, and batch 6 of the same | sonnet |
 
-Batches 1 to 3 depend on nothing unmerged and stand on their own. Before batch 4 the orchestrator merges `origin/main`, or the branch of the first part, and rereads the line references below.
+**Two pull requests.** Batches 1 to 3 depend on nothing unmerged and stand on their own: they are merged first, with the documents they make true. Batches 4 to 6 follow in a second one. Before batch 4 the orchestrator merges `origin/main`, or the branch of the first part, and rereads the line references below.
 
 ---
 
 ## Batch 1: lists by pages (`review`)
 
 Every later list copies its way of proving a page, and a check that lets a child be hidden still compiles and passes on an honest node.
+
+**Before task 1,** write `TestLightClient_ReadsWhileEveryRoundMovesTheIndex` and `TestLightClient_FollowsEpochsWhileTheIndexMoves` (task 4) against the code as it is, run them, and keep their output for the report. They show the defect that tasks 2 and 4 remove. They are committed with task 4, so that every commit stays green.
 
 ### Task 1: A page of a tree, and its check (complex)
 
@@ -126,7 +128,7 @@ func (m *Manager) ValidatorSet(round uint64) ValidatorAnswer
 // GetValidatorTreeRequest gains Round uint64, 0 for the latest.
 ```
 
-**Why:** the signatures a client can check are those of a round slightly in the past, and an answer at the latest round folds to a root nobody has signed yet. Today such a read is tried again until the index stands still, which never happens on a busy network. The committee of a new epoch is read in the same way, so today a client on a busy network stops following it, and refuses everything two epochs later.
+**Why:** the signatures a client can check are those of a round slightly in the past, and an answer at the latest round folds to a root nobody has signed yet. Today such a read succeeds only if the index stands still for as long as an answer takes. Run on `main` with a round every 50 ms that each changes the index: 17 reads refused out of 50 when an answer takes 5 ms, 50 out of 50 when it takes 200 ms, none with a round every 500 ms. The committee of a new epoch is read in the same way: a hundred anchors read in a row never followed it, and two epochs later the client refused everything.
 
 **Decisions:**
 
@@ -260,13 +262,13 @@ func (p *pace) wait(ctx context.Context) error
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestLightClient_ReadsWhileEveryRoundMovesTheIndex(t *testing.T) // a fixture that records a new version at each request: name and list succeed; the same test on the code before this task fails with ErrUnanchored
+func TestLightClient_ReadsWhileEveryRoundMovesTheIndex(t *testing.T) // a fixture that records a new version at each request: name and list succeed; it must be seen to fail with ErrUnanchored on the code before task 2, and the report quotes that output
 func TestLightClient_AsksAgainWhenTheRoundIsNoLongerKept(t *testing.T) // answered at the latest: second try succeeds, three failures give ErrUnanchored
 func TestLightClient_ALongListChecksSignaturesOnce(t *testing.T)     // 20 pages, round kept: one anchor request
 func TestLightClient_ANewListStartsWithANewAnchor(t *testing.T)
 func TestLightClient_WithoutAnAnchorIsAnError(t *testing.T)          // node just restarted: no bundle, an error that says so; the plain client answers
 func TestLightClient_NeverBackwards(t *testing.T)                    // an old bundle replayed with its proofs: ErrBackwards; the same round again: accepted; a node 3 rounds late that catches up: accepted
-func TestLightClient_FollowsEpochsWhileTheIndexMoves(t *testing.T)   // 5 epochs, every round moves the index: the committee follows and the reads succeed
+func TestLightClient_FollowsEpochsWhileTheIndexMoves(t *testing.T)   // 5 epochs, every round moves the index: the committee follows and the reads succeed; seen to fail before task 2 in the same way
 func TestLightClient_AWalkChecksSignaturesOnce(t *testing.T)         // 50 objects, round kept: one anchor request
 func TestPace_StaysUnderWhatANodeAllows(t *testing.T)                // fake clock: 200 requests against a bucket of 64 and 32 per second, none refused
 func TestPace_ARefusedRequestIsAskedAgain(t *testing.T)
@@ -520,7 +522,8 @@ var ErrNameUnknown, ErrNameExpired error
 
 - [ ] **Step 1:** Extend `test/scenarios/scenario_hierarchy_test.go` (`testProvedSubtreeTransferAndRecovery`) with `ListNames` and `KeyToPay` through the same light client, then a payment to the key it returns, and `scenario_cli_test.go` with `bpctl key`.
 - [ ] **Step 2:** Run `go build ./... && go vet ./...`, the unit suite, and `-race` on `internal/index`, `internal/state`, `cmd/node` and `pkg/client`, PASS.
-- [ ] **Step 3:** Commit "Scenarios list names and pay one". The orchestrator runs `Hierarchy`, `CLI`, `Domains`, `Joining`, `Objects` and `Stake` on the branch.
+- [ ] **Step 3:** Documents of record, for what these three batches make true: the parts of task 21 on lists by pages, names, stake and the key to pay.
+- [ ] **Step 4:** Commit "Scenarios list names and pay one". The orchestrator runs `Hierarchy`, `CLI`, `Domains`, `Joining`, `Objects` and `Stake` on the branch.
 
 ---
 
