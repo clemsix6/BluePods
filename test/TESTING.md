@@ -6,8 +6,8 @@ real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
 every scenario ends with an automatic check of the cardinal invariants
-(convergence, zero rollback, same verdicts, supply conservation) before the
-cluster tears down.
+(convergence, zero rollback, same verdicts, shared lead, supply conservation)
+before the cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
 mechanisms; this document covers the scenario corpus only.
@@ -60,6 +60,7 @@ runs the corpus. The current corpus:
 |---|---|---|
 | functional | `TestScenarioBootstrap` | 1 |
 | functional | `TestScenarioConsensusBasics` | 5 |
+| functional | `TestScenarioSharedLead` | 5 |
 | functional | `TestScenarioFees` | 5 |
 | functional | `TestScenarioEpochs` | 10 |
 | functional | `TestScenarioObjects` | 12 |
@@ -241,7 +242,9 @@ laggards), zero rollback (anchor rounds strictly increase within a process
 segment; a round committed twice never carries two different anchors), same
 verdicts (every node decides each appearance of a transaction alike: accepted in
 the same vertex, refused elsewhere for the same reason; only a pod's own failure
-may differ, since only holders run it), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
+may differ, since only holders run it), shared lead (no validator leads round after
+round in a committee of three or more), and supply conservation
+(`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
