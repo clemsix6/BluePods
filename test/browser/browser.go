@@ -25,6 +25,9 @@ const (
 	outputDelay = 5 * time.Second
 )
 
+// crashFolder is where Chrome keeps its crash reports, inside the profile of the test.
+const crashFolder = "crashes"
+
 // installations lists, for each browser, where to look for it: the macOS application
 // first, then the command on the PATH. A wrapper script on the PATH of macOS would not pass
 // the signal that stops the browser on.
@@ -82,6 +85,10 @@ func Open(t *testing.T, name, url string) {
 	t.Cleanup(func() {
 		stop(t, command)
 
+		if _, err := os.Stat(filepath.Join(profile, crashFolder)); name == "chrome" && err != nil {
+			t.Errorf("Chrome did not keep its crash reports in the folder of the test: %v", err)
+		}
+
 		if t.Failed() {
 			t.Logf("output of %s:\n%s", name, output)
 		}
@@ -130,7 +137,7 @@ func arguments(name, profile, url string) ([]string, error) {
 // the crash reporters away from the person's own folders, which Chrome uses for that
 // whatever the profile.
 func environment(profile string) []string {
-	kept := []string{"BREAKPAD_DUMP_LOCATION=" + profile, "MOZ_CRASHREPORTER_DISABLE=1"}
+	kept := []string{"BREAKPAD_DUMP_LOCATION=" + filepath.Join(profile, crashFolder), "MOZ_CRASHREPORTER_DISABLE=1"}
 
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "DYLD_INSERT_LIBRARIES=") {
