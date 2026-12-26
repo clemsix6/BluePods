@@ -139,7 +139,7 @@ func ReplicationRatio(
 		return 1, 1
 	}
 
-	// No mutable object to pick holders from: every validator runs the call.
+	// No holder to pick, so nothing narrows the price.
 	if len(mutableRefs) == 0 {
 		return 1, 1
 	}
