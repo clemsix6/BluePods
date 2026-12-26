@@ -17,20 +17,15 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 	}
 
 	n.blsKey = blsKey
-	n.rendezvous = aggregation.NewRendezvous(validators)
 
 	// Initialize epoch holders and set epoch transition callback
 	if n.dag != nil {
 		n.dag.InitEpochHolders()
 
 		n.dag.OnEpochTransition(func(epoch uint64) {
-			// Rebuild Rendezvous with the new epoch holders
-			epochHolders := n.dag.EpochHolders()
-			n.rendezvous = aggregation.NewRendezvous(epochHolders)
-
-			logger.Info("rendezvous rebuilt for epoch",
+			logger.Info("holders changed for epoch",
 				"epoch", epoch,
-				"holders", epochHolders.Len(),
+				"holders", n.dag.EpochHoldersCount(),
 			)
 
 			// Background scan for object redistribution
@@ -124,19 +119,14 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 // initFeeSystem configures protocol-level fee deduction and storage deposits.
 // The parameters themselves are already wired into consensus at construction
 // (committedStateOpts): what this adds is the coin store and the holder
-// computation, which only exist once the rendezvous does. Both sides read the
+// computation, which only exist once the DAG does. Both sides read the
 // SAME parameters — a second allocation here would let the deposit stamped on a
 // created object and the fee debited for it drift under any future change.
 func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
 	feeParams := n.feeParams()
 
-	// Build holder computation closure for replication ratio
-	computeHolders := func(objectID [32]byte, replication int) []consensus.Hash {
-		return n.rendezvous.ComputeHolders(objectID, replication)
-	}
-
 	// Wire into DAG for fee deduction at commit
-	n.dag.SetFeeSystem(n.state, feeParams, computeHolders)
+	n.dag.SetFeeSystem(n.state, feeParams, n.holdersOf)
 
 	// Wire into state for storage deposits on object creation/deletion
 	n.state.SetStorageFees(
@@ -152,6 +142,14 @@ func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
 	n.state.SetValidatorCount(validators.Len)
 }
 
+// holdersOf returns the validators that hold an object. Fees depend on it, so it
+// reads the set frozen for the epoch, the one every node shares: the live set
+// already counts whoever registered since, and a node that restarted or joined in
+// between would charge other amounts than the rest of the network.
+func (n *Node) holdersOf(objectID [32]byte, replication int) []consensus.Hash {
+	return aggregation.NewRendezvous(n.dag.EpochHolders()).ComputeHolders(objectID, replication)
+}
+
 // buildIsHolder creates a closure that checks if this node is a holder for an object.
 func (n *Node) buildIsHolder(myPubkey consensus.Hash) func(objectID [32]byte, replication uint16) bool {
 	return func(objectID [32]byte, replication uint16) bool {
@@ -160,7 +158,7 @@ func (n *Node) buildIsHolder(myPubkey consensus.Hash) func(objectID [32]byte, re
 			return true
 		}
 
-		holders := n.rendezvous.ComputeHolders(objectID, int(replication))
+		holders := n.holdersOf(objectID, int(replication))
 		for _, h := range holders {
 			if h == myPubkey {
 				return true

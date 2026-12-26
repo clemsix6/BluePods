@@ -227,9 +227,6 @@ func TestSyncConstructionPaths_WireTheSharedStateSeams(t *testing.T) {
 			if n.idxManager == nil {
 				t.Error("no index manager: this node anchors (0, zero root) in everything it produces or serves")
 			}
-			if n.rendezvous == nil {
-				t.Error("no rendezvous: the fee system's holder computation and the epoch scan are unwired")
-			}
 			if n.isHolder == nil {
 				t.Error("no isHolder: execution and storage sharding are unwired")
 			}
