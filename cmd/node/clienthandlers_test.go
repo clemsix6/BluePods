@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"BluePods/internal/network"
 	"BluePods/internal/state"
 	"BluePods/internal/types"
+	"BluePods/pkg/client"
 )
 
 // captureEvents swaps the default slog logger for a JSON handler writing into a
@@ -74,6 +76,7 @@ func submitTestNode(t *testing.T) *Node {
 	t.Cleanup(func() { n.dag.Close(); db.Close() })
 
 	n.txIndex = newTxStatusIndex()
+	n.cfg.Faucet = true
 
 	return n
 }
@@ -221,6 +224,37 @@ func TestHandleFaucet_EmitsIngressTxReceived(t *testing.T) {
 	}
 	if rec["tx"] != hex.EncodeToString(resp.Hash) {
 		t.Errorf("tx = %v, want %s", rec["tx"], hex.EncodeToString(resp.Hash))
+	}
+}
+
+// TestFaucetIsRefusedByDefault asks a node started without --faucet for tokens, with the
+// client the command line uses. The caller is told why, and nothing leaves the coin.
+func TestFaucetIsRefusedByDefault(t *testing.T) {
+	key := testNodeKey(t)
+	n := liveFounder(t, key, loneNetwork(t, key))
+	coinID := genesis.GenesisCoinID(deriveOwner(n.cfg.PrivateKey))
+	before := bytes.Clone(n.state.GetObject(coinID))
+	if before == nil {
+		t.Fatal("fixture: the node has no starting coin")
+	}
+
+	c, err := client.NewClient(n.network.Addr(), n.systemPod)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	logs := captureEvents(t)
+
+	_, _, err = c.Faucet([32]byte{0x42}, 100)
+	if err == nil || !strings.Contains(err.Error(), faucetDisabledErr) {
+		t.Errorf("faucet answered %v, want %q", err, faucetDisabledErr)
+	}
+
+	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 3)
+	if !bytes.Equal(before, n.state.GetObject(coinID)) {
+		t.Error("the node's coin changed")
+	}
+	if got := eventsNamed(t, logs, events.EvIngressTxReceived); len(got) != 0 {
+		t.Errorf("the refused request was submitted: %v", got)
 	}
 }
 

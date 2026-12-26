@@ -199,18 +199,15 @@ func waitForVertex(n *Node, hash consensus.Hash) bool {
 
 // TestVertexFetcherWiredOnEveryConstructionPath is the anti-regression guard for the
 // bug this task fixes: the recovery was shipped with SetVertexFetcher never called, so
-// every joiner stalled. Each real DAG construction path — bootstrap, synced validator,
+// every joiner stalled. Each real DAG construction path — founder, synced validator,
 // synced listener — must leave a fetcher wired.
 func TestVertexFetcherWiredOnEveryConstructionPath(t *testing.T) {
-	bootstrap := newFetchTestNode(t)
-	bootstrap.cfg.Bootstrap = true
-	if err := bootstrap.initConsensus(); err != nil {
-		t.Fatalf("bootstrap init: %v", err)
+	founder := newFetchTestNode(t)
+	openConsensus(t, founder)
+	if !founder.dag.VertexFetcherWired() {
+		t.Fatal("founder construction path did not wire the vertex fetcher")
 	}
-	if !bootstrap.dag.VertexFetcherWired() {
-		t.Fatal("bootstrap construction path did not wire the vertex fetcher")
-	}
-	bootstrap.dag.Close()
+	founder.dag.Close()
 
 	validator := newFetchTestNode(t)
 	if err := validator.initSyncedConsensus(&snapshotResult{}); err != nil {

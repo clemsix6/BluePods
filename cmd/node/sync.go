@@ -25,6 +25,7 @@ type snapshotResult struct {
 	domainEntries      []state.DomainEntry            // domainEntries is the set of domain mappings from the snapshot
 	issuanceRateMicro  uint64                         // issuanceRateMicro is the restored thermostat rate, applied via a DAG construction Option
 	regimeState        []byte                         // regimeState is the consensus epoch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
+	epoch              uint64                         // epoch is the one the snapshot was cut in, set once the engine is built on it and before any round is replayed
 }
 
 // runJoin runs a node that holds nothing of its own: it syncs, then registers as
@@ -48,7 +49,6 @@ func (n *Node) runJoin() error {
 		}
 	})
 
-	// Connect to bootstrap
 	peer, err := n.network.Connect(n.cfg.BootstrapAddr)
 	if err != nil {
 		return fmt.Errorf("connect to bootstrap:\n%w", err)
@@ -73,22 +73,19 @@ func (n *Node) runJoin() error {
 	// Connect to existing validators from snapshot to form mesh network
 	n.connectToExistingValidators()
 
-	// Register as validator by sending raw tx to bootstrap
+	// Register as validator by sending raw tx to the upstream
 	if !n.cfg.Listener {
 		if err := n.registerAsValidator(); err != nil {
 			return fmt.Errorf("register validator:\n%w", err)
 		}
 	}
 
-	// Start snapshot manager
-	n.snapManager = sync.NewSnapshotManager(n.storage, n.dag)
-	n.snapManager.SetDomainExporter(n.state)
-	n.snapManager.Start()
+	n.startSnapshots()
 
 	logger.Info("joined the network", "round", n.dag.Round(), "listener", n.cfg.Listener)
 	events.NodeReady(n.dag.Round())
 
-	return n.serve()
+	return nil
 }
 
 // performSync executes the full sync process: buffer, snapshot, replay.
@@ -149,11 +146,11 @@ func (n *Node) performSync(peer *network.Peer) error {
 	}
 
 	// Fail-closed: everything above is the source's claim until a stake quorum
-	// of the checkpointed validator set attests the root this node rebuilt for
+	// of a validator set it trusts attests the root this node rebuilt for
 	// itself (see checkpoint.go for the chain). A node that cannot prove its
 	// state never reaches sync.completed, so nothing downstream — the
 	// harness's readiness gate included — ever observes it as live.
-	if err := n.verifySyncedState(rebuiltFrontier); err != nil {
+	if err := n.verifySyncedState(result.epoch, rebuiltFrontier); err != nil {
 		return fmt.Errorf("verify synced state:\n%w", err)
 	}
 
@@ -233,54 +230,29 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 	return result, nil
 }
 
-// initSyncedConsensus builds the DAG of a node that has just applied a snapshot.
-// A validator and a listener go through it alike: a listener produces nothing, but
-// it commits the same ordered log, and any setting or wiring it lacked would lead
-// it to a state no validator holds.
+// initSyncedConsensus builds and starts the engine of a node that has just applied a
+// snapshot, a validator or a listener alike.
 func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
 
 	// The import reads the round the snapshot was cut at, so that option comes first.
-	opts := []consensus.Option{consensus.WithLastCommittedRound(result.lastCommittedRound)}
-	opts = append(opts, n.governedConsensusOpts()...)
-	opts = append(opts,
+	n.buildConsensus(
+		consensus.WithLastCommittedRound(result.lastCommittedRound),
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
 		consensus.WithSyncedValidators(result.validators),
 	)
-	opts = n.appendEpochOpts(opts)
 
-	// The index rebuilt from the applied snapshot, the domain registry and the
-	// governed fee parameters. A synced validator produces vertices as soon as
-	// it is registered, so an index wired any later is not a silent gap: it
-	// anchors (0, zero root) in every vertex, and stage-1 ingress verification
-	// makes every indexed peer reject them once the vertex round leaves the
-	// genesis epoch. See committedStateOpts for the frontier seed's derivation.
-	opts = append(opts, n.committedStateOpts()...)
-
-	n.dag = consensus.New(
-		n.storage,
-		n.cfg.Network.Validators(),
-		n.network,
-		n.systemPod,
-		0, // epoch
-		n.cfg.PrivateKey,
-		n.state,
-		opts...,
-	)
-	go n.processCommitted()
-
-	// Wire missing-ancestor recovery (synced construction site).
-	n.dag.SetVertexFetcher(n.newVertexFetcher())
+	// Before the loops run: they decide the rounds imported and replayed, and may
+	// leave the epoch of the snapshot behind at any moment.
+	result.epoch = n.dag.Epoch()
 
 	logger.Info("DAG created",
 		"validators", n.dag.ValidatorsInfo(),
 		"round", n.dag.Round(),
 	)
 
-	n.setupValidatorCallback()
-	n.initAggregation()
 	n.dag.Start()
 
 	return nil

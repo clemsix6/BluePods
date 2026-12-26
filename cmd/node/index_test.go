@@ -239,9 +239,9 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 
 // syncedJoiner builds the cmd/node-level shape of a node that joins by sync:
 // its own storage, network handle and state, the founders of the source's network,
-// the snapshot's domains imported, and NO pre-existing DAG or index — NewNode skips initConsensus
-// entirely whenever BootstrapAddr is set, so everything the joiner runs on is
-// built by the sync-side construction paths.
+// the snapshot's domains imported, and NO pre-existing DAG or index — NewNode builds
+// no engine for a node that syncs, so everything the joiner runs on is built by the
+// sync-side construction paths.
 func syncedJoiner(t *testing.T, src syncSource) *Node {
 	t.Helper()
 

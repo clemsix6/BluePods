@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/ed25519"
-	"errors"
 	"fmt"
 	"os"
 
@@ -44,8 +43,14 @@ func (n *Node) initPodVM() error {
 		return fmt.Errorf("read system pod WASM:\n%w", err)
 	}
 
-	// Use blake3 hash as system pod ID
+	// The pod's identity is the hash of its bytes, and the network's nodes must all
+	// run the same one.
 	n.systemPod = blake3.Sum256(wasmBytes)
+	if n.systemPod != n.cfg.Network.SystemPod {
+		pool.Close()
+		return fmt.Errorf("system pod %s hashes to %x and the network file names %x: pass --system-pod with the pod of this network",
+			n.cfg.SystemPodPath, n.systemPod, n.cfg.Network.SystemPod)
+	}
 
 	if _, err := pool.Load(wasmBytes, &n.systemPod); err != nil {
 		pool.Close()
@@ -80,10 +85,32 @@ func (n *Node) initNetwork() error {
 	return nil
 }
 
-// initConsensus initializes the DAG consensus engine.
-func (n *Node) initConsensus() error {
-	opts := append(n.appendEpochOpts(n.governedConsensusOpts()), n.committedStateOpts()...)
+// resumeConsensus builds and starts the engine of a node over the state its data
+// directory already holds.
+func (n *Node) resumeConsensus() {
+	n.buildConsensus()
+	n.dag.Start()
+}
 
+// foundConsensus builds the engine of a founder over an empty data directory, writes
+// the state the network file describes and starts. The genesis comes after the build,
+// which wires the coin store it goes through, and before any loop runs.
+func (n *Node) foundConsensus() {
+	n.buildConsensus()
+
+	is := n.cfg.Network.InitialState()
+	n.dag.SeedGenesis(is, n.cfg.Network.ID())
+	logger.Info("seeded genesis state", "coins", len(is.Coins), "supply", is.Supply, "bonded", is.Bonded)
+
+	n.dag.Start()
+}
+
+// buildConsensus builds the consensus engine and everything it is wired to, and leaves
+// its loops to an explicit Start. Every way of starting goes through it, a listener's
+// included: a listener produces nothing, but it commits the same ordered log, and any
+// setting or wiring it lacked would lead it to a state no validator holds. own describes
+// the state this start brings with it, when it does not come from the data directory.
+func (n *Node) buildConsensus(own ...consensus.Option) {
 	n.dag = consensus.New(
 		n.storage,
 		n.cfg.Network.Validators(),
@@ -92,71 +119,16 @@ func (n *Node) initConsensus() error {
 		0, // epoch
 		n.cfg.PrivateKey,
 		n.state,
-		opts...,
+		append(n.consensusOptions(), own...)...,
 	)
 	go n.processCommitted()
 
-	// Wire missing-ancestor recovery (bootstrap construction site). Every construction
-	// path must do this, or a decided anchor whose ancestry never gossips stalls.
+	// Without missing-ancestor recovery, a decided anchor whose ancestry never
+	// gossips stalls the node.
 	n.dag.SetVertexFetcher(n.newVertexFetcher())
 
 	n.setupValidatorCallback()
 	n.initAggregation()
-
-	if err := n.seedGenesisState(); err != nil {
-		return fmt.Errorf("seed genesis:\n%w", err)
-	}
-
-	n.dag.Start()
-
-	return nil
-}
-
-// governedConsensusOpts returns what every construction path passes, synced or
-// built from local state: the network-wide parameters, and the listener mode,
-// which a restart must keep.
-func (n *Node) governedConsensusOpts() []consensus.Option {
-	var opts []consensus.Option
-
-	if n.cfg.GossipFanout > 0 {
-		opts = append(opts, consensus.WithGossipFanout(n.cfg.GossipFanout))
-	}
-
-	if n.cfg.Listener {
-		opts = append(opts, consensus.WithListenerMode())
-	}
-
-	return opts
-}
-
-// seedGenesisState writes the state the network file describes, on a bootstrap node
-// whose data directory is empty. It must run after initAggregation wires the coin store,
-// and before Start.
-//
-// A directory that already holds the node's own state is left as it is: seeding it again
-// would undo every balance change committed since genesis. One that holds anything else
-// was left by a join that never proved its state, and a genesis written over it would
-// make what remains of it the node's own.
-func (n *Node) seedGenesisState() error {
-	if !n.cfg.Bootstrap {
-		return nil
-	}
-
-	if _, adopted := consensus.AdoptedNetwork(n.storage); adopted {
-		logger.Info("genesis already written, resuming", "supply", n.state.TotalSupply())
-		return nil
-	}
-
-	if !n.storage.Empty() {
-		return errors.New("the data directory holds state this node never adopted, left by an unfinished join: join again, or start from an empty one")
-	}
-
-	is := n.cfg.Network.InitialState()
-	n.dag.SeedGenesis(is, n.cfg.Network.ID())
-
-	logger.Info("seeded genesis state", "coins", len(is.Coins), "supply", is.Supply, "bonded", is.Bonded)
-
-	return nil
 }
 
 // deriveOwner returns the 32-byte owner pubkey from an Ed25519 private key.
@@ -165,17 +137,4 @@ func deriveOwner(priv ed25519.PrivateKey) [32]byte {
 	copy(owner[:], priv.Public().(ed25519.PublicKey))
 
 	return owner
-}
-
-// appendEpochOpts adds epoch options if configured.
-func (n *Node) appendEpochOpts(opts []consensus.Option) []consensus.Option {
-	if n.cfg.EpochLength > 0 {
-		opts = append(opts, consensus.WithEpochLength(n.cfg.EpochLength))
-	}
-
-	if n.cfg.MaxChurnPerEpoch > 0 {
-		opts = append(opts, consensus.WithMaxChurnPerEpoch(n.cfg.MaxChurnPerEpoch))
-	}
-
-	return opts
 }

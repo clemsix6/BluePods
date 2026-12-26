@@ -76,8 +76,7 @@ func TestClusterBasics(t *testing.T) {
 // fail-closed join: a spawned node must pin a REAL checkpoint derived from the
 // node it syncs from, and complete the verification the node binary now runs
 // before it reports sync.completed. Without this the whole scenario corpus
-// would exercise the --insecure-bootstrap escape hatch and prove nothing about
-// the gate.
+// would prove nothing about the gate.
 //
 // WithoutInvariants for the same reason as TestClusterBasics: the newcomer's
 // registration is a second one in this cluster.
@@ -89,7 +88,7 @@ func TestClusterSpawnJoinsOnTheVerifiedPath(t *testing.T) {
 	n := c.Spawn()
 
 	if n.trustCheckpointArg() == "" {
-		t.Fatal("the spawned node pinned no checkpoint: it joined on the escape hatch, not the verified path")
+		t.Fatal("the spawned node pinned no checkpoint: it was not judged against the committee of its source")
 	}
 
 	if refusals := n.Journal().Events("node.stopping", Attr("reason", "sync_unverified")); len(refusals) != 0 {
@@ -103,10 +102,6 @@ func TestClusterSpawnJoinsOnTheVerifiedPath(t *testing.T) {
 
 	if !strings.Contains(string(logs), verifiedJoinLog) {
 		t.Fatal("the spawned node never reported a verified join: the gate did not run")
-	}
-
-	if strings.Contains(string(logs), "INSECURE BOOTSTRAP") {
-		t.Fatal("the spawned node warned about an insecure bootstrap: the checkpoint was not honoured")
 	}
 
 	// Resuming needs state the node OWNS, and proving the join is only half of
@@ -184,7 +179,7 @@ func TestClusterJoinRefusesAWrongCheckpoint(t *testing.T) {
 	// Same epoch, a root no committee hashes to.
 	wrong := fmt.Sprintf("%d:%s", 0, strings.Repeat("ab", 32))
 
-	refused, err := c.startOneErr(99, false, source.QUICAddr, wrong, false)
+	refused, err := c.startOneErr(99, source.QUICAddr, wrong)
 	if err != nil {
 		t.Fatalf("start the refusing node: %v", err)
 	}
@@ -199,5 +194,25 @@ func TestClusterJoinRefusesAWrongCheckpoint(t *testing.T) {
 
 	if completed := refused.Journal().Events("sync.completed"); len(completed) != 0 {
 		t.Fatal("the refusing node reported sync.completed: it went live on state it could not verify")
+	}
+}
+
+// TestClusterFounderJudgesAnEarlyJoin joins without a checkpoint, while the network is
+// in its first epoch: the founder of the file attests the state, through the same gate.
+func TestClusterFounderJudgesAnEarlyJoin(t *testing.T) {
+	c := NewCluster(t, 1, WithoutInvariants())
+	n := c.SpawnWithCheckpoint("")
+	c.waitNodeReady(n)
+
+	if len(n.Journal().Events("sync.completed")) != 1 {
+		t.Fatal("the node is ready without having completed a sync")
+	}
+
+	logs, err := os.ReadFile(filepath.Join(n.Dir, "stdout.log"))
+	if err != nil {
+		t.Fatalf("read node log: %v", err)
+	}
+	if !strings.Contains(string(logs), verifiedJoinLog) {
+		t.Fatal("the join was not verified: the gate did not run")
 	}
 }

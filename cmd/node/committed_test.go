@@ -92,10 +92,7 @@ func TestCommitLargerThanTheStreamBuffer(t *testing.T) {
 // long before it is done rejoining the network, and would stop on a full stream.
 func TestCommittedStreamIsReadFromTheStart(t *testing.T) {
 	n := newFetchTestNode(t)
-	n.cfg.Bootstrap = true
-	if err := n.initConsensus(); err != nil {
-		t.Fatalf("initConsensus: %v", err)
-	}
+	openConsensus(t, n)
 	defer n.dag.Close()
 
 	const before = 3

@@ -33,11 +33,11 @@ func waitForCommit(t *testing.T, dag *consensus.DAG, start uint64, minRounds uin
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	t.Fatalf("bootstrap node did not commit past round %d within the deadline (cursor=%d)",
+	t.Fatalf("the node did not commit past round %d within the deadline (cursor=%d)",
 		start+minRounds, dag.LastCommittedRound())
 }
 
-// TestRestartRestoresLiveSet restarts a node through initConsensus. A bootstrap node seeds genesis, the founder bonds extra
+// TestRestartRestoresLiveSet restarts a founder that seeded genesis. It bonds extra
 // self-stake above its genesis figure, a second validator joins the live set, and the
 // node commits a round — persisting that live set with the commit cursor. A restart over
 // the same data directory must rebuild the full live set: the founder with its bonded
@@ -81,10 +81,7 @@ func TestRestartRestoresLiveSet(t *testing.T) {
 	// Session 2: the node starts again over the same data directory.
 	n2, free := newFetchTestNodeAt(t, dir, privKey)
 	defer free()
-	n2.cfg.Bootstrap = true
-	if err := n2.initConsensus(); err != nil {
-		t.Fatalf("initConsensus: %v", err)
-	}
+	openConsensus(t, n2)
 	defer n2.dag.Close()
 	vs := n2.dag.ValidatorSet()
 
@@ -126,10 +123,8 @@ func TestHoldersSurviveARestart(t *testing.T) {
 
 	open := func() (*Node, func()) {
 		n, free := newFetchTestNodeAt(t, dir, key)
-		n.cfg.Bootstrap, n.cfg.EpochLength = true, epochLength
-		if err := n.initConsensus(); err != nil {
-			t.Fatalf("initConsensus: %v", err)
-		}
+		n.cfg.Network.EpochLength = epochLength
+		openConsensus(t, n)
 		stop := sync.OnceFunc(func() {
 			n.dag.Close()
 			free()
@@ -175,21 +170,26 @@ func requireSoleHolder(t *testing.T, n *Node, when string) {
 func openLoneFounder(t *testing.T, dir string, key ed25519.PrivateKey) (n *Node, stop func()) {
 	t.Helper()
 
-	wasm, err := os.ReadFile("../../pods/pod-system/build/pod.wasm")
+	return openFounder(t, dir, key, loneNetwork(t, key))
+}
+
+// openFounder is openLoneFounder on a network of the test's choice.
+func openFounder(t *testing.T, dir string, key ed25519.PrivateKey, file *genesis.Network) (n *Node, stop func()) {
+	t.Helper()
+
+	wasm, err := os.ReadFile(systemPodPath)
 	if err != nil {
 		t.Skip("instrumented pod.wasm not found, run: cd pods/pod-system && make release")
 	}
 	pool := podvm.New()
 
 	n, free := newFetchTestNodeAt(t, dir, key)
-	n.cfg.Bootstrap = true
+	n.cfg.Network = file
 	n.state = state.New(n.storage, pool)
 	if n.systemPod, err = pool.Load(wasm, nil); err != nil {
 		t.Fatalf("load system pod: %v", err)
 	}
-	if err := n.initConsensus(); err != nil {
-		t.Fatalf("initConsensus: %v", err)
-	}
+	openConsensus(t, n)
 
 	stop = sync.OnceFunc(func() {
 		n.dag.Close()
@@ -257,6 +257,51 @@ func TestWithdrawnStakeStaysWithdrawn(t *testing.T) {
 		if got := requireSupplyIdentity(t, n, 0); got != supply {
 			t.Fatalf("restart %d: supply %d, want %d", restart, got, supply)
 		}
+	}
+}
+
+// TestDepartedFounderStaysOut has a founder leave the network at an epoch boundary, then
+// restarts it several times over its own state. The file still names it, with a stake:
+// read as a source of members again, it would bring back a validator the others removed,
+// and a stake whose coins it already got back.
+func TestDepartedFounderStaysOut(t *testing.T) {
+	dir := t.TempDir()
+	staying, leaving := testNodeKey(t), testNodeKey(t)
+	left := consensus.Hash(deriveOwner(leaving))
+
+	// The one that stays outweighs the other enough to decide rounds without it.
+	const stake = 1000 * genesis.MinValidatorStake
+	file := fileNetwork(t, genesis.Network{Founders: []genesis.Founder{
+		founderEntry(t, staying, stake), founderEntry(t, leaving, genesis.MinValidatorStake),
+	}})
+	file.EpochLength = 8
+
+	n, stop := openFounder(t, dir, staying, file)
+	if !n.dag.ValidatorSet().Contains(left) {
+		t.Fatal("fixture: the founder that leaves was never there")
+	}
+	n.dag.SubmitTx(genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(leaving, n.systemPod)))
+	for deadline := time.Now().Add(20 * time.Second); n.dag.ValidatorSet().Contains(left); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the founder was not removed")
+		}
+	}
+	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1) // the restart reads what this session wrote
+	supply := requireSupplyIdentity(t, n, stake)
+	stop()
+
+	for restart := 1; restart <= 2; restart++ {
+		n, stop = openFounder(t, dir, leaving, file)
+		round := n.dag.Round()
+		time.Sleep(1500 * time.Millisecond) // long enough for a validator to produce
+
+		if n.dag.ValidatorSet().Contains(left) || n.dag.Round() != round {
+			t.Errorf("restart %d: the founder is back in the live set, or produced from round %d to %d", restart, round, n.dag.Round())
+		}
+		if got := requireSupplyIdentity(t, n, stake); got != supply {
+			t.Errorf("restart %d: supply %d, want %d", restart, got, supply)
+		}
+		stop()
 	}
 }
 

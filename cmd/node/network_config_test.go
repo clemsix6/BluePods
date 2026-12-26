@@ -3,14 +3,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestLoadNetworkFlag(t *testing.T) {
 	cfg := &Config{}
 
-	if err := cfg.loadNetwork(""); err != nil || cfg.Network != nil {
-		t.Fatalf("no file: err = %v, network = %v", err, cfg.Network)
+	if err := cfg.loadNetwork(""); err == nil || !strings.Contains(err.Error(), "--network") {
+		t.Fatalf("no file: err = %v, want a refusal naming the flag", err)
 	}
 
 	path := filepath.Join(t.TempDir(), "network.json")

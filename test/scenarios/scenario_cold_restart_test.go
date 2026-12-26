@@ -63,7 +63,7 @@ const (
 // node gracefully (non-bootstrap first, bootstrap last), also exercising the
 // node.stopping event path (graceful SIGTERM), which no other scenario
 // triggers (every other adversarial scenario uses Kill). Phase C brings the
-// bootstrap node back first, in bootstrap mode, over its own data directory,
+// bootstrap node back first, with no upstream, over its own data directory,
 // then brings the other four back one at a time, each resuming from the
 // committed state it stopped on. Phase D confirms the cardinal
 // properties hold across the cold restart, with founder_stake_preserved as
@@ -171,10 +171,10 @@ func coldRestartPhaseB(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
 }
 
 // coldRestartPhaseC brings the cluster back from total extinction: the
-// bootstrap node first, in bootstrap mode over its own data directory
+// bootstrap node first, with no upstream over its own data directory
 // (Node.Restart's syncFrom argument is irrelevant for the node that started
 // as the cluster's bootstrap identity, since it always restarts with
-// --bootstrap and no --bootstrap-addr — see test/harness/node.go), waited
+// no --bootstrap-addr — see test/harness/node.go), waited
 // for via node.ready in the NEW journal segment (mirroring
 // Cluster.Restart's own e.Seg >= nextSeg pattern, test/harness/cluster.go);
 // then the other four through the ordinary Cluster.Restart.

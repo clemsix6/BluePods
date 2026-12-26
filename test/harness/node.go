@@ -19,29 +19,18 @@ import (
 // escalating to Kill.
 const stopTimeout = 15 * time.Second
 
-// NodeArgs configures a node process launch. Bootstrap and BootstrapAddr are
-// mutually exclusive: Bootstrap starts a fresh genesis validator with no
-// upstream; a non-empty BootstrapAddr starts a validator that syncs from and
-// registers against that address. The remaining fields are cluster-wide
-// tuning, unchanged across a node's restarts.
-// A syncing node must also pin a trust anchor, since the node binary refuses
-// to sync without one: TrustCheckpoint for the verified path, or
-// InsecureBootstrap for the escape hatch.
+// NodeArgs configures a node process launch. A node with no BootstrapAddr is the founder
+// of the cluster's network file and starts from it; any other syncs from that address,
+// verifying its join against TrustCheckpoint, or against the founder without one. The
+// rest is cluster-wide tuning, unchanged across a node's restarts.
 type NodeArgs struct {
-	Bootstrap         bool   // Bootstrap starts this node as the genesis validator
-	BootstrapAddr     string // BootstrapAddr is the alive node this validator syncs from and registers against
-	SystemPod         string // SystemPod is the path to the system pod WASM
-	MinValidators     int    // MinValidators is the consensus threshold (0 = node default)
-	SyncBuffer        int    // SyncBuffer is the sync buffer in seconds (0 = node default)
-	EpochLength       uint64 // EpochLength is rounds per epoch (0 = node default)
-	MaxChurn          int    // MaxChurn is the max validator changes per epoch (0 = unlimited)
-	GossipFanout      int    // GossipFanout is peers per vertex gossip (0 = node default)
-	TransitionGrace   int    // TransitionGrace is grace rounds after minValidators is reached (0 = node default)
-	TransitionBuffer  int    // TransitionBuffer is buffer rounds after the grace period (0 = node default)
-	InitialMint       uint64 // InitialMint is the bootstrap mint amount (0 = node default)
-	TrustCheckpoint   string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against
-	InsecureBootstrap bool   // InsecureBootstrap joins without verification, for a founding committee that has no stable set to pin yet
-	Listener          bool   // Listener starts a node that follows the network without registering or producing
+	Network         string // Network is the path of the network file every node of the cluster is given
+	BootstrapAddr   string // BootstrapAddr is the alive node this one syncs from and registers against (empty = the founder)
+	SystemPod       string // SystemPod is the path to the system pod WASM
+	SyncBuffer      int    // SyncBuffer is the sync buffer in seconds (0 = node default)
+	GossipFanout    int    // GossipFanout is peers per vertex gossip (0 = node default)
+	TrustCheckpoint string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against (empty = the founder judges)
+	Listener        bool   // Listener starts a node that follows the network without registering or producing
 }
 
 // Node is one managed node process: its identity (data directory, key, QUIC
@@ -91,7 +80,7 @@ func newNode(index int, dir, binaryPath, quicAddr string) (*Node, error) {
 func (n *Node) Start(args NodeArgs) error {
 	n.mu.Lock()
 	n.args = args
-	n.bootstrap = args.Bootstrap
+	n.bootstrap = args.BootstrapAddr == ""
 	prevStdout, prevStderr := n.stdoutLog, n.stderrLog
 	n.mu.Unlock()
 
@@ -154,62 +143,35 @@ func (n *Node) Start(args NodeArgs) error {
 }
 
 // buildArgs constructs the node's command-line arguments. The harness always
-// runs nodes with --log-format=json and --test-hooks: the journal requires
-// the former, and the invariant checker and partition scenarios require the
-// latter.
+// runs nodes with --log-format=json, --test-hooks and --faucet: the journal
+// requires the first, the invariant checker and partition scenarios the second,
+// and every scenario funds its wallets through the last.
 func (n *Node) buildArgs(args NodeArgs) []string {
 	out := []string{
+		"--network", args.Network,
 		"--data", n.Dir,
 		"--quic", n.QUICAddr,
 		"--key", n.KeyPath,
 		"--system-pod", args.SystemPod,
 		"--log-format", "json",
 		"--test-hooks",
+		"--faucet",
 	}
 
-	if args.MinValidators > 0 {
-		out = append(out, "--min-validators", strconv.Itoa(args.MinValidators))
-	}
 	if args.SyncBuffer > 0 {
 		out = append(out, "--sync-buffer", strconv.Itoa(args.SyncBuffer))
-	}
-	if args.EpochLength > 0 {
-		out = append(out, "--epoch-length", strconv.FormatUint(args.EpochLength, 10))
-	}
-	if args.MaxChurn > 0 {
-		out = append(out, "--max-churn", strconv.Itoa(args.MaxChurn))
 	}
 	if args.GossipFanout > 0 {
 		out = append(out, "--gossip-fanout", strconv.Itoa(args.GossipFanout))
 	}
-	if args.TransitionGrace > 0 {
-		out = append(out, "--transition-grace", strconv.Itoa(args.TransitionGrace))
+	if args.BootstrapAddr != "" {
+		out = append(out, "--bootstrap-addr", args.BootstrapAddr)
 	}
-	if args.TransitionBuffer > 0 {
-		out = append(out, "--transition-buffer", strconv.Itoa(args.TransitionBuffer))
+	if args.TrustCheckpoint != "" {
+		out = append(out, "--trust-checkpoint", args.TrustCheckpoint)
 	}
-	if args.InitialMint > 0 {
-		out = append(out, "--initial-mint", strconv.FormatUint(args.InitialMint, 10))
-	}
-
-	if args.Bootstrap {
-		return append(out, "--bootstrap")
-	}
-
-	out = append(out, "--bootstrap-addr", args.BootstrapAddr)
-
 	if args.Listener {
 		out = append(out, "--listener")
-	}
-
-	// A syncing node pins its trust anchor. The checkpoint wins when both are
-	// set, so a cluster that learns a real one never falls back to the hatch.
-	if args.TrustCheckpoint != "" {
-		return append(out, "--trust-checkpoint", args.TrustCheckpoint)
-	}
-
-	if args.InsecureBootstrap {
-		return append(out, "--insecure-bootstrap")
 	}
 
 	return out
@@ -217,11 +179,10 @@ func (n *Node) buildArgs(args NodeArgs) []string {
 
 // SetTrustCheckpoint pins the checkpoint this node's NEXT start verifies its
 // join against, replacing whatever it started with. The cluster sets it before
-// restarting any node handed an upstream, because the node binary requires an
-// anchor from one and only decides on its own data directory whether it will
-// need it: a restart over adopted state resumes and leaves it unused, while a
-// directory holding nothing joins and is judged against it. A node restarting
-// as the bootstrap ignores it: it has no upstream.
+// restarting any node handed an upstream, because only the node's own data
+// directory decides whether it will be needed: a restart over adopted state
+// resumes and leaves it unused, while a directory holding nothing joins and is
+// judged against it.
 func (n *Node) SetTrustCheckpoint(checkpoint string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -323,22 +284,18 @@ func (n *Node) Kill() {
 }
 
 // Restart starts the same node again: same key, data directory and port,
-// opening a new journal segment first. The bootstrap node restarts with
-// --bootstrap and NO --bootstrap-addr; every other node restarts with
-// --bootstrap-addr=syncFrom (an alive node, not necessarily its original
-// bootstrap) and no --bootstrap.
+// opening a new journal segment first. The founder restarts with no upstream;
+// every other node restarts with --bootstrap-addr=syncFrom (an alive node, not
+// necessarily the one it first synced from).
 func (n *Node) Restart(syncFrom string) error {
 	n.mu.Lock()
 	args := n.args
 	bootstrap := n.bootstrap
 	n.mu.Unlock()
 
+	args.BootstrapAddr = syncFrom
 	if bootstrap {
-		args.Bootstrap = true
 		args.BootstrapAddr = ""
-	} else {
-		args.Bootstrap = false
-		args.BootstrapAddr = syncFrom
 	}
 
 	n.journal.NewSegment()
@@ -347,8 +304,7 @@ func (n *Node) Restart(syncFrom string) error {
 }
 
 // isBootstrap reports whether this node is the cluster's bootstrap identity,
-// which restarts with --bootstrap and no upstream: it syncs from nobody, so
-// there is nothing for it to verify a join against.
+// the founder the others synced from. It restarts with no upstream.
 func (n *Node) isBootstrap() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()

@@ -43,7 +43,7 @@ const refreshCoinRetryInterval = 200 * time.Millisecond
 
 // setupStakes bonds an equal stake behind every non-founder validator so
 // consensus weight is distributed across the cluster: the founder already
-// holds InitialMint/10 in genesis self-stake (cmd/node's genesis config), so
+// holds its share of the initial mint in genesis self-stake (writeNetwork), so
 // matching that per non-founder gives equal weight everywhere. It is
 // NewCluster's default behavior, skipped by WithoutStakeSetup.
 func (c *Cluster) setupStakes() {
@@ -64,12 +64,12 @@ func (c *Cluster) setupStakes() {
 	}
 
 	c.t.Logf("stake setup: founder self-stake %d, %d non-founder(s) bonded %d each",
-		c.opts.initialMint/10, nonFounders, stake)
+		c.opts.initialMint/founderShare, nonFounders, stake)
 }
 
 // defaultStakeTarget aims for a stake equal to the founder's genesis
-// self-stake (initialMint/10). The budget available to the setup faucets is
-// the genesis reserve (0.9 x initialMint) minus reserveHeadroom (kept for
+// self-stake. The budget available to the setup faucets is the genesis reserve
+// (what is left of initialMint) minus reserveHeadroom (kept for
 // the scenario's own traffic). Each non-founder draws its stake plus
 // bondFeeMargin (the fauceted amount) plus faucetFeeAllowance (the
 // reserve-side protocol charges of the faucet itself). If matching the
@@ -78,7 +78,7 @@ func (c *Cluster) setupStakes() {
 // total draw fits the budget by construction: still equal across every
 // non-founder, just no longer exactly equal to the founder.
 func defaultStakeTarget(initialMint uint64, nonFounders int) uint64 {
-	founderStake := initialMint / 10
+	founderStake := initialMint / founderShare
 	budget := initialMint - founderStake - reserveHeadroom
 
 	perNodeOverhead := uint64(bondFeeMargin + faucetFeeAllowance)
@@ -97,8 +97,8 @@ func defaultStakeTarget(initialMint uint64, nonFounders int) uint64 {
 // registers that coin as its reward coin, and bonds stake behind it. The
 // faucet request specifically goes through the FOUNDER's client: a node's
 // handleFaucet derives the genesis reserve coin ID from ITS OWN key (there is
-// no user-callable mint, only a split of the bootstrap node's reserve), so
-// only the bootstrap node resolves it to the coin that actually exists.
+// no user-callable mint, only a split of the founder's reserve), so
+// only the founder resolves it to the coin that actually exists.
 func (c *Cluster) bondValidator(i int, stake uint64) {
 	c.t.Helper()
 

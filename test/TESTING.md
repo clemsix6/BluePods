@@ -136,6 +136,14 @@ func TestScenarioExample(t *testing.T) {
 }
 ```
 
+Every node starts from the same network file (`--network`), which the harness
+writes in the cluster's directory before anything runs: node 0 is its only
+founder, with a tenth of the supply staked and the rest in its starting coin,
+and the other nodes join it. The epoch length and the churn cap are settings of
+that file, not of a node, so they must be values the file allows. Nodes also run
+with `--faucet`, off by default in the binary: scenarios fund their wallets
+through node 0, the owner of that coin.
+
 `Option` values tune the cluster at construction: `WithEpochLength`,
 `WithMaxChurn`, `WithoutStakeSetup` (leaves only the founder's genesis
 self-stake, for testing the founder-heavy regime), and `WithoutInvariants`
@@ -157,21 +165,23 @@ Node verbs, used on `c.Node(i)` or through the cluster:
   produces a vertex. It counts among the nodes the teardown invariants compare.
 
 A node **syncs only when it holds nothing of its own**, and that is the join
-the **verified path** governs. The node binary refuses to sync without a trust
-anchor, so `Spawn` and `Restart` alike read the checkpoint their source
-published (its newest `epoch.validators.frozen`: the epoch and that epoch's
-validator-set root) and pass it as `--trust-checkpoint <epoch>:<root hex>` —
-the binary decides which path it is on from its data directory, not from the
-flags, and a restart simply leaves the anchor unused. A joiner rebuilds the
-checkpointed epoch's validator tree from the holder snapshot it imported,
-requires it to hash to the pinned root, and requires a stake quorum of that set
-to attest the index root it recomputed for itself; anything else aborts the
-join with `node.stopping reason=sync_unverified`, and `sync.completed` never
+the **verified path** governs. Cluster startup, `Spawn` and `Restart` alike
+read the checkpoint their source published (its newest
+`epoch.validators.frozen`: the epoch and that epoch's validator-set root) and
+pass it as `--trust-checkpoint <epoch>:<root hex>` — the binary decides which
+path it is on from its data directory, not from the flags, and a restart simply
+leaves the anchor unused. A joiner rebuilds the checkpointed epoch's validator
+tree from the holder snapshot it imported, requires it to hash to the pinned
+root, and requires a stake quorum of that set to attest the index root it
+recomputed for itself; anything else aborts the join with `node.stopping
+reason=sync_unverified`, and `sync.completed` never
 lands. `cluster.SpawnWithCheckpoint(checkpoint)` bypasses that derivation to
 hand a scenario-supplied checkpoint straight to the new node instead — the
 hook `TestScenarioJoining` uses to drive the refusal path with a checkpoint
 that names no committee the cluster actually has, asserting on the returned
-node's journal since `sync.completed` never lands for it either.
+node's journal since `sync.completed` never lands for it either. Given an empty
+checkpoint, the node is started without one: the founder of the network file then
+judges the join, which only a snapshot of epoch 0 or 1 allows.
 
 The split matters for the scenarios that stop nodes. A restart that had to
 prove its state to a live quorum could never bring a fully stopped cluster back
@@ -179,12 +189,6 @@ prove its state to a live quorum could never bring a fully stopped cluster back
 can exist until it and others are up. Resuming has nothing to prove — and a
 join cannot reach that path, because the state a refused join leaves on disk is
 never marked as the node's own.
-
-The cluster's FOUNDING members are the one exception: they start with
-`--insecure-bootstrap`, because the genesis committee is refrozen on every
-committed registration until the strict latch arms, so no stable set exists to
-pin while they are joining. Production has the same shape, a founding set is
-provisioned out of band. Every join after the cluster is up is verified.
 
 ### The event journal
 

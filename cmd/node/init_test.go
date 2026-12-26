@@ -26,16 +26,35 @@ const loneFounderCoin = 900_000
 func loneNetwork(t *testing.T, key ed25519.PrivateKey) *genesis.Network {
 	t.Helper()
 
-	founder, err := genesis.NewFounder(key, "192.0.2.1:9000", genesis.MinValidatorStake)
+	return fileNetwork(t, genesis.Network{Founders: []genesis.Founder{founderEntry(t, key, genesis.MinValidatorStake)}})
+}
+
+// founderEntry returns the entry a founder gives of itself.
+func founderEntry(t *testing.T, key ed25519.PrivateKey, stake uint64) genesis.Founder {
+	t.Helper()
+
+	founder, err := genesis.NewFounder(key, "192.0.2.1:9000", stake)
 	if err != nil {
 		t.Fatalf("founder: %v", err)
 	}
 
-	data, err := json.Marshal(genesis.Network{
-		Name: "lone", EpochLength: genesis.MinEpochLength,
-		Founders: []genesis.Founder{founder},
-		Coins:    []genesis.Coin{{Owner: founder.Key, Amount: loneFounderCoin}},
-	})
+	return founder
+}
+
+// fileNetwork completes a network, with a starting coin for each founder, and reads it
+// back from its file.
+func fileNetwork(t *testing.T, described genesis.Network) *genesis.Network {
+	t.Helper()
+
+	described.Name = "test"
+	if described.EpochLength == 0 {
+		described.EpochLength = genesis.MinEpochLength
+	}
+	for _, f := range described.Founders {
+		described.Coins = append(described.Coins, genesis.Coin{Owner: f.Key, Amount: loneFounderCoin})
+	}
+
+	data, err := json.Marshal(described)
 	if err != nil {
 		t.Fatalf("marshal network: %v", err)
 	}
@@ -49,7 +68,7 @@ func loneNetwork(t *testing.T, key ed25519.PrivateKey) *genesis.Network {
 }
 
 // bootstrapTestNode builds the storage, state and dag of the founder of a network of
-// one the way initConsensus does, without the network layer, genesis included when dir
+// one the way buildConsensus does, without the network layer, genesis included when dir
 // is empty. db is opened at dir; the caller closes it (directly, or by building a fresh
 // session over the same dir to simulate a restart).
 func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
@@ -81,7 +100,7 @@ func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 	systemPod := consensus.Hash{0x01, 0x02, 0x03}
 
 	n := &Node{
-		cfg:       &Config{Bootstrap: true, PrivateKey: privKey, Network: loneNetwork(t, privKey)},
+		cfg:       &Config{PrivateKey: privKey, Network: loneNetwork(t, privKey)},
 		storage:   db,
 		state:     st,
 		blsKey:    blsKey,
@@ -90,20 +109,42 @@ func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 		txIndex:   newTxStatusIndex(),
 	}
 
-	// Mirror initConsensus: every consensus-visible seam — the domain registry,
+	// Mirror buildConsensus: every consensus-visible seam — the domain registry,
 	// the governed fee parameters and the index manager — is installed as a
 	// construction option, before New starts the commit loop.
-	n.dag = consensus.New(db, n.cfg.Network.Validators(), nil, systemPod, 0, privKey, nil, n.committedStateOpts()...)
+	n.dag = consensus.New(db, n.cfg.Network.Validators(), nil, systemPod, 0, privKey, nil, n.consensusOptions()...)
 
 	// The coin store the genesis writes through. The parameters are the same
 	// allocation the option above carries.
 	n.dag.SetFeeSystem(st, n.feeParams(), nil)
 
-	if err := n.seedGenesisState(); err != nil {
-		t.Fatalf("seed genesis: %v", err)
+	if start, err := n.decideStart(); err != nil {
+		t.Fatalf("decide start: %v", err)
+	} else if start == startFound {
+		n.dag.SeedGenesis(n.cfg.Network.InitialState(), n.cfg.Network.ID())
 	}
 
 	return n, db
+}
+
+// openConsensus builds and starts the engine of a node over its own data directory, the
+// way the node decides itself: from the state it holds, or from the network file.
+func openConsensus(t *testing.T, n *Node) {
+	t.Helper()
+
+	start, err := n.decideStart()
+	if err != nil {
+		t.Fatalf("decide start: %v", err)
+	}
+
+	switch start {
+	case startResume:
+		n.resumeConsensus()
+	case startFound:
+		n.foundConsensus()
+	default:
+		t.Fatal("the node would sync: it has no engine to open")
+	}
 }
 
 // networkOf describes a network whose founders are the given validators, for a node that
@@ -122,19 +163,16 @@ func networkOf(founders *consensus.ValidatorSet) *genesis.Network {
 	return network
 }
 
-// TestBootstrapStartsFromTheFile starts the first founder of a file that names another
+// TestFounderStartsFromTheFile starts the first founder of a file that names another
 // one and a coin of a third key. What the node holds is the file's, and its own.
-func TestBootstrapStartsFromTheFile(t *testing.T) {
+func TestFounderStartsFromTheFile(t *testing.T) {
 	n := newFetchTestNode(t)
-	n.cfg.Bootstrap = true
 	other := genesis.Founder{Key: genesis.Hex32{2}, BLSKey: genesis.Hex48{2}, Address: "192.0.2.3:9000", Stake: 30}
 	file := n.cfg.Network
 	file.Founders = append(file.Founders, other)
 	file.Coins = append(file.Coins, genesis.Coin{Owner: other.Key, Amount: 7}, genesis.Coin{Owner: genesis.Hex32{3}, Amount: 11})
 
-	if err := n.initConsensus(); err != nil {
-		t.Fatalf("initConsensus: %v", err)
-	}
+	openConsensus(t, n)
 	defer n.dag.Close()
 
 	want := file.Validators()
@@ -156,7 +194,7 @@ func TestBootstrapStartsFromTheFile(t *testing.T) {
 // TestNodeRequiresANetworkFile starts a node without one, in every mode.
 func TestNodeRequiresANetworkFile(t *testing.T) {
 	for name, cfg := range map[string]*Config{
-		"founder": {Bootstrap: true}, "joining": {BootstrapAddr: "192.0.2.1:9000"}, "neither": {},
+		"alone": {}, "joining": {BootstrapAddr: "192.0.2.1:9000"}, "listening": {Listener: true},
 	} {
 		cfg.DataPath = t.TempDir()
 		if n, err := NewNode(cfg); err == nil || !strings.Contains(err.Error(), "--network") {
@@ -209,7 +247,7 @@ func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 	return b.FinishedBytes()
 }
 
-// TestSeedGenesisState_RestartDoesNotReseedLedger simulates a bootstrap node
+// TestSeedGenesisState_RestartDoesNotReseedLedger simulates a founder
 // restarting over its own data directory: genesis is written on first boot,
 // activity changes the reserve coin balance and the supply counters, and the
 // node "restarts" (storage is closed and reopened at the same path, with a

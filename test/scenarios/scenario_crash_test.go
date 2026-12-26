@@ -13,8 +13,8 @@ const (
 	crashScenarioSize = 5
 
 	// crashVictim is a non-bootstrap node index. Killing the bootstrap
-	// exercises a different restart path (harness.Node.Restart uses
-	// --bootstrap with no --bootstrap-addr for it) and is out of scope here.
+	// exercises a different restart path (harness.Node.Restart passes no
+	// --bootstrap-addr for it) and is out of scope here.
 	crashVictim = 3
 )
 

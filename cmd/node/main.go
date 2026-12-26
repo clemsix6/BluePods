@@ -60,17 +60,12 @@ func printStartupInfo(cfg *Config) {
 		"pubkey", pubKeyHex,
 		"quic", cfg.QUICAddress,
 		"data", cfg.DataPath,
-		"bootstrap", cfg.Bootstrap,
+		"network", cfg.Network.Name,
+		"founder", cfg.founder() != nil,
 		"listener", cfg.Listener,
 	)
 
 	if cfg.TrustCheckpoint != "" {
 		logger.Info("join verification armed", "trust_checkpoint", cfg.TrustCheckpoint)
-	}
-
-	if cfg.InsecureBootstrap {
-		logger.Warn("INSECURE BOOTSTRAP: this node will join without verifying its snapshot",
-			"consequence", "the bootstrap supplies both the state and the validator set that judges it",
-			"fix", "pass --trust-checkpoint <epoch>:<validator-root hex> obtained from a node you trust")
 	}
 }

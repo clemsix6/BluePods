@@ -484,11 +484,20 @@ func (n *Node) handleGetTxStatus(data []byte) ([]byte, error) {
 	return network.EncodeGetTxStatusResp(&network.GetTxStatusResponse{State: state, Reason: reason}), nil
 }
 
-// handleFaucet grants tokens to a public key by splitting from the genesis
-// reserve coin. Handling is serialized so rapid sequential requests each
-// reference a distinct reserve-coin version and none lose the version race at
-// commit.
+// faucetDisabledErr is the answer of a node started without --faucet. The command
+// line shows it as it is.
+const faucetDisabledErr = "faucet disabled: this node was started without --faucet"
+
+// handleFaucet grants tokens to a public key by splitting from this node's own
+// starting coin, which also receives its rewards: any caller can have it signed for
+// any amount, so a node serves it only when its operator asked for it. Handling is
+// serialized so rapid sequential requests each reference a distinct reserve-coin
+// version and none lose the version race at commit.
 func (n *Node) handleFaucet(data []byte) ([]byte, error) {
+	if !n.cfg.Faucet {
+		return network.EncodeFaucetResp(&network.FaucetResponse{Err: faucetDisabledErr}), nil
+	}
+
 	req, err := network.DecodeFaucet(data)
 	if err != nil {
 		return nil, err
@@ -529,9 +538,9 @@ func (n *Node) handleFaucet(data []byte) ([]byte, error) {
 	}), nil
 }
 
-// buildFaucetTx builds a signed split ATX moving tokens from the genesis reserve
-// coin to the requester. There is no user-callable mint; the faucet splits the
-// bootstrap node's reserve, paying its own gas from that same coin. Requests
+// buildFaucetTx builds a signed split ATX moving tokens from this node's starting
+// coin to the requester. There is no user-callable mint; the faucet splits that
+// reserve, paying its own gas from that same coin. Requests
 // fail naturally once the reserve is exhausted (insufficient balance). The caller
 // holds faucetMu, so the version it reserves is unique to this in-flight split.
 func (n *Node) buildFaucetTx(req *network.FaucetRequest) []byte {

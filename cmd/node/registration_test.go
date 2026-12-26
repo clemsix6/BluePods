@@ -14,10 +14,7 @@ import (
 // would charge other amounts than its peers for the same transactions.
 func TestJoinerCountsItselfWithItsPeers(t *testing.T) {
 	founder := newFetchTestNode(t)
-	founder.cfg.Bootstrap = true
-	if err := founder.initConsensus(); err != nil {
-		t.Fatalf("founder: %v", err)
-	}
+	openConsensus(t, founder)
 	defer founder.dag.Close()
 	founder.setupRequestHandlers()
 	if err := founder.network.Start(); err != nil {
@@ -27,9 +24,7 @@ func TestJoinerCountsItselfWithItsPeers(t *testing.T) {
 	joiner := newFetchTestNode(t)
 	joiner.cfg.Network = founder.cfg.Network
 	joiner.cfg.BootstrapAddr = founder.network.Addr()
-	if err := joiner.initConsensus(); err != nil {
-		t.Fatalf("joiner: %v", err)
-	}
+	joiner.resumeConsensus()
 	defer joiner.dag.Close()
 
 	if err := joiner.registerAsValidator(); err != nil {
