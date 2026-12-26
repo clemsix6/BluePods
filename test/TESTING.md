@@ -19,6 +19,9 @@ mechanisms; this document covers the scenario corpus only.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
   the artifact is missing.
+  Git does not track that artifact, so it survives a change of branch: rebuild
+  it whenever `pods/` differs between the two, or ordinary transactions revert
+  for no visible reason.
 - The node binary itself needs no manual build: the first `harness.NewCluster`
   call in a test binary compiles `cmd/node` and every later cluster in the
   same run reuses that binary.
@@ -67,6 +70,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioCrash` | 5 |

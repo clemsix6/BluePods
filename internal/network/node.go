@@ -66,8 +66,8 @@ type Node struct {
 	transport *quic.Transport // transport is the shared QUIC transport (single UDP socket)
 	listener  *quic.Listener  // listener is the QUIC listener
 
-	peers   map[string]*Peer // peers maps public key hex to peer
-	peersMu sync.RWMutex     // peersMu protects peers map
+	peers   map[string][]*Peer // peers maps public key hex to the live connections with that peer, oldest first
+	peersMu sync.RWMutex       // peersMu protects peers map
 
 	knownAddrs   map[string]string // knownAddrs maps public key hex to address (for reconnection)
 	knownAddrsMu sync.RWMutex      // knownAddrsMu protects knownAddrs map
@@ -168,7 +168,7 @@ func NewNode(cfg Config) (*Node, error) {
 		tlsConfig:      tlsConfig,
 		quicConfig:     quicConfig,
 		transport:      transport,
-		peers:          make(map[string]*Peer),
+		peers:          make(map[string][]*Peer),
 		knownAddrs:     make(map[string]string),
 		reconnectDelay: reconnectDelay,
 		dedup:          NewDedup(),
@@ -228,7 +228,7 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 
-	peer, err := n.setupPeer(conn, addr)
+	peer, err := n.setupPeer(conn, addr, true)
 	if err != nil {
 		conn.CloseWithError(1, "setup failed")
 		return nil, err
@@ -248,8 +248,8 @@ func (n *Node) snapshotPeers() []*Peer {
 	defer n.peersMu.RUnlock()
 
 	peers := make([]*Peer, 0, len(n.peers))
-	for _, p := range n.peers {
-		peers = append(peers, p)
+	for _, links := range n.peers {
+		peers = append(peers, currentLink(links))
 	}
 
 	return peers
@@ -328,8 +328,8 @@ func (n *Node) Peers() []*Peer {
 	defer n.peersMu.RUnlock()
 
 	peers := make([]*Peer, 0, len(n.peers))
-	for _, p := range n.peers {
-		peers = append(peers, p)
+	for _, links := range n.peers {
+		peers = append(peers, currentLink(links))
 	}
 
 	return peers
@@ -342,7 +342,7 @@ func (n *Node) GetPeer(pubkey ed25519.PublicKey) *Peer {
 	n.peersMu.RLock()
 	defer n.peersMu.RUnlock()
 
-	return n.peers[keyHex]
+	return currentLink(n.peers[keyHex])
 }
 
 // OnConnect sets the handler called when a peer connects.
@@ -417,10 +417,12 @@ func (n *Node) Close() error {
 	}
 
 	n.peersMu.Lock()
-	for _, p := range n.peers {
-		p.Close()
+	for _, links := range n.peers {
+		for _, p := range links {
+			p.Close()
+		}
 	}
-	n.peers = make(map[string]*Peer)
+	n.peers = make(map[string][]*Peer)
 	n.peersMu.Unlock()
 
 	if n.transport != nil {
@@ -458,7 +460,7 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 		return
 	}
 
-	peer, err := n.setupPeer(conn, conn.RemoteAddr().String())
+	peer, err := n.setupPeer(conn, conn.RemoteAddr().String(), false)
 	if err != nil {
 		conn.CloseWithError(1, "setup failed")
 		return
@@ -467,8 +469,9 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 	n.callOnConnect(peer)
 }
 
-// setupPeer creates a Peer from a QUIC connection.
-func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
+// setupPeer creates a Peer from a QUIC connection. dialed says whether this node opened
+// it.
+func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, error) {
 	tlsState := conn.ConnectionState().TLS
 
 	pubKey, err := extractPublicKey(tlsState)
@@ -482,17 +485,15 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
 		publicKey: pubKey,
 		address:   addr,
 		conn:      conn,
+		dialed:    dialed,
 		node:      n,
 		sendSlot:  make(chan struct{}, 1),
 	}
 
-	n.peersMu.Lock()
-	n.peers[keyHex] = peer
-	peerCount := len(n.peers)
-	n.peersMu.Unlock()
-
-	logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
-	events.PeerConnected(keyHex)
+	if found, peerCount := n.addLink(keyHex, peer); found {
+		logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
+		events.PeerConnected(keyHex)
+	}
 
 	n.knownAddrsMu.Lock()
 	n.knownAddrs[keyHex] = addr
@@ -507,14 +508,15 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
 	return peer, nil
 }
 
-// handlePeerDisconnect handles a peer disconnection.
+// handlePeerDisconnect handles the end of a connection with a peer. The peer itself is
+// gone, and to be found again, only when no other connection links it to this node.
 func (n *Node) handlePeerDisconnect(p *Peer) {
 	keyHex := hex.EncodeToString(p.publicKey)
 
-	n.peersMu.Lock()
-	delete(n.peers, keyHex)
-	peerCount := len(n.peers)
-	n.peersMu.Unlock()
+	gone, peerCount := n.removeLink(keyHex, p)
+	if !gone {
+		return
+	}
 
 	logger.Info("peer disconnected", "pubkey", keyHex[:16], "remaining", peerCount)
 	events.PeerDisconnected(keyHex)
