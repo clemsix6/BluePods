@@ -48,7 +48,7 @@ func readMessage(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 
-	return readPayload(r, length)
+	return readPayload(r, length, unmetered)
 }
 
 // readLength reads the length a message announces, refusing one above the
@@ -69,26 +69,31 @@ func readLength(r io.Reader) (int, error) {
 
 // readPayload reads the length bytes a message announced. The announcement alone
 // reserves almost nothing: the buffer at most doubles what has already arrived, so
-// a sender holds this node's memory only by sending as much itself.
+// a sender holds this node's memory only by sending as much itself. reserve is told
+// each time how many more bytes the buffer is about to occupy, and may refuse them.
 //
 // The result has no spare capacity. Go bounds a slice expression by capacity, not
 // by length, so a decoder following a bad offset could otherwise read the bytes
 // left behind the message instead of failing.
-func readPayload(r io.Reader, length int) ([]byte, error) {
-	data := make([]byte, min(length, firstReadSize))
-	received := 0
+func readPayload(r io.Reader, length int, reserve func(size int) error) ([]byte, error) {
+	data := []byte{}
 
-	for {
-		n, err := io.ReadFull(r, data[received:])
-		received += n
-		if err != nil {
+	for len(data) < length {
+		received := len(data)
+		room := min(max(received, firstReadSize), length-received)
+
+		if err := reserve(room); err != nil {
+			return nil, err
+		}
+
+		data = append(data, make([]byte, room)...)
+		if _, err := io.ReadFull(r, data[received:]); err != nil {
 			return nil, fmt.Errorf("read payload:\n%w", err)
 		}
-
-		if received == length {
-			return data[:length:length], nil
-		}
-
-		data = append(data, make([]byte, min(received, length-received))...)
 	}
+
+	return data[:length:length], nil
 }
+
+// unmetered accepts every byte: the messages of the mesh count against no budget.
+func unmetered(int) error { return nil }
