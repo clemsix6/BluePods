@@ -833,7 +833,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		// Re-serialize AttestedTransaction as standalone buffer
 		atxBytes := serializeAttestedTx(atx)
 		var err error
-		if atx.ObjectsLength() > 0 && faultlab.Once("exec_lost", fmt.Sprintf("tx %x func=%s", txHash[:4], funcName)) {
+		if tx.MutableRefsLength() > 0 && faultlab.Once("exec_lost", fmt.Sprintf("tx %x func=%s", txHash[:4], funcName)) {
 			logger.Debug("fault: execution dropped")
 		} else {
 			err = d.executor.Execute(atxBytes)

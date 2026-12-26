@@ -68,7 +68,7 @@ func TestScenarioFaultReplicaVersion(t *testing.T) {
 }
 
 func TestScenarioFaultExecLost(t *testing.T) {
-	runFault(t, injectedFault{"exec_lost", "any", 60, "TestScenarioAggregation"})
+	runFault(t, injectedFault{"exec_lost", "any", 60, "TestScenarioObjects"})
 }
 
 func TestScenarioFaultHoldersOff(t *testing.T) {
