@@ -306,10 +306,12 @@ func (n *Node) fetchBody(ctx context.Context, id [32]byte) bool                 
 
 - A holder can have an old body: it was set aside when the call ran, its own result was wrong, or its disk is damaged. **A node serves a replicated body only when it matches the state**, looks in `kept/` too, and otherwise answers that it does not have it.
 - While an object is being settled, a node that ran the call gives the content it obtained, marked `settling`.
+- **`handleGetObject` fills `created_at` and `updated_at` of a replicated object from the tracking entry.** The body no longer has them, and the client library and `bpctl object show` would print `unknown` for good (object dates plan, #79).
 - At a boundary, `scanObjectsForEpoch` calls `fetchBody` for each object this node must hold and whose body does not match, a local copy or not. It does the same for one it was asked for and found old. The proofs of holders are no longer read here.
 
 - [ ] **Test** `TestStaleHolderSaysNothing`: a holder set aside during a change does not give the old content, fetches the new one, then gives it.
 - [ ] **Test** `TestReplacedVoiceKeepsWhatItRan`: a voice replaced for its silence, whose result was right, has the body.
+- [ ] **Test** `TestFetchedBodyHasItsDates`: a node that received the body from another one gives a client the same two dates as that one.
 - [ ] **Test** `TestAllHoldersAway`: the three holders of an object are away during a change: a client reads the new content from a voice, through a node that never had it, until the end of the next epoch.
 - [ ] **Test** `TestBoundaryFetchesByHash`: a new holder with an old local copy takes the right one from the only node that has it, and refuses a false one.
 - [ ] **Run** `go test ./cmd/node ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
@@ -363,7 +365,7 @@ func CheckCarried(atx *types.AttestedTransaction) error     // package validatio
 - `CheckCarried` runs before a transaction is passed on or put in a vertex. At commit, a transaction whose bodies do not match what it signed is skipped alone, free and not remembered: the good one can still come.
 - At commit, each signed hash is then compared with the tracking entry. Different, or zero because the object is being settled: refused like a stale version, reason `content_changed` or `content_unsettled`. Waiting instead is the work of the transaction line.
 - **A reference carries a hash exactly when the tracker says that the object is replicated.** Otherwise the transaction is refused, reason `content_hash_missing` or `content_hash_unexpected`, and pays. Without this rule, only the holders would find the object.
-- The fields a pod reads beside the content come from the tracking entry of every node, never from the transaction.
+- The fields a pod reads beside the content come from the tracking entry of every node, never from the transaction. The two dates are among them, so the sentence of the SDK on `ObjectMeta` that says a replicated object gives zeros goes (`pods/pod-sdk`).
 
 - [ ] **Test** `TestSwappedBodyIsSkippedAlone`: one swapped body in a vertex of three transactions: the two others are applied, the vertex counts, and the genuine version of the third is applied later.
 - [ ] **Test** `TestSwappedBodyIsNotPassedOn`: a node that receives it from a client, or from a validator, neither forwards it nor puts it in a vertex.

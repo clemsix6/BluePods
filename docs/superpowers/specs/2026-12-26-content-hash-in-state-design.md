@@ -47,7 +47,7 @@ The leaf of a replicated object holds the hash of its kind and its content, as t
 
 **A transaction carries the kind and the content of each replicated object it names, and nothing else about it.** Every other field comes from the state of the node: version, owner, parent, deposit, dates.
 
-**The two dates of a replicated object move from its body to its tracking entry and its leaf**, 16 bytes, where every node can write them and the state root proves them. After a call that succeeds, every object it may modify takes the time of the round that applied it, whether the pod returned it or not. The object dates design only dates those that are returned, which a node that did not run the call cannot know. Objects held by all and stake positions keep their dates in the body, which the hash of their leaf covers.
+**The two dates of a replicated object move from its body to its tracking entry and its leaf**, 16 bytes, where every node can write them and the state root proves them. After a call that succeeds, every object it may modify takes the time of the round that applied it, whether the pod returned it or not. The object dates design follows the same rule: a node that did not run the call cannot know which ones were returned. Objects held by all and stake positions keep their dates in the body, which the hash of their leaf covers.
 
 **The sender signs the hash.** The reference to a replicated object gains it, beside the version. This does two things:
 
