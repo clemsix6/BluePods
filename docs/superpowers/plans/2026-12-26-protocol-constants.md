@@ -27,7 +27,7 @@
 | 4 | Prices and shared settings in the network file | 7 | Validators | #33 whole | `review`, complex |
 | 5 | New unit and new prices | 4 | Transactions | batch 4, in a quiet window | `review`, complex |
 | 6 | Minimum copies | 4 | Transactions | batch 5, the content hash in the state | |
-| 7 | Gas per validator and per round | 4 | Transactions, with Consensus | #16, batch 4 | own spec first |
+| 7 | Gas per validator and per round | 4 | Transactions, with Consensus | #16, batch 5 for `leaf_gas`, `gas_bytes` and `max_gas` | own spec first |
 | 8 | Return of a stake after 21 days | 3, 4 | Validators | network time, staked entry | complex |
 | 9 | Issuance, in network time | 4 | Validators | Batch 4, network time | complex |
 
@@ -139,7 +139,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: the staked entry work gives it that of a coin, and settles it when the position is topped up, rewarded and taken back. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
 - [ ] **The part of everyone** is `leaf_gas` per leaf of the state tree, plus 1 per `gas_bytes` bytes of the whole attested transaction, rounded up. The leaves: 1 per coin or object every node keeps, created or changed, the gas coin included; 2 per object kept by its holders; 1 for the result of the transaction, or 2 when holders run it. One function computes it, and the client calls the same.
 - [ ] What the code may run is the gas declared **less** the part of everyone: the same gas never pays for both. The file also moves `max_gas` from 10,000 to 2,500.
-- [ ] A transaction declares at least its part of everyone, and at least the minimum. Below, it is refused by name at submission, on gossip and at commit, never the vertex.
+- [ ] A transaction declares at least its part of everyone, and at least the minimum. Below, it is refused by name at submission, on gossip and at commit, never the vertex. **The upper bound stays at commit too**: `deductFees` is the only place that checks `max_gas` there today, so whoever changes that function keeps it. Test: a vertex that carries a transaction above `max_gas` is applied, and the transaction is refused.
 - [ ] The fee is the part of everyone, whole, plus the rest of the gas declared times the share of the validators that run the call. The deposits and the flat fees come on top. How the share is computed belongs to the draw of the holders.
 - [ ] **A deletion destroys nothing any more.** The 5% it keeps, and a deposit with nobody to refund, join the fees of the epoch, in the three places of `internal/consensus/commit.go` that call `SubSupply` with the reason `deletion`. The supply no longer moves there, and the harness check follows. `supply.burned` keeps its name, for the price of a full network and for lost income: its reason `deletion` disappears, which is a breaking change to state in the commit.
 - [ ] The client adds the part of everyone to its budgets by itself. A payment stays at the minimum, which covers both.
