@@ -362,8 +362,9 @@ func (c *Cut) Acquire() (release func())                     // an answer in pro
 ```go
 type JudgeMember struct { Key [32]byte; Weight uint64 }
 type GetCutRequest struct { Judge []JudgeMember }
+type CutRefusal byte                 // none, no cut yet, or a judge that reaches two thirds on no recent round
 type GetCutResponse struct {
-	Found       bool
+	Refusal     CutRefusal             // nothing below is set when there is one
 	Frontier    uint64
 	Headers     [][]byte               // 216 bytes each
 	Sections    [4][32]byte            // at Frontier
@@ -405,9 +406,9 @@ func (c *Caller) ChargeRead(read int) error                  // refuses once the
 - `HandleGetCut` tries the frontiers of the anchor window from the highest and stops at the first where the judge's members present hold two thirds of its weight.
 - `HandleGetState` takes sizes from the tree and never opens a body it will not send. So it calls `charge` before it reads any, with the size of the answer before compression plus 4 KiB per prefix.
 - `ChargeRead` takes one request per 64 KiB, rounded up, from the allowance guests share behind one address: 256 requests per second allow about 16 MiB per second. Known validators have no allowance for their requests today. For this one they are charged like anyone else, on the same counter. A client without a certificate is charged on the allowance clients share behind its address. The network layer gives it no `Peer` and drops its address today, so the request handler receives a `Caller`, made for both kinds of connection.
-- A node that has restarted no longer holds the cut its record names. `HandleGetCut` then answers `Found` false, until its next cut.
+- A node that has restarted no longer holds the cut its record names. `HandleGetCut` then answers that it has no cut yet, until its next one.
 
-- [ ] **Test:** a judge that is a minority of the committee gets a lower round that satisfies it, or `Found` false. A hundred different judges cause one gathering. The bodies read are counted through a wrapper around the snapshot: zero for an answer made of hashes. An answer never exceeds 1 MiB before compression, with coins, with objects of 4 KB and with 256 prefixes. A cut no longer kept gives `Found` false. A caller that repeats an expensive request is refused after its allowance, a known validator and a client without a certificate included, and served again a second later. A node that has just restarted answers `Found` false to both requests.
+- [ ] **Test:** a judge that is a minority of the committee gets a lower round that satisfies it, or the refusal that names the judge. A hundred different judges cause one gathering. The bodies read are counted through a wrapper around the snapshot: zero for an answer made of hashes. An answer never exceeds 1 MiB before compression, with coins, with objects of 4 KB and with 256 prefixes. A cut no longer kept gives `Found` false. A caller that repeats an expensive request is refused after its allowance, a known validator and a client without a certificate included, and served again a second later. A node that has just restarted answers that it has no cut yet, and `Found` false to the other request.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node serves its cuts chunk by chunk`
 
@@ -608,7 +609,7 @@ func (n *Node) returnThroughCut() error                      // closes the DAG, 
 
 - A start that finds `m:syncing` over an adopted state takes this path, diverged or not. Any other start resumes as today: a whole network that restarts must not wait for a cut.
 - Deciding that a running node fell too far behind, the age past which a committee is no longer believed, and the file an operator gives belong to the design of the erasing of rounds. It calls `returnThroughCut`, and puts its age and its file in front of `returnJudge` and `joinJudge`.
-- When no answer satisfies its judge because more than a third of that stake is gone, a node that must return stops with reason `committee_gone` and says that the operator must give a recent committee.
+- When no answer satisfies its judge because more than a third of that stake is gone, a node that must return reports `committee_gone`, says that the operator must give a recent committee, and asks again at growing intervals. It never stops on a refusal, which proves nothing. When every peer that answers has no cut yet, as after a general upgrade, it says that instead.
 
 - [ ] **Test:** each branch above, with the marks and the messages. `returnThroughCut` on a node that decides nothing any more brings it back with the state root of the others, in the same process, and a node killed right after the mark ends the same way. A cluster where every node restarts goes on without any cut.
 - [ ] **Run**, FAIL, implement, PASS.
