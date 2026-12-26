@@ -3,6 +3,7 @@ package scenarios
 import (
 	"context"
 	"testing"
+	"time"
 
 	"BluePods/test/harness"
 )
@@ -10,11 +11,15 @@ import (
 const (
 	// lateJoinerEpochLength is how long the founder decides alone: nobody else sits in
 	// the committee before the first boundary.
-	lateJoinerEpochLength = 200
+	lateJoinerEpochLength = 400
 
-	// lateJoinerRound is the round the last validator joins at, long after the others
-	// and before anyone but the founder has led.
-	lateJoinerRound = 150
+	// lateJoinerRound is the round the last validator joins at, before anyone but the
+	// founder has led. It is further from the others' arrival than the history a snapshot
+	// carries, so the oldest vertices they signed are not in the one it starts from.
+	lateJoinerRound = 300
+
+	// lateJoinerTimeout bounds the wait for that round.
+	lateJoinerTimeout = 6 * time.Minute
 
 	// lateJoinerEarly is how many validators join as soon as the network runs.
 	lateJoinerEarly = 3
@@ -45,7 +50,7 @@ func TestScenarioLateJoiner(t *testing.T) {
 		enterWithStake(t, c, n, stake/lateJoinerShare)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), epochsBoundaryTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), lateJoinerTimeout)
 	defer cancel()
 	requireNoErr(t, c.WaitAll(ctx, "consensus.anchor.committed", harness.AttrGE("round", lateJoinerRound)))
 
