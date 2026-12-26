@@ -120,6 +120,7 @@ func (n *replayNode) fund(id, owner [32]byte, balance uint64) {
 	types.ObjectAddVersion(builder, 1)
 	types.ObjectAddOwner(builder, ownerVec)
 	types.ObjectAddContent(builder, contentVec)
+	types.ObjectAddKind(builder, types.ObjectKindCoin)
 	builder.Finish(types.ObjectEnd(builder))
 
 	n.st.SetObject(builder.FinishedBytes())
