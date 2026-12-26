@@ -64,10 +64,6 @@ func printStartupInfo(cfg *Config) {
 		"listener", cfg.Listener,
 	)
 
-	if cfg.Bootstrap {
-		logger.Info("genesis configuration", "initial_mint", cfg.InitialMint)
-	}
-
 	if cfg.TrustCheckpoint != "" {
 		logger.Info("join verification armed", "trust_checkpoint", cfg.TrustCheckpoint)
 	}

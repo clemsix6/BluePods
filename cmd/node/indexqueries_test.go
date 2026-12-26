@@ -151,7 +151,6 @@ func TestProvedIndexQueries_VerifyAgainstAnchorBundle(t *testing.T) {
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { n.dag.Close(); db.Close() })
 
-	n.seedGenesisState()
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 2)
 
 	owner := deriveOwner(privKey)
@@ -290,7 +289,6 @@ func buildProvedFixture(t *testing.T) provedFixture {
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { db.Close() })
 
-	n.seedGenesisState()
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1)
 	n.dag.Close()
 
@@ -510,7 +508,6 @@ func TestProvedIndexQueries_ExpiredLeaseInclusionProofCarriesExpiry(t *testing.T
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { db.Close() })
 
-	n.seedGenesisState()
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1)
 	n.dag.Close()
 
@@ -580,7 +577,6 @@ func TestProvedIndexQueries_UnanchoredBetweenMutationAndFrontier(t *testing.T) {
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { db.Close() })
 
-	n.seedGenesisState()
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1)
 	n.dag.Close()
 

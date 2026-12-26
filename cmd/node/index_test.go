@@ -33,7 +33,6 @@ func TestInitIndex_RestartRebuildMatchesNeverRestarted(t *testing.T) {
 	// a test calling it while that loop records frontiers would be the one
 	// unsynchronized writer.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 	n1.dag.Close()
 
 	owner := deriveOwner(privKey)
@@ -55,8 +54,6 @@ func TestInitIndex_RestartRebuildMatchesNeverRestarted(t *testing.T) {
 	n2, db2 := bootstrapTestNode(t, dir, privKey)
 	defer db2.Close()
 	defer n2.dag.Close()
-
-	n2.seedGenesisState() // guarded re-seed: restores the founder, does not re-track
 
 	if got := n2.idxManager.Root(); got != wantRoot {
 		t.Errorf("restarted index root = %x, want %x (session 1, never restarted)", got[:4], wantRoot[:4])
@@ -85,7 +82,6 @@ func TestInitIndex_BootSeedDoesNotStealCursorRound(t *testing.T) {
 	// Session 1: seed genesis and let the live commit loop decide at least
 	// one round, so the restart below restores a nonzero commit cursor.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 	waitForCommit(t, n1.dag, n1.dag.LastCommittedRound(), 1)
 	n1.dag.Close()
 	if err := db1.Close(); err != nil {
@@ -105,7 +101,6 @@ func TestInitIndex_BootSeedDoesNotStealCursorRound(t *testing.T) {
 		t.Fatal("test misconfigured: session 1 persisted no decided round")
 	}
 
-	n2.seedGenesisState()
 	bootRoot := n2.idxManager.Root()
 
 	// A mutation lands in the cursor round's batch: committed state changes
@@ -189,8 +184,6 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 	live, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { db.Close() })
 
-	live.seedGenesisState()
-
 	waitForCommit(t, live.dag, live.dag.LastCommittedRound(), 1)
 	live.dag.Close()
 
@@ -273,7 +266,7 @@ func syncedJoiner(t *testing.T, src syncSource) *Node {
 		cfg: &Config{
 			PrivateKey:    privKey,
 			BootstrapAddr: "127.0.0.1:1",
-			Network:       networkOf(src.live.founders()),
+			Network:       src.live.cfg.Network,
 		},
 		storage:   db,
 		network:   net,
@@ -430,8 +423,6 @@ func TestInitIndex_FreshBootBuildsNonEmptyRoot(t *testing.T) {
 	if n.idxManager == nil {
 		t.Fatal("construction did not build the index manager")
 	}
-
-	n.seedGenesisState()
 
 	if n.idxManager.Root() == ([32]byte{}) {
 		t.Error("index root is empty after genesis seeding; the reserve coin never reached the index")

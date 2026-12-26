@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"BluePods/internal/events"
-	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
@@ -793,50 +792,6 @@ func (d *DAG) SetFeeSystem(store CoinStore, params *FeeParams, holders HolderFun
 	if de, ok := store.(DelegationEnumerator); ok {
 		d.delegations = de
 	}
-}
-
-// SeedGenesis seeds the initial ledger state directly: the genesis coin object and
-// the total_supply and coins_total counters. Genesis is state, not transactions. The
-// founders' stakes are not its business: they are in the set given to New.
-//
-// Must be called AFTER SetFeeSystem (so coinStore is wired) and before the node
-// produces, exactly once per chain: a node restarting over its own data directory must
-// skip it, or it would bring the reserve coin and the counters back to their genesis
-// values and discard everything committed since.
-func (d *DAG) SeedGenesis(is genesis.InitialState) {
-	d.coinStore.SetObject(is.Coin)
-	d.coinStore.SetTotalSupply(is.Supply)
-
-	// coins_total starts at the seeded coin's balance, NOT is.Supply: the
-	// founder's self-stake is locked OUT of the coin by BuildInitialState, so it
-	// is bonded (counted as total_bonded), not sitting in a coin balance.
-	d.coinStore.SetCoinsTotal(is.Supply - is.SelfStake)
-
-	// The reserve coin is tracked like every transaction-created object
-	// (state.applyCreatedObjects tracks each one it processes): the tracker
-	// feeds the deposit and object-count aggregates and selects which
-	// singletons get their content hashed into the convergence fingerprint, so
-	// an untracked reserve coin would keep its balance outside the checksum
-	// entirely.
-	coin := types.GetRootAsObject(is.Coin, 0)
-
-	// The reserve coin's parent is a KeyRoot: the genesis owner key it was
-	// created for (buildGenesisCoin never sets parent_kind, so it defaults to
-	// KeyRoot).
-	var parent [32]byte
-	if ownerBytes := coin.OwnerBytes(); len(ownerBytes) == 32 {
-		copy(parent[:], ownerBytes)
-	}
-
-	// Under commitMu: the commit loop may already be running by the time genesis
-	// is seeded, and
-	// TrackObject feeds the index trees — which the loop reads whenever it
-	// records a committed frontier. Every other writer of those trees is the
-	// commit path itself, so this lock is what keeps the genesis seed from
-	// being the one unsynchronized writer.
-	d.commitMu.Lock()
-	d.TrackObject(is.CoinID, coin.Version(), coin.Replication(), coin.Fees(), coin.ParentKind(), parent)
-	d.commitMu.Unlock()
 }
 
 // ValidatorSet returns the underlying validator set.

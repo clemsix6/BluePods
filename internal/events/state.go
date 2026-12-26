@@ -2,6 +2,13 @@ package events
 
 import "log/slog"
 
+// GenesisSeeded marks the starting state of a network written to an empty data
+// directory. network is the fingerprint of its file and supply everything that
+// exists at that moment, coins and stakes. A restart never emits it again.
+func GenesisSeeded(network [32]byte, founders int, supply uint64) {
+	emit(EvGenesisSeeded, hexAttr("network", network), slog.Int("founders", founders), slog.Uint64("supply", supply))
+}
+
 // ObjectCreated marks a new object stored, carrying its owner and its tracker
 // replication factor (0 for a singleton).
 func ObjectCreated(object, tx [32]byte, version uint64, replication uint16, owner [32]byte) {

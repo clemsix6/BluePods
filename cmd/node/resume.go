@@ -22,16 +22,14 @@ import (
 //     be allowed to supply both the state and the authority that judges it.
 //     runJoin, performSync, verifySyncedState — unchanged.
 //
-//   - ADOPTED STATE (consensus.HasAdoptedState): the node already owns the
+//   - ADOPTED STATE (consensus.AdoptedNetwork): the node already owns the
 //     committed history in this directory, either because it originated it
-//     (a genuine genesis start, cfg.Bootstrap — runBootstrap is ALSO Run's
-//     general fallthrough for any node with no upstream, and marks the state
-//     adopted only when that flag is set, never on the fallthrough alone) or
-//     because it proved it before going live on it. It is its own witness: it
-//     lived that history, so there is no foreign claim to judge and nothing to
-//     fetch. It boots from local state (initConsensus, the same path a
-//     bootstrap restart takes) and catches up the ordinary way, through gossip
-//     and the vertex fetcher, with every vertex it ingests fully validated.
+//     (the genesis write of a founder) or because it proved it before going
+//     live on it. It is its own witness: it lived that history, so there is
+//     no foreign claim to judge and nothing to fetch. It boots from local
+//     state (initConsensus, the same path a bootstrap restart takes) and
+//     catches up the ordinary way, through gossip and the vertex fetcher, with
+//     every vertex it ingests fully validated.
 //
 // Routing a restart through the join gate is not merely redundant, it is
 // unsatisfiable: the gate requires a stake quorum of live validators to attest
@@ -48,7 +46,7 @@ import (
 // resumesFromLocalState reports whether this start is a restart over the node's
 // own committed state rather than a join. It is deliberately narrow: only a
 // non-genesis node that was given an upstream can be in doubt at all, and only
-// the adopted-state marker (never the presence of committed state alone)
+// the adoption record (never the presence of committed state alone)
 // settles it — a join the gate refused leaves committed state behind too, and
 // resuming that would hand a rejected snapshot the acceptance it was denied.
 func (n *Node) resumesFromLocalState() bool {
@@ -56,7 +54,9 @@ func (n *Node) resumesFromLocalState() bool {
 		return false
 	}
 
-	return consensus.HasAdoptedState(n.storage)
+	_, adopted := consensus.AdoptedNetwork(n.storage)
+
+	return adopted
 }
 
 // runResume runs a node that boots from the committed state it already owns:

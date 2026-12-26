@@ -159,10 +159,10 @@ func (n *Node) performSync(peer *network.Peer) error {
 
 	// Proven, and only now the node's own: a later restart resumes from this
 	// directory instead of asking a peer for the state again (see resume.go).
-	// The mark is written strictly after the gate, so the directory a REFUSED
+	// The record is written strictly after the gate, so the directory a REFUSED
 	// join leaves behind — the source's snapshot, already applied here — stays
 	// foreign and faces the gate again on the next start.
-	n.dag.AdoptState()
+	n.dag.AdoptState(n.cfg.Network.ID())
 
 	logger.Info("sync complete", "round", n.dag.Round())
 	events.SyncCompleted(n.dag.Round())
@@ -261,7 +261,7 @@ func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 
 	n.dag = consensus.New(
 		n.storage,
-		n.founders(),
+		n.cfg.Network.Validators(),
 		n.network,
 		n.systemPod,
 		0, // epoch

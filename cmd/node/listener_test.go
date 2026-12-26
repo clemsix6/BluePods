@@ -38,7 +38,6 @@ func TestListenerModeSurvivesARestart(t *testing.T) {
 	}
 
 	founder, db := bootstrapTestNode(t, dir, key)
-	founder.seedGenesisState()
 	waitForCommit(t, founder.dag, founder.dag.LastCommittedRound(), 1)
 	founder.dag.Close()
 	db.Close()

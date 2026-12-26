@@ -50,7 +50,7 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 		cfg: &Config{
 			PrivateKey:  priv,
 			QUICAddress: "127.0.0.1:0",
-			InitialMint: 1_000_000,
+			Network:     loneNetwork(t, priv),
 		},
 		storage: db,
 		network: netNode,

@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -16,11 +18,40 @@ import (
 	"BluePods/internal/types"
 )
 
-// bootstrapTestNode builds a bootstrap-mode Node's storage/state/dag wiring the
-// way initConsensus does, without the network layer (seedGenesisState never
-// touches it), so seedGenesisState can be exercised directly. db is opened at
-// dir; the caller closes it (directly, or by building a fresh session over the
-// same dir to simulate a restart).
+// loneFounderCoin is the starting coin of the founder of loneNetwork.
+const loneFounderCoin = 900_000
+
+// loneNetwork returns the network whose only founder owns the given key. It goes through
+// the file, so it has the fingerprint of one, always the same for a key.
+func loneNetwork(t *testing.T, key ed25519.PrivateKey) *genesis.Network {
+	t.Helper()
+
+	founder, err := genesis.NewFounder(key, "192.0.2.1:9000", genesis.MinValidatorStake)
+	if err != nil {
+		t.Fatalf("founder: %v", err)
+	}
+
+	data, err := json.Marshal(genesis.Network{
+		Name: "lone", EpochLength: genesis.MinEpochLength,
+		Founders: []genesis.Founder{founder},
+		Coins:    []genesis.Coin{{Owner: founder.Key, Amount: loneFounderCoin}},
+	})
+	if err != nil {
+		t.Fatalf("marshal network: %v", err)
+	}
+
+	network, err := genesis.ParseNetwork(data)
+	if err != nil {
+		t.Fatalf("parse network: %v", err)
+	}
+
+	return network
+}
+
+// bootstrapTestNode builds the storage, state and dag of the founder of a network of
+// one the way initConsensus does, without the network layer, genesis included when dir
+// is empty. db is opened at dir; the caller closes it (directly, or by building a fresh
+// session over the same dir to simulate a restart).
 func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
 	t.Helper()
 
@@ -50,11 +81,7 @@ func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 	systemPod := consensus.Hash{0x01, 0x02, 0x03}
 
 	n := &Node{
-		cfg: &Config{
-			Bootstrap:   true,
-			PrivateKey:  privKey,
-			InitialMint: 1_000_000,
-		},
+		cfg:       &Config{Bootstrap: true, PrivateKey: privKey, Network: loneNetwork(t, privKey)},
 		storage:   db,
 		state:     st,
 		blsKey:    blsKey,
@@ -66,11 +93,15 @@ func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 	// Mirror initConsensus: every consensus-visible seam — the domain registry,
 	// the governed fee parameters and the index manager — is installed as a
 	// construction option, before New starts the commit loop.
-	n.dag = consensus.New(db, n.founders(), nil, systemPod, 0, privKey, nil, n.committedStateOpts()...)
+	n.dag = consensus.New(db, n.cfg.Network.Validators(), nil, systemPod, 0, privKey, nil, n.committedStateOpts()...)
 
-	// The coin store the genesis ledger seed writes through. The parameters are
-	// the same allocation the option above carries.
+	// The coin store the genesis writes through. The parameters are the same
+	// allocation the option above carries.
 	n.dag.SetFeeSystem(st, n.feeParams(), nil)
+
+	if err := n.seedGenesisState(); err != nil {
+		t.Fatalf("seed genesis: %v", err)
+	}
 
 	return n, db
 }
@@ -91,35 +122,46 @@ func networkOf(founders *consensus.ValidatorSet) *genesis.Network {
 	return network
 }
 
-// TestFoundersComeFromTheFile checks who a node takes for the committee of epoch 0: the
-// founders of its file whatever else it is told, itself when it founds a network of one,
-// and nobody when it was given neither.
-func TestFoundersComeFromTheFile(t *testing.T) {
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	self := deriveOwner(key)
+// TestBootstrapStartsFromTheFile starts the first founder of a file that names another
+// one and a coin of a third key. What the node holds is the file's, and its own.
+func TestBootstrapStartsFromTheFile(t *testing.T) {
+	n := newFetchTestNode(t)
+	n.cfg.Bootstrap = true
+	other := genesis.Founder{Key: genesis.Hex32{2}, BLSKey: genesis.Hex48{2}, Address: "192.0.2.3:9000", Stake: 30}
+	file := n.cfg.Network
+	file.Founders = append(file.Founders, other)
+	file.Coins = append(file.Coins, genesis.Coin{Owner: other.Key, Amount: 7}, genesis.Coin{Owner: genesis.Hex32{3}, Amount: 11})
 
-	alone := (&Node{cfg: &Config{Bootstrap: true, PrivateKey: key, InitialMint: 1_000, QUICAddress: "192.0.2.1:9000"}}).founders()
-	info := alone.Get(self)
-	if alone.Len() != 1 || info == nil {
-		t.Fatalf("a bootstrap node founds with %d validators, want itself alone", alone.Len())
+	if err := n.initConsensus(); err != nil {
+		t.Fatalf("initConsensus: %v", err)
 	}
-	if info.SelfStake == 0 || info.QUICAddr == "" || info.BLSPubkey == [48]byte{} || info.RewardCoin != genesis.GenesisCoinID(self) {
-		t.Errorf("the lone founder is incomplete: %+v", info)
-	}
+	defer n.dag.Close()
 
-	listed := consensus.NewValidatorSet(nil)
-	listed.AddWithStake(consensus.Hash{1}, "192.0.2.2:9000", [48]byte{1}, 70, 0, false)
-	listed.AddWithStake(consensus.Hash{2}, "192.0.2.3:9000", [48]byte{2}, 30, 0, false)
-	fromFile := (&Node{cfg: &Config{Bootstrap: true, PrivateKey: key, Network: networkOf(listed)}}).founders()
-	if fromFile.Len() != 2 || fromFile.Contains(self) || fromFile.Get(consensus.Hash{1}).SelfStake != 70 {
-		t.Errorf("the founders are not those of the file: %d validators", fromFile.Len())
+	want := file.Validators()
+	for _, v := range want.All() {
+		if got := n.dag.ValidatorSet().Get(v.Pubkey); got == nil || *got != *v {
+			t.Errorf("founder %x is %+v, want %+v", v.Pubkey[:4], got, v)
+		}
 	}
+	for _, c := range file.Coins {
+		if got := coinBalanceFor(t, n.state, genesis.GenesisCoinID(c.Owner)); got != c.Amount {
+			t.Errorf("coin of %x holds %d, want %d", c.Owner[:4], got, c.Amount)
+		}
+	}
+	if id, ok := consensus.AdoptedNetwork(n.storage); !ok || id != file.ID() {
+		t.Errorf("adopted %x, %v, want the file's network", id[:4], ok)
+	}
+}
 
-	if got := (&Node{cfg: &Config{PrivateKey: key}}).founders().Len(); got != 0 {
-		t.Errorf("a node without a file joins with %d founders, want none", got)
+// TestNodeRequiresANetworkFile starts a node without one, in every mode.
+func TestNodeRequiresANetworkFile(t *testing.T) {
+	for name, cfg := range map[string]*Config{
+		"founder": {Bootstrap: true}, "joining": {BootstrapAddr: "192.0.2.1:9000"}, "neither": {},
+	} {
+		cfg.DataPath = t.TempDir()
+		if n, err := NewNode(cfg); err == nil || !strings.Contains(err.Error(), "--network") {
+			t.Errorf("%s: started as %v with error %v, want a refusal naming the flag", name, n, err)
+		}
 	}
 }
 
@@ -144,7 +186,7 @@ func coinBalanceFor(t *testing.T, st *state.State, id [32]byte) uint64 {
 
 // buildCoinWithBalance serializes a singleton Coin object, mirroring the
 // genesis package's private buildGenesisCoin, so the test can simulate spend
-// activity between the two seedGenesisState calls without depending on
+// activity between two starts without depending on
 // unexported helpers of another package.
 func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 	content := make([]byte, 8)
@@ -168,11 +210,10 @@ func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 }
 
 // TestSeedGenesisState_RestartDoesNotReseedLedger simulates a bootstrap node
-// restarting over its own data directory: seedGenesisState seeds the ledger on
-// first boot, activity changes the reserve coin balance and the supply
-// counters, the node "restarts" (storage is closed and reopened at the same
-// path, with a fresh state and dag built over it), and seedGenesisState runs
-// again. The reserve coin balance and the supply counters must be left exactly
+// restarting over its own data directory: genesis is written on first boot,
+// activity changes the reserve coin balance and the supply counters, and the
+// node "restarts" (storage is closed and reopened at the same path, with a
+// fresh state and dag built over it). The reserve coin balance and the supply counters must be left exactly
 // as activity left them — a re-seed would silently roll them back to their
 // genesis values. The founder must still have its stake, which nothing moved.
 func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
@@ -184,7 +225,6 @@ func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
 
 	// First boot: seeds the ledger and the validator.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 
 	owner := deriveOwner(privKey)
 	coinID := genesis.GenesisCoinID(owner)
@@ -216,8 +256,6 @@ func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
 	defer db2.Close()
 	defer n2.dag.Close()
 
-	n2.seedGenesisState()
-
 	if got := coinBalanceFor(t, n2.state, coinID); got != spentBalance {
 		t.Errorf("reserve coin balance after restart = %d, want %d (unchanged by re-seed)", got, spentBalance)
 	}
@@ -226,13 +264,12 @@ func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
 	}
 
 	// Nothing moved the founder's stake either.
-	is := genesis.BuildInitialState(n2.genesisConfig(), owner)
-	info := n2.dag.ValidatorSet().Get(is.Pubkey)
+	info := n2.dag.ValidatorSet().Get(owner)
 	if info == nil {
 		t.Fatal("founder missing from validator set after restart")
 	}
-	if info.SelfStake != is.SelfStake {
-		t.Errorf("founder self-stake after restart = %d, want %d (unchanged)", info.SelfStake, is.SelfStake)
+	if want := n2.cfg.Network.Founders[0].Stake; info.SelfStake != want {
+		t.Errorf("founder self-stake after restart = %d, want %d (unchanged)", info.SelfStake, want)
 	}
 }
 
@@ -253,8 +290,6 @@ func TestSeedGenesisState_TracksReserveCoin(t *testing.T) {
 	n, db := bootstrapTestNode(t, dir, privKey)
 	defer db.Close()
 	defer n.dag.Close()
-
-	n.seedGenesisState()
 
 	owner := deriveOwner(privKey)
 	coinID := genesis.GenesisCoinID(owner)

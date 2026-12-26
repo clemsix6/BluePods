@@ -64,7 +64,11 @@ func TestSnapshotReplacesARefusedJoin(t *testing.T) {
 	refused.SetDomainLeaf("alpha", kept, delegator, 3)
 	dag := consensus.New(joined, consensus.NewValidatorSet(nil), nil, consensus.Hash{}, 0, ed25519.NewKeyFromSeed(make([]byte, 32)), nil, consensus.WithListenerMode())
 	dag.TrackObject(withdrawn, 1, 0, 0, 0, delegator)
+	dag.AdoptState([32]byte{0xF1})
 	dag.Close()
+	if _, ok := consensus.AdoptedNetwork(joined); !ok {
+		t.Fatal("the directory has no fingerprint: the test proves nothing")
+	}
 
 	apply(t, joined, second)
 

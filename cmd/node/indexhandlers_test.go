@@ -46,8 +46,6 @@ func TestHandleGetIndexAnchor_ServesAndCachesUntilFrontierAdvances(t *testing.T)
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { n.dag.Close(); db.Close() })
 
-	n.seedGenesisState()
-
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 2)
 
 	if !network.IsClientMessage(network.EncodeGetIndexAnchor()) {

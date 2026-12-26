@@ -53,7 +53,6 @@ func TestHandleStateFingerprint_Success(t *testing.T) {
 	defer n.dag.Close()
 
 	n.cfg.TestHooks = true
-	n.seedGenesisState()
 
 	want := sync.ComputeFingerprint(n.dag, n.state)
 

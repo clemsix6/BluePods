@@ -187,9 +187,16 @@ func applySnapshotOverTheWire(t *testing.T, regime []byte) (*snapshotResult, err
 	}
 	defer clientDB.Close()
 
+	// The directory was adopted in a former life, which no snapshot may confirm.
+	_ = clientDB.Set([]byte("m:adoptedNetwork"), make([]byte, 32))
 	n := &Node{storage: clientDB, state: state.New(clientDB, nil)}
 
-	return n.requestAndApplySnapshot(peer)
+	result, err := n.requestAndApplySnapshot(peer)
+	if _, ok := consensus.AdoptedNetwork(clientDB); ok {
+		t.Error("the directory is still adopted once the snapshot is applied")
+	}
+
+	return result, err
 }
 
 // TestSyncedLiveSetIsTheSnapshots joins with a snapshot whose founder bonded since

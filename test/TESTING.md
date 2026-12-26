@@ -293,6 +293,7 @@ must be called out in the commit that does it.
 | `node.ready` | round |
 | `node.resumed` | round |
 | `node.stopping` | reason |
+| `genesis.seeded` | network, founders, supply |
 | `ingress.tx.received` | tx, kind |
 | `ingress.tx.rejected` | reason, detail |
 | `consensus.vertex.produced` | vertex, round, txs |

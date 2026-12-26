@@ -7,60 +7,33 @@ import (
 	"BluePods/internal/types"
 )
 
-// TestBuildInitialState_CoinAndStake confirms the coin holds InitialMint minus
-// the staked portion, the founder's self-stake is recorded, supply equals the
-// full mint, and the coin is a singleton owned by the founder.
-func TestBuildInitialState_CoinAndStake(t *testing.T) {
-	var owner [32]byte
-	owner[0] = 0x07
+// TestInitialState checks the ledger built from a file: one singleton per coin, under
+// its owner's key, whether or not that owner is a founder, and a supply that counts the
+// stakes on top of the coins.
+func TestInitialState(t *testing.T) {
+	for _, founders := range []int{1, 4} {
+		network := testNetwork(t, founders)
+		network.Founders[0].Stake += 5
+		network.Coins = append(network.Coins, Coin{Owner: Hex32{0xEE}, Amount: 0}, Coin{Owner: Hex32{0xEF}, Amount: 33})
 
-	cfg := Config{InitialMint: 1000, GenesisStake: 300, QUICAddress: "quic://x:1"}
-	is := BuildInitialState(cfg, owner)
+		is := network.InitialState()
 
-	if is.SelfStake != 300 {
-		t.Errorf("SelfStake: got %d, want 300", is.SelfStake)
-	}
+		bonded := uint64(founders)*MinValidatorStake + 5
+		if want := bonded + uint64(founders)*10 + 33; is.Bonded != bonded || is.Supply != want {
+			t.Errorf("%d founders: supply %d with %d bonded, want %d with %d", founders, is.Supply, is.Bonded, want, bonded)
+		}
+		if len(is.Coins) != len(network.Coins) {
+			t.Fatalf("%d founders: %d coins, want %d", founders, len(is.Coins), len(network.Coins))
+		}
 
-	if is.Supply != 1000 {
-		t.Errorf("Supply: got %d, want 1000", is.Supply)
-	}
-
-	if is.CoinID != GenesisCoinID(owner) {
-		t.Error("CoinID does not match deterministic derivation")
-	}
-
-	obj := types.GetRootAsObject(is.Coin, 0)
-
-	balance := binary.LittleEndian.Uint64(obj.ContentBytes()[:8])
-	if balance != 700 {
-		t.Errorf("coin balance: got %d, want 700", balance)
-	}
-
-	if obj.Replication() != 0 {
-		t.Errorf("coin should be a singleton (replication 0), got %d", obj.Replication())
-	}
-
-	if string(obj.OwnerBytes()) != string(owner[:]) {
-		t.Error("coin owner is not the founder")
-	}
-}
-
-// TestBuildInitialState_ClampsStake confirms GenesisStake greater than
-// InitialMint is clamped so the coin balance never underflows.
-func TestBuildInitialState_ClampsStake(t *testing.T) {
-	var owner [32]byte
-	owner[0] = 0x09
-
-	cfg := Config{InitialMint: 500, GenesisStake: 9000}
-	is := BuildInitialState(cfg, owner)
-
-	if is.SelfStake != 500 {
-		t.Errorf("SelfStake should clamp to InitialMint: got %d, want 500", is.SelfStake)
-	}
-
-	obj := types.GetRootAsObject(is.Coin, 0)
-	balance := binary.LittleEndian.Uint64(obj.ContentBytes()[:8])
-	if balance != 0 {
-		t.Errorf("clamped coin balance: got %d, want 0", balance)
+		for i, c := range network.Coins {
+			coin := types.GetRootAsObject(is.Coins[i], 0)
+			if [32]byte(coin.IdBytes()) != GenesisCoinID(c.Owner) || Hex32(coin.OwnerBytes()) != c.Owner {
+				t.Errorf("coin %d has not the ID or the owner of the file", i)
+			}
+			if got := binary.LittleEndian.Uint64(coin.ContentBytes()); got != c.Amount || coin.Replication() != 0 || coin.Fees() != 0 {
+				t.Errorf("coin %d: balance %d, replication %d, deposit %d, want a singleton of %d", i, got, coin.Replication(), coin.Fees(), c.Amount)
+			}
+		}
 	}
 }

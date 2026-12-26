@@ -17,7 +17,8 @@ func TestFounderKeepsItsRewardCoin(t *testing.T) {
 	founders.SetRewardCoin(founder.pubKey, coin)
 
 	dag := openFounded(t, newTestStorage(t), founders)
-	dag.SeedGenesis(genesis.BuildInitialState(genesis.Config{InitialMint: 1000, GenesisStake: testStake}, founder.pubKey))
+	network := &genesis.Network{Coins: []genesis.Coin{{Owner: genesis.Hex32(founder.pubKey), Amount: 1000}}}
+	dag.SeedGenesis(network.InitialState(), network.ID())
 
 	if got := dag.validators.Get(founder.pubKey); got.RewardCoin != coin {
 		t.Errorf("founder reward coin = %x, want its own starting coin %x", got.RewardCoin, coin)

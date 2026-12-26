@@ -2,13 +2,13 @@ package main
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
-	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
 	"BluePods/internal/podvm"
@@ -86,7 +86,7 @@ func (n *Node) initConsensus() error {
 
 	n.dag = consensus.New(
 		n.storage,
-		n.founders(),
+		n.cfg.Network.Validators(),
 		n.network,
 		n.systemPod,
 		0, // epoch
@@ -102,35 +102,14 @@ func (n *Node) initConsensus() error {
 
 	n.setupValidatorCallback()
 	n.initAggregation()
-	n.seedGenesisState()
+
+	if err := n.seedGenesisState(); err != nil {
+		return fmt.Errorf("seed genesis:\n%w", err)
+	}
+
 	n.dag.Start()
 
 	return nil
-}
-
-// founders returns the committee of epoch 0: the one the network file names. Without
-// a file, a bootstrap node founds a network of one, itself, with the stake and reward
-// coin its genesis seeds. A node that joins without a file has no founders to give,
-// and cannot follow epoch 0.
-func (n *Node) founders() *consensus.ValidatorSet {
-	if n.cfg.Network != nil {
-		return n.cfg.Network.Validators()
-	}
-
-	set := consensus.NewValidatorSet(nil)
-	if !n.cfg.Bootstrap {
-		return set
-	}
-
-	is := genesis.BuildInitialState(n.genesisConfig(), deriveOwner(n.cfg.PrivateKey))
-
-	var blsKey [48]byte
-	copy(blsKey[:], is.BLS)
-
-	set.AddWithStake(is.Pubkey, is.QUIC, blsKey, is.SelfStake, 0, false)
-	set.SetRewardCoin(is.Pubkey, is.CoinID)
-
-	return set
 }
 
 // governedConsensusOpts returns what every construction path passes, synced or
@@ -150,55 +129,34 @@ func (n *Node) governedConsensusOpts() []consensus.Option {
 	return opts
 }
 
-// genesisConfig builds the genesis configuration for the bootstrap node.
-// GenesisStake defaults to a tenth of the mint (with a small floor) so the
-// founding validator has non-zero stake-weighted quorum weight. The founder's BLS
-// key is not passed: BuildInitialState derives it from the private key here, so
-// genesis can only ever seed a key the founder holds.
-func (n *Node) genesisConfig() genesis.Config {
-	stake := n.cfg.InitialMint / 10
-	if stake == 0 {
-		stake = n.cfg.InitialMint
-	}
-
-	return genesis.Config{
-		PrivateKey:   n.cfg.PrivateKey,
-		InitialMint:  n.cfg.InitialMint,
-		GenesisStake: stake,
-		QUICAddress:  n.cfg.QUICAddress,
-		SystemPodID:  n.systemPod,
-	}
-}
-
-// seedGenesisState seeds the initial ledger state on the bootstrap node. It must
-// run after initAggregation wires SetFeeSystem so the coin store is available.
+// seedGenesisState writes the state the network file describes, on a bootstrap node
+// whose data directory is empty. It must run after initAggregation wires the coin store,
+// and before Start.
 //
-// The ledger (the reserve coin, total_supply, coins_total) is seeded only once:
-// a bootstrap node restarting over its own data directory must not re-seed it,
-// or it overwrites every balance change committed since genesis. The guard is
-// the genesis coin's presence in state. The founder's stake and reward coin are not
-// seeded here: the consensus engine reads them from the founders on a fresh chain, and
-// from its last committed round on a restart.
-func (n *Node) seedGenesisState() {
+// A directory that already holds the node's own state is left as it is: seeding it again
+// would undo every balance change committed since genesis. One that holds anything else
+// was left by a join that never proved its state, and a genesis written over it would
+// make what remains of it the node's own.
+func (n *Node) seedGenesisState() error {
 	if !n.cfg.Bootstrap {
-		return
+		return nil
 	}
 
-	owner := deriveOwner(n.cfg.PrivateKey)
-	if n.state.GetObject(genesis.GenesisCoinID(owner)) != nil {
-		logger.Info("genesis ledger already seeded; skipped re-seed on restart",
-			"supply", n.state.TotalSupply(),
-		)
-		return
+	if _, adopted := consensus.AdoptedNetwork(n.storage); adopted {
+		logger.Info("genesis already written, resuming", "supply", n.state.TotalSupply())
+		return nil
 	}
 
-	is := genesis.BuildInitialState(n.genesisConfig(), owner)
-	n.dag.SeedGenesis(is)
+	if !n.storage.Empty() {
+		return errors.New("the data directory holds state this node never adopted, left by an unfinished join: join again, or start from an empty one")
+	}
 
-	logger.Info("seeded genesis state",
-		"supply", is.Supply,
-		"self_stake", is.SelfStake,
-	)
+	is := n.cfg.Network.InitialState()
+	n.dag.SeedGenesis(is, n.cfg.Network.ID())
+
+	logger.Info("seeded genesis state", "coins", len(is.Coins), "supply", is.Supply, "bonded", is.Bonded)
+
+	return nil
 }
 
 // deriveOwner returns the 32-byte owner pubkey from an Ed25519 private key.

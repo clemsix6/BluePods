@@ -53,14 +53,12 @@ func TestRestartRestoresLiveSet(t *testing.T) {
 	// Session 1: seed genesis, diverge the founder's live stake, add a second validator,
 	// and commit so the live set is persisted through the normal path.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 
 	owner := deriveOwner(privKey)
-	is := genesis.BuildInitialState(n1.genesisConfig(), owner)
-	founder := consensus.Hash(is.Pubkey)
+	founder := consensus.Hash(owner)
 
 	const founderBond = uint64(7_000)
-	wantFounderStake := is.SelfStake + founderBond
+	wantFounderStake := n1.cfg.Network.Founders[0].Stake + founderBond
 	n1.dag.ValidatorSet().SetSelfStake(founder, wantFounderStake)
 
 	var other consensus.Hash
@@ -231,14 +229,13 @@ func TestWithdrawnStakeStaysWithdrawn(t *testing.T) {
 	coin := genesis.GenesisCoinID(founder)
 
 	n, stop := openLoneFounder(t, dir, key)
-	is := genesis.BuildInitialState(n.genesisConfig(), founder)
+	stake := n.cfg.Network.Founders[0].Stake
 	started := n.dag.ValidatorSet().Get(founder)
-	if started.SelfStake != is.SelfStake || started.SelfStake == 0 || started.RewardCoin != coin {
-		t.Fatalf("a network of one starts with founder %+v, want stake %d and its own coin", started, is.SelfStake)
+	if started.SelfStake != stake || started.RewardCoin != coin {
+		t.Fatalf("a network of one starts with founder %+v, want stake %d and its own coin", started, stake)
 	}
-	stake := started.SelfStake
-	if got := requireSupplyIdentity(t, n, stake); got != is.Supply {
-		t.Fatalf("a network of one starts with supply %d, want %d", got, is.Supply)
+	if got, want := requireSupplyIdentity(t, n, stake), stake+loneFounderCoin; got != want {
+		t.Fatalf("a network of one starts with supply %d, want %d", got, want)
 	}
 	n.dag.SubmitTx(buildUnbondTx(key, n.systemPod, coin, 0, stake))
 	for deadline := time.Now().Add(10 * time.Second); n.dag.ValidatorSet().Get(founder).SelfStake != 0; {

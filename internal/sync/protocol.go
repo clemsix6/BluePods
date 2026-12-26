@@ -2,7 +2,9 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"BluePods/internal/logger"
@@ -10,8 +12,13 @@ import (
 )
 
 const (
-	// requestTimeout is the timeout for snapshot requests.
+	// requestTimeout is the timeout for snapshot requests, the ones asked again
+	// included.
 	requestTimeout = 60 * time.Second
+
+	// snapshotRetryInterval is the wait before asking again a peer that has no
+	// snapshot yet.
+	snapshotRetryInterval = time.Second
 )
 
 // Requester can send requests and receive responses.
@@ -19,13 +26,13 @@ type Requester interface {
 	Request(ctx context.Context, data []byte) ([]byte, error)
 }
 
-// RequestSnapshot requests a snapshot from a remote peer.
-// Returns the decompressed snapshot data.
+// RequestSnapshot requests a snapshot from a remote peer, waiting for its first one if
+// need be. Returns the decompressed snapshot data.
 func RequestSnapshot(peer Requester) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
-	resp, err := peer.Request(ctx, []byte{network.MsgTagGetSnapshot})
+	resp, err := awaitSnapshot(ctx, peer)
 	if err != nil {
 		return nil, fmt.Errorf("send request:\n%w", err)
 	}
@@ -42,6 +49,26 @@ func RequestSnapshot(peer Requester) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+// awaitSnapshot asks a peer for its snapshot until it gets an answer. A node cuts none
+// before its first decided round, and ends the stream without a word when asked: that
+// alone is asked again, within the context's bound. Any other failure is final.
+func awaitSnapshot(ctx context.Context, peer Requester) ([]byte, error) {
+	for {
+		resp, err := peer.Request(ctx, []byte{network.MsgTagGetSnapshot})
+		if !errors.Is(err, io.EOF) {
+			return resp, err
+		}
+
+		logger.Debug("peer has no snapshot yet")
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the peer has no snapshot:\n%w", err)
+		case <-time.After(snapshotRetryInterval):
+		}
+	}
 }
 
 // HandleSnapshotRequest returns the response carrying the manager's latest snapshot.

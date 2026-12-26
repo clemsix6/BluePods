@@ -95,12 +95,9 @@ func (d *DAG) SetIndexer(idx indexer) {
 // option has been applied and BEFORE the commit and production goroutines
 // start, which is what makes this call itself safe with no lock: it is the
 // index's only writer at a point where no other goroutine exists yet to race
-// it. It is not the trees' only out-of-loop writer overall, though: on a
-// fresh chain, SeedGenesis (dag.go) feeds the reserve coin's edge into
-// the same trees while the commit loop is already running, and is ordered
-// against it not by construction timing but by holding d.commitMu for that
-// write — the same lock the commit loop's own writes serialize under (see
-// Manager's field comment in manager.go for both out-of-loop writers).
+// it. The genesis seed is the other writer outside the loop: it feeds the
+// starting coins' edges before Start, under d.commitMu like the loop's own
+// writes (see Manager's field comment in manager.go).
 //
 // It covers all three boot paths uniformly, because each one installs its
 // committed state through options that ran above: a restart resumes the

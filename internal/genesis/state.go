@@ -1,72 +1,37 @@
 package genesis
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	"BluePods/internal/attest"
 	"BluePods/internal/types"
 )
 
-// InitialState is the genesis ledger state, seeded directly (no transactions).
+// InitialState is the ledger a network starts from, written directly (no transactions).
 type InitialState struct {
-	Coin      []byte   // Coin is the serialized initial Coin object (a singleton).
-	CoinID    [32]byte // CoinID is its deterministic object ID.
-	Pubkey    [32]byte // Pubkey is the founding validator's Ed25519 key.
-	QUIC      string   // QUIC is the founding validator's QUIC address.
-	BLS       []byte   // BLS is the founding validator's 48-byte BLS key, derived from its own private key.
-	SelfStake uint64   // SelfStake is the founder's bonded stake, locked from the mint.
-	Supply    uint64   // Supply is the initial total supply (== InitialMint).
+	Coins  [][]byte // Coins are the serialized starting coins, one singleton per coin of the file
+	Supply uint64   // Supply is the total supply: every coin and every stake
+	Bonded uint64   // Bonded is the part of the supply locked in the founders' stakes
 }
 
-// BuildInitialState constructs the genesis state for the bootstrap owner. The
-// staked portion is locked out of the coin so the supply invariant holds.
-func BuildInitialState(cfg Config, owner [32]byte) InitialState {
-	coinID := GenesisCoinID(owner)
+// InitialState builds the ledger every founder of the network starts from. The stakes
+// come on top of the coins, never out of them.
+func (n *Network) InitialState() InitialState {
+	var is InitialState
 
-	stake := cfg.GenesisStake
-	if stake > cfg.InitialMint {
-		stake = cfg.InitialMint // clamp: never underflow the coin balance
+	for _, c := range n.Coins {
+		is.Coins = append(is.Coins, buildGenesisCoin(GenesisCoinID(c.Owner), c.Owner, c.Amount))
+		is.Supply += c.Amount
 	}
 
-	coin := buildGenesisCoin(coinID, owner, cfg.InitialMint-stake)
-
-	return InitialState{
-		Coin:      coin,
-		CoinID:    coinID,
-		Pubkey:    owner,
-		QUIC:      cfg.QUICAddress,
-		BLS:       foundingBLSKey(cfg.PrivateKey),
-		SelfStake: stake,
-		Supply:    cfg.InitialMint,
-	}
-}
-
-// foundingBLSKey returns the founding validator's BLS public key, derived from the
-// founder's own private key rather than taken on trust from the configuration.
-//
-// Genesis is seeded state, not a transaction, so no proof of possession travels
-// with it. Deriving the key here gives the same guarantee by construction: the
-// only key genesis can seed is the one the founder holds the secret for, never a
-// key chosen to cancel other members' keys inside an attestation aggregate (the
-// property verifiedRegistrationBLSKey enforces for every registration that
-// arrives as a transaction).
-//
-// A config with no usable private key seeds no BLS key: the founder then carries
-// no attestation weight until a registration claims one with a proof.
-func foundingBLSKey(privKey ed25519.PrivateKey) []byte {
-	if len(privKey) != ed25519.PrivateKeySize {
-		return nil
+	for _, f := range n.Founders {
+		is.Bonded += f.Stake
 	}
 
-	key, err := attest.DeriveFromED25519(privKey)
-	if err != nil {
-		return nil
-	}
+	is.Supply += is.Bonded
 
-	return key.PublicKeyBytes()
+	return is
 }
 
 // buildGenesisCoin serializes a singleton Coin object owned by owner with the

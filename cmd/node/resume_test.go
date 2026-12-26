@@ -9,15 +9,12 @@ import (
 	"BluePods/internal/storage"
 )
 
-// committedDataDir returns a data directory holding real committed state and
-// nothing else: a bootstrap session seeds genesis and commits a round, which
-// persists the commit cursor and the live validator set, then closes.
-//
-// It is also, exactly, the residue a REFUSED join leaves behind: the sync path
-// applies the source's snapshot to local storage and runs the commit loop over
-// it before the verification gate decides anything, so committed state on disk
-// is no evidence at all that the node owns it.
-func committedDataDir(t *testing.T) string {
+// committedDataDir returns a data directory in which a node committed a round. Without
+// its adoption record it is, exactly, the residue a REFUSED join leaves behind: the sync
+// path applies the source's snapshot to local storage and runs the commit loop over it
+// before the verification gate decides anything, so committed state on disk is no
+// evidence at all that the node owns it.
+func committedDataDir(t *testing.T, adopted bool) string {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -28,11 +25,15 @@ func committedDataDir(t *testing.T) string {
 	}
 
 	n, db := bootstrapTestNode(t, dir, privKey)
-	n.seedGenesisState()
-
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1)
-
 	n.dag.Close()
+
+	if !adopted {
+		_ = db.Delete([]byte("m:adoptedNetwork"))
+	}
+	if _, ok := consensus.AdoptedNetwork(db); ok != adopted {
+		t.Fatalf("fixture: adopted %v, want %v", ok, adopted)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close seeding session: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestResumesFromLocalState_EmptyDirectory(t *testing.T) {
 // next restart — a supervisor loop walking around the verification one crash at
 // a time.
 func TestResumesFromLocalState_UnverifiedSyncResidue(t *testing.T) {
-	n, _ := resumeTestNode(t, syncingConfig(), committedDataDir(t))
+	n, _ := resumeTestNode(t, syncingConfig(), committedDataDir(t, false))
 
 	if n.resumesFromLocalState() {
 		t.Fatal("committed state alone routed the start away from the gate: a refused join's snapshot would be adopted unverified")
@@ -91,12 +92,7 @@ func TestResumesFromLocalState_UnverifiedSyncResidue(t *testing.T) {
 // extinction, where the first node back can never see a live stake quorum to
 // attest anything.
 func TestResumesFromLocalState_OwnState(t *testing.T) {
-	dir := committedDataDir(t)
-
-	n, db := resumeTestNode(t, syncingConfig(), dir)
-	if err := consensus.MarkStateAdopted(db); err != nil {
-		t.Fatalf("mark state adopted: %v", err)
-	}
+	n, _ := resumeTestNode(t, syncingConfig(), committedDataDir(t, true))
 
 	if !n.resumesFromLocalState() {
 		t.Fatal("a node did not resume from state it owns: it would re-adopt its own history as foreign state and demand a quorum attest it")
@@ -115,14 +111,11 @@ func TestResumesFromLocalState_Roles(t *testing.T) {
 		{"no upstream", &Config{}},
 	}
 
-	dir := committedDataDir(t)
+	dir := committedDataDir(t, true)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			n, db := resumeTestNode(t, tc.cfg, dir)
-			if err := consensus.MarkStateAdopted(db); err != nil {
-				t.Fatalf("mark state adopted: %v", err)
-			}
+			n, _ := resumeTestNode(t, tc.cfg, dir)
 
 			if n.resumesFromLocalState() {
 				t.Fatalf("%s took the resume branch: only a node handed an upstream it does not need routes through it", tc.name)

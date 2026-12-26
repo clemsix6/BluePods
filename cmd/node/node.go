@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -69,6 +70,10 @@ type Node struct {
 
 // NewNode creates and initializes a new node.
 func NewNode(cfg *Config) (*Node, error) {
+	if cfg.Network == nil {
+		return nil, errors.New("no network file: --network names the founders and the state every node starts from")
+	}
+
 	n := &Node{cfg: cfg, stats: newStats(), txIndex: newTxStatusIndex()}
 	n.useTUI = !cfg.LogMode && cfg.LogFormat != "json" && term.IsTerminal(int(os.Stdout.Fd()))
 
@@ -121,25 +126,12 @@ func (n *Node) Run() error {
 	return n.runBootstrap()
 }
 
-// runBootstrap starts the node in bootstrap mode. It is not exclusively the
-// genesis path: it is also Run's general fallthrough, reached by any
-// non-genesis node with no upstream — started with neither --bootstrap nor
-// --bootstrap-addr — and no resumable local state (an operator/supervisor
-// mistake — e.g. retrying a refused join without --bootstrap-addr — not a
-// fresh genesis). Only a genuine genesis start (cfg.Bootstrap) originates the
-// state in its data directory and owns it outright, so only that case marks
-// the state adopted below; marking the fallthrough case too would launder a
-// directory the join gate refused (residue: cursor and live validator set,
-// no marker — see
-// internal/consensus/adopted.go) into permanently-adopted state on the
-// strength of one misconfigured start.
+// runBootstrap runs a node that syncs nothing: one that founds the network, or found its
+// own state again. It is also Run's general fallthrough, reached by any node started with
+// neither --bootstrap nor --bootstrap-addr, and it adopts nothing by itself: only the
+// genesis write does (see seedGenesisState). Adopting here would launder a directory the
+// join gate refused into the node's own state on the strength of one misconfigured start.
 func (n *Node) runBootstrap() error {
-	if n.cfg.Bootstrap {
-		if err := consensus.MarkStateAdopted(n.storage); err != nil {
-			return fmt.Errorf("mark state adopted:\n%w", err)
-		}
-	}
-
 	if err := n.network.Start(); err != nil {
 		return fmt.Errorf("start network:\n%w", err)
 	}

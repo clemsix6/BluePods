@@ -59,8 +59,6 @@ func TestCommitLargerThanTheStreamBuffer(t *testing.T) {
 	defer db.Close()
 	defer n.dag.Close()
 
-	n.seedGenesisState()
-
 	// Out of the live set the node produces nothing, so every submission waits.
 	live := n.dag.ValidatorSet()
 	self := live.Get(deriveOwner(key))
