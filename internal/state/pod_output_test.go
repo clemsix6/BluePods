@@ -116,7 +116,7 @@ func TestProcessOutput_CorruptedNeverHalfApplies(t *testing.T) {
 	honest := podOutput([]*types.ObjectT{coin(source, 60)}, []*types.ObjectT{coin(Hash{}, 40)}).Table().Bytes
 
 	body := genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], rulesPod, "f", nil, []uint16{0}, 0,
-		gasCoinID[:], refsTo(source), nil, genesis.Sponsorship{}, nil, nil)
+		gasCoinID[:], refsTo(source), nil, genesis.Terms{}, nil, nil)
 	tx := types.GetRootAsTransaction(body, 0)
 
 	s := New(newTestStorage(t), nil)

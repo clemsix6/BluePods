@@ -231,11 +231,7 @@ func CalculateFee(
 		}
 	}
 
-	// Declared-operation fees: flat per operation, rent for a lease. Domain
-	// registration used to add a flat max_create_domains * domain_fee term here
-	// (the pod path priced its declared intent to register); that path is
-	// retired, and a domain lease is now priced individually below, by its
-	// declared term, as one of these operation fees.
+	// Declared-operation fees: flat per operation, rent for a lease.
 	total = safeAdd(total, declaredOpsFee(ops, params))
 
 	return total

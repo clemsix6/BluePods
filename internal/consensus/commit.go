@@ -694,14 +694,13 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
-	// Sponsored-transaction expiry: a sponsor bounds its exposure to a stale signed
-	// artifact with valid_until (in epochs). This runs before fee deduction so an
-	// expired sponsorship never charges the sponsor's coin. A non-sponsored tx is
-	// not subject to it (its absent valid_until defaults to 0).
-	if !d.sponsoredTxStillValid(tx, commitRound) {
-		logger.Warn("sponsored tx expired or unbounded", "func", funcName)
-		d.emitTransaction(tx, false, FailExpired)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "expired_sponsorship")
+	// Lifetime: a transaction names the last epoch it may commit in. Outside its
+	// window it has no effect and costs nothing. Its hash is not recorded either, so
+	// charging for it would let anyone who kept a copy charge for it again and again.
+	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != FailNone {
+		logger.Warn("tx outside its lifetime", "func", funcName, "reason", refusal)
+		d.emitTransaction(tx, false, refusal)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String())
 		return FeeSplit{}
 	}
 
@@ -709,10 +708,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// when several producers include the same gossiped transaction in their
 	// vertices. The first occurrence proceeds; later occurrences are skipped so
 	// object creation, fees, and validator changes are never applied twice. The
-	// hash covers the mutable refs (with versions), so a legitimate retry against a
-	// newer version has a different hash and is not blocked.
+	// hash covers the nonce, so signing the same request again makes another
+	// transaction, which is not blocked. The record lasts as long as the lifetime
+	// checked above lets the transaction through.
 	txCommit, hashed := txCommitHash(tx)
-	if hashed && d.tracker.wasCommitted(txCommit) {
+	if hashed && d.tracker.wasCommitted(tx.ValidUntil(), txCommit) {
 		logger.Debug("duplicate tx skipped", "func", funcName)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
 		return FeeSplit{}
@@ -739,7 +739,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	}
 
 	if hashed {
-		d.tracker.markCommitted(txCommit)
+		d.tracker.markCommitted(tx.ValidUntil(), txCommit)
 	}
 
 	if !current {
@@ -832,8 +832,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
-	// until after execution). max_create_domains is deprecated: pod-driven
-	// domain registration is retired, so it no longer forces global execution.
+	// until after execution).
 	// Otherwise → only holders of mutable objects execute.
 	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(atx, tx) {
 		logger.Debug("skipping execution (not holder)", "func", funcName)
@@ -1229,26 +1228,6 @@ func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTran
 	}
 
 	return full - storage, storage
-}
-
-// sponsoredTxStillValid reports whether a sponsored transaction may commit at the
-// given round, enforcing its valid_until bound. A sponsored tx (fee_payer present)
-// MUST carry a nonzero valid_until and may commit only while valid_until is at
-// least the round's commit epoch. The boundary round k*epochLength is committed
-// before transitionEpoch increments currentEpoch, so commitEpochForRound maps it
-// to epoch k-1 (handled there), keeping this check exact across all validators. A
-// non-sponsored transaction never reads valid_until and is always valid here.
-func (d *DAG) sponsoredTxStillValid(tx *types.Transaction, commitRound uint64) bool {
-	if !isSponsored(tx) {
-		return true
-	}
-
-	validUntil := tx.ValidUntil()
-	if validUntil == 0 {
-		return false
-	}
-
-	return validUntil >= d.commitEpochForRound(commitRound)
 }
 
 // validateGasCoin checks that the gas_coin exists, is a coin, and belongs to sender.

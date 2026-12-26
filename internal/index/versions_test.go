@@ -221,6 +221,60 @@ func TestManager_OldVersionNeverChanges(t *testing.T) {
 	assertAnswersProve(t, m, want, 1, names, ids)
 }
 
+// TestManager_IgnoredRoundPublishesNothing records a round again, then an older one, after
+// more writes. Neither counts, so no answer may show those writes.
+func TestManager_IgnoredRoundPublishesNothing(t *testing.T) {
+	m := NewManager()
+	names, ids := queryPool()
+	rng := rand.New(rand.NewSource(5))
+	for i := 0; i < 100; i++ {
+		randomChange(rng, m, names, ids)
+	}
+	m.SetFrontier(5)
+	want := ask(m, names, ids)
+
+	for i := 0; i < 100; i++ {
+		randomChange(rng, m, names, ids)
+	}
+	for _, round := range []uint64{5, 4} {
+		m.SetFrontier(round)
+		if got := ask(m, names, ids); !reflect.DeepEqual(got, want) {
+			t.Fatalf("round %d is ignored, and yet an answer changed", round)
+		}
+	}
+}
+
+// TestManager_AnswersCanBeWrittenOver writes over every byte it is given. The trees are
+// shared by all the readers, so none of it may reach them.
+func TestManager_AnswersCanBeWrittenOver(t *testing.T) {
+	m := NewManager()
+	names, ids := queryPool()
+	rng := rand.New(rand.NewSource(6))
+	for i := 0; i < 300; i++ {
+		randomChange(rng, m, names, ids)
+	}
+	m.RebuildValidators([]ValidatorLeaf{{Pubkey: ids[0], CappedStake: 1}, {Pubkey: ids[1], CappedStake: 2}})
+	m.SetFrontier(1)
+
+	given := ask(m, names, ids)
+	for _, answer := range given.domains {
+		clear(answer.Value)
+	}
+	for _, answer := range given.children {
+		clear(answer.Children)
+	}
+	for _, answer := range given.ancestors {
+		for _, edge := range answer.Edges {
+			clear(edge.Value)
+		}
+	}
+	for _, value := range given.validators.Values {
+		clear(value)
+	}
+
+	assertAnswersProve(t, m, ask(m, names, ids), 1, names, ids)
+}
+
 // TestManager_ReadersBesideTheCommit has readers check the proofs of what they are given
 // while rounds go by. Under -race it also shows that a reader never writes to a tree.
 func TestManager_ReadersBesideTheCommit(t *testing.T) {
@@ -234,9 +288,7 @@ func TestManager_ReadersBesideTheCommit(t *testing.T) {
 	for range 4 {
 		readers.Go(func() {
 			for !stop.Load() {
-				for _, id := range ids {
-					assertChildrenAnswer(t, m, m.ListChildren(id), id)
-				}
+				assertProvenBesideTheCommit(t, m, names, ids)
 			}
 		})
 	}
@@ -249,6 +301,47 @@ func TestManager_ReadersBesideTheCommit(t *testing.T) {
 	}
 	stop.Store(true)
 	readers.Wait()
+}
+
+// assertProvenBesideTheCommit runs every query once and requires each answer to verify
+// against the roots it names, whichever round that is.
+func assertProvenBesideTheCommit(t *testing.T, m *Manager, names []string, ids [][32]byte) {
+	t.Helper()
+
+	for _, name := range names {
+		if a := m.ResolveDomain(name); !Verify(a.Anchor.Roots.Domain, []byte(name), a.Value, a.Proof) {
+			t.Error("the proof of a name does not verify")
+		}
+	}
+	for _, id := range ids {
+		assertChildrenAnswer(t, m, m.ListChildren(id), id)
+
+		walk := m.Ancestors(id)
+		for _, edge := range walk.Edges {
+			if !Verify(walk.Anchor.Roots.Parent, edge.ChildID[:], edge.Value, edge.Proof) {
+				t.Error("the proof of an edge does not verify")
+			}
+		}
+	}
+	assertValidatorAnswer(t, m.ValidatorSet())
+}
+
+// assertValidatorAnswer requires the leaves of the validator set to rebuild its root.
+func assertValidatorAnswer(t *testing.T, a ValidatorAnswer) {
+	t.Helper()
+
+	leaves := make([]ValidatorLeaf, len(a.Values))
+	for i, value := range a.Values {
+		leaf, ok := DecodeValidatorLeaf(value)
+		if !ok {
+			t.Error("a validator leaf does not decode")
+			return
+		}
+		leaves[i] = leaf
+	}
+	if ValidatorRootOf(leaves) != a.Anchor.Roots.Validator {
+		t.Error("the validator set does not rebuild its root")
+	}
 }
 
 // assertAnswersProve requires every answer to be anchored at round and to verify against
@@ -273,6 +366,7 @@ func assertAnswersProve(t *testing.T, m *Manager, a answers, round uint64, names
 			}
 		}
 	}
+	assertValidatorAnswer(t, a.validators)
 }
 
 // assertChildrenAnswer requires an enumeration to be complete against the root recorded
