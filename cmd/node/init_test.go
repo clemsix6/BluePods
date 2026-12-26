@@ -24,6 +24,17 @@ import (
 func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
 	t.Helper()
 
+	var pubHash consensus.Hash
+	copy(pubHash[:], privKey.Public().(ed25519.PublicKey))
+
+	return bootstrapTestNodeWith(t, dir, privKey, consensus.NewValidatorSet([]consensus.Hash{pubHash}))
+}
+
+// bootstrapTestNodeWith is bootstrapTestNode with a chosen initial validator set.
+// Given an empty one, the node produces nothing until its genesis is seeded.
+func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey, validators *consensus.ValidatorSet) (*Node, *storage.Storage) {
+	t.Helper()
+
 	db, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("storage: %v", err)
@@ -35,10 +46,6 @@ func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 	}
 
 	st := state.New(db, nil)
-
-	var pubHash consensus.Hash
-	copy(pubHash[:], privKey.Public().(ed25519.PublicKey))
-	validators := consensus.NewValidatorSet([]consensus.Hash{pubHash})
 
 	systemPod := consensus.Hash{0x01, 0x02, 0x03}
 
@@ -52,6 +59,8 @@ func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*N
 		state:     st,
 		blsKey:    blsKey,
 		systemPod: systemPod,
+		stats:     newStats(),
+		txIndex:   newTxStatusIndex(),
 	}
 
 	// Mirror initConsensus: every consensus-visible seam — the domain registry,
