@@ -56,6 +56,7 @@ const (
 	FailRevert  FailReason = 5 // FailRevert is a pod execution error
 	FailExpired FailReason = 6 // FailExpired is an expired or unbounded sponsored transaction
 	FailOps     FailReason = 7 // FailOps is a rejected declared-operation list, a declared deletion of a parented object, or a transaction the commit-path shape gate refuses before any state touch
+	FailStake   FailReason = 8 // FailStake is a refused bond, unbond, delegate or undelegate, which moved no stake
 )
 
 // String returns a short human-readable label for the reason.
@@ -77,6 +78,8 @@ func (r FailReason) String() string {
 		return "expired"
 	case FailOps:
 		return "ops"
+	case FailStake:
+		return "stake"
 	default:
 		return "unknown"
 	}

@@ -114,6 +114,7 @@ func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindCoin)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 

@@ -28,7 +28,7 @@ func ComputeObjectHash(obj *types.Object) [32]byte {
 	msg = binary.BigEndian.AppendUint64(msg, obj.Version())
 	msg = binary.BigEndian.AppendUint16(msg, obj.Replication())
 	msg = binary.BigEndian.AppendUint64(msg, obj.Fees())
-	msg = append(msg, obj.ParentKind())
+	msg = append(msg, obj.ParentKind(), byte(obj.Kind()))
 
 	return blake3.Sum256(msg)
 }

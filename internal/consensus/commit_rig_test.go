@@ -54,6 +54,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 
 	db := newTestStorage(t)
 	st := state.New(db, pool)
+	st.SetSystemPod(pod)
 	validators, vs := newTestValidatorSet(3)
 
 	dag := New(db, vs, &mockBroadcaster{}, pod, 0, validators[0].privKey, st)

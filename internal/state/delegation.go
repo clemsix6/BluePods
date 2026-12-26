@@ -9,7 +9,7 @@ import (
 
 // delegationContentSize is the serialized length of a delegation position's
 // content: validator pubkey (32) followed by the delegated amount (8 LE). It
-// mirrors the consensus codec layout; the exact length is the decode's filter.
+// mirrors the consensus codec layout.
 const delegationContentSize = 32 + 8
 
 // DelegationEntry is one delegator's stake position with a validator, as
@@ -30,8 +30,8 @@ var consensusKeyPrefixes = [][]byte{
 }
 
 // DelegationsFor returns every delegation position targeting validator. It scans
-// the object store, decoding each 32-byte-keyed object whose content matches the
-// delegation layout and whose target is validator. It satisfies the consensus
+// the object store, decoding each 32-byte-keyed object that is a delegation
+// position and whose target is validator. It satisfies the consensus
 // DelegationEnumerator contract used by the epoch-boundary reward split.
 // TODO: index per validator when delegation count grows.
 func (s *State) DelegationsFor(validator [32]byte) []DelegationEntry {
@@ -69,13 +69,13 @@ func isObjectKey(key []byte) bool {
 }
 
 // decodeDelegationPosition decodes a delegation position from serialized object
-// bytes, returning its entry when the content matches the layout and targets
-// validator. ok is false for any other object.
+// bytes, returning its entry when it targets validator. ok is false for any other
+// object, one shaped like a position included.
 func decodeDelegationPosition(value []byte, validator [32]byte) (DelegationEntry, bool) {
 	obj := types.GetRootAsObject(value, 0)
 
 	content := obj.ContentBytes()
-	if len(content) != delegationContentSize {
+	if obj.Kind() != types.ObjectKindDelegation || len(content) != delegationContentSize {
 		return DelegationEntry{}, false
 	}
 

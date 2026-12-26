@@ -49,10 +49,7 @@ fn sum_balances(ctx: &Context, obj_count: usize) -> Result<u64, u32> {
     let mut total: u64 = 0;
 
     for i in 0..obj_count {
-        let coin: Coin = match ctx.object(i) {
-            Some(c) => c,
-            None => return Err(ERR_MISSING_OBJECT),
-        };
+        let (coin, _) = Coin::read(ctx, i)?;
 
         total = match total.checked_add(coin.balance) {
             Some(sum) => sum,
