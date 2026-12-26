@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, chore/documents-probe-base]
 
 # On a pull request only the last push matters, so it cancels the run before it. On main
 # every merge is checked to the end: a run cancelled by the next merge would hide which
