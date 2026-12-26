@@ -7,6 +7,94 @@ extern crate alloc;
 pub mod types {
 
 
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+pub const ENUM_MIN_OBJECT_KIND: u8 = 0;
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+pub const ENUM_MAX_OBJECT_KIND: u8 = 2;
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+#[allow(non_camel_case_types)]
+pub const ENUM_VALUES_OBJECT_KIND: [ObjectKind; 3] = [
+  ObjectKind::Object,
+  ObjectKind::Coin,
+  ObjectKind::Delegation,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(transparent)]
+pub struct ObjectKind(pub u8);
+#[allow(non_upper_case_globals)]
+impl ObjectKind {
+  pub const Object: Self = Self(0);
+  pub const Coin: Self = Self(1);
+  pub const Delegation: Self = Self(2);
+
+  pub const ENUM_MIN: u8 = 0;
+  pub const ENUM_MAX: u8 = 2;
+  pub const ENUM_VALUES: &'static [Self] = &[
+    Self::Object,
+    Self::Coin,
+    Self::Delegation,
+  ];
+  /// Returns the variant's name or "" if unknown.
+  pub fn variant_name(self) -> Option<&'static str> {
+    match self {
+      Self::Object => Some("Object"),
+      Self::Coin => Some("Coin"),
+      Self::Delegation => Some("Delegation"),
+      _ => None,
+    }
+  }
+}
+impl ::core::fmt::Debug for ObjectKind {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    if let Some(name) = self.variant_name() {
+      f.write_str(name)
+    } else {
+      f.write_fmt(format_args!("<UNKNOWN {:?}>", self.0))
+    }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for ObjectKind {
+  type Inner = Self;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    let b = unsafe { ::flatbuffers::read_scalar_at::<u8>(buf, loc) };
+    Self(b)
+  }
+}
+
+impl ::flatbuffers::Push for ObjectKind {
+    type Output = ObjectKind;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        unsafe { ::flatbuffers::emplace_scalar::<u8>(dst, self.0) };
+    }
+}
+
+impl ::flatbuffers::EndianScalar for ObjectKind {
+  type Scalar = u8;
+  #[inline]
+  fn to_little_endian(self) -> u8 {
+    self.0.to_le()
+  }
+  #[inline]
+  #[allow(clippy::wrong_self_convention)]
+  fn from_little_endian(v: u8) -> Self {
+    let b = u8::from_le(v);
+    Self(b)
+  }
+}
+
+impl<'a> ::flatbuffers::Verifiable for ObjectKind {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    u8::run_verifier(v, pos)
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for ObjectKind {}
 pub enum ObjectOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
@@ -30,6 +118,7 @@ impl<'a> Object<'a> {
   pub const VT_CONTENT: ::flatbuffers::VOffsetT = 12;
   pub const VT_FEES: ::flatbuffers::VOffsetT = 14;
   pub const VT_PARENT_KIND: ::flatbuffers::VOffsetT = 16;
+  pub const VT_KIND: ::flatbuffers::VOffsetT = 18;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -47,6 +136,7 @@ impl<'a> Object<'a> {
     if let Some(x) = args.owner { builder.add_owner(x); }
     if let Some(x) = args.id { builder.add_id(x); }
     builder.add_replication(args.replication);
+    builder.add_kind(args.kind);
     builder.add_parent_kind(args.parent_kind);
     builder.finish()
   }
@@ -101,6 +191,13 @@ impl<'a> Object<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u8>(Object::VT_PARENT_KIND, Some(0)).unwrap()}
   }
+  #[inline]
+  pub fn kind(&self) -> ObjectKind {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<ObjectKind>(Object::VT_KIND, Some(ObjectKind::Object)).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for Object<'_> {
@@ -116,6 +213,7 @@ impl ::flatbuffers::Verifiable for Object<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("content", Self::VT_CONTENT, false)?
      .visit_field::<u64>("fees", Self::VT_FEES, false)?
      .visit_field::<u8>("parent_kind", Self::VT_PARENT_KIND, false)?
+     .visit_field::<ObjectKind>("kind", Self::VT_KIND, false)?
      .finish();
     Ok(())
   }
@@ -128,6 +226,7 @@ pub struct ObjectArgs<'a> {
     pub content: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
     pub fees: u64,
     pub parent_kind: u8,
+    pub kind: ObjectKind,
 }
 impl<'a> Default for ObjectArgs<'a> {
   #[inline]
@@ -140,6 +239,7 @@ impl<'a> Default for ObjectArgs<'a> {
       content: None,
       fees: 0,
       parent_kind: 0,
+      kind: ObjectKind::Object,
     }
   }
 }
@@ -178,6 +278,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ObjectBuilder<'a, 'b, A> {
     self.fbb_.push_slot::<u8>(Object::VT_PARENT_KIND, parent_kind, 0);
   }
   #[inline]
+  pub fn add_kind(&mut self, kind: ObjectKind) {
+    self.fbb_.push_slot::<ObjectKind>(Object::VT_KIND, kind, ObjectKind::Object);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ObjectBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ObjectBuilder {
@@ -202,6 +306,7 @@ impl ::core::fmt::Debug for Object<'_> {
       ds.field("content", &self.content());
       ds.field("fees", &self.fees());
       ds.field("parent_kind", &self.parent_kind());
+      ds.field("kind", &self.kind());
       ds.finish()
   }
 }

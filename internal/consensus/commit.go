@@ -812,23 +812,21 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return failedSplit
 	}
 
+	// A refused stake operation fails the whole transaction: moving stake is all it
+	// does, so reporting it applied would tell its sender their tokens moved.
+	if !d.handleStakeOperation(tx, commitRound) {
+		logger.Debug("stake operation rejected", "func", funcName)
+		d.emitTransaction(tx, false, FailStake)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "stake_rejected")
+		return failedSplit
+	}
+
 	// Nothing can reject the transaction from here on, except the pod itself.
 	// Only the nodes that execute learn that a pod failed, so the versions advance
 	// whatever its verdict, and State.Execute keeps the stored bodies in step.
 	d.tracker.advanceVersions(tx)
 
 	d.handleDeregisterValidator(tx, commitRound)
-	if d.handleBond(tx) {
-		// A committed bond may complete the bootstrap stake — the last committed member
-		// gaining a non-zero self-stake — so refresh the genesis regime to re-freeze the
-		// snapshot with the new stake and arm the strict latch. The registration path
-		// refreshes on membership; this refreshes on stake, so the latch observes bonds
-		// that land after every member is already registered.
-		d.refreezeGenesisRegime(commitRound)
-	}
-	d.handleUnbond(tx)
-	d.handleDelegate(tx)
-	d.handleUndelegate(tx)
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
@@ -1230,16 +1228,15 @@ func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTran
 	return full - storage, storage
 }
 
-// validateGasCoin checks that the gas_coin exists, is a singleton, and belongs to sender.
+// validateGasCoin checks that the gas_coin exists, is a coin, and belongs to sender.
 func (d *DAG) validateGasCoin(tx *types.Transaction, gasCoinID [32]byte) error {
 	data := d.coinStore.GetObject(gasCoinID)
 	if data == nil {
 		return fmt.Errorf("gas coin not found: %x", gasCoinID[:8])
 	}
 
-	// Must be a singleton (replication=0)
-	if rep := readCoinReplication(data); rep != 0 {
-		return fmt.Errorf("gas coin is not a singleton: replication=%d", rep)
+	if _, err := readCoinBalance(data); err != nil {
+		return fmt.Errorf("gas coin:\n%w", err)
 	}
 
 	// The gas coin must belong to whoever pays: the fee_payer for a sponsored
@@ -1667,6 +1664,45 @@ func (d *DAG) handleDeregisterValidator(tx *types.Transaction, commitRound uint6
 	)
 }
 
+// handleStakeOperation applies a transaction that calls one of the system pod's
+// stake functions and reports whether it may stand. Any other transaction passes
+// untouched. A stake operation carries its coin and nothing else: anything more
+// could still make the pod fail once the stake has moved.
+func (d *DAG) handleStakeOperation(tx *types.Transaction, commitRound uint64) bool {
+	isStakeOp := d.isBondTx(tx) || d.isUnbondTx(tx) || d.isDelegateTx(tx) || d.isUndelegateTx(tx)
+	if !isStakeOp || d.coinStore == nil {
+		return true
+	}
+
+	if !carriesOnlyItsCoin(tx) {
+		return false
+	}
+
+	if d.handleBond(tx) {
+		// A committed bond may complete the bootstrap stake — the last committed member
+		// gaining a non-zero self-stake — so refresh the genesis regime to re-freeze the
+		// snapshot with the new stake and arm the strict latch. The registration path
+		// refreshes on membership; this refreshes on stake, so the latch observes bonds
+		// that land after every member is already registered.
+		d.refreezeGenesisRegime(commitRound)
+		return true
+	}
+
+	return d.handleUnbond(tx) || d.handleDelegate(tx) || d.handleUndelegate(tx)
+}
+
+// carriesOnlyItsCoin reports whether a transaction references one object by ID, the
+// coin its stake moves to or from, and creates and deletes nothing.
+func carriesOnlyItsCoin(tx *types.Transaction) bool {
+	if tx.CreatedObjectsReplicationLength() > 0 || tx.DeletedObjectsLength() > 0 || tx.ReadRefsLength() > 0 {
+		return false
+	}
+
+	var ref types.ObjectRef
+
+	return tx.MutableRefsLength() == 1 && tx.MutableRefs(&ref, 0) && len(ref.Domain()) == 0
+}
+
 // handleBond applies a bond transaction: it strictly debits the staked coin and
 // raises the sender's self-stake. The staked coin is the transaction's first
 // mutable_ref (its ownership is validated upstream by validateMutableRefOwnership).
@@ -1736,10 +1772,10 @@ func (d *DAG) handleUnbond(tx *types.Transaction) bool {
 
 // handleDelegate applies a delegate transaction atomically: it validates the
 // target validator is known and not jailed, strictly debits the delegator's coin
-// (the first mutable_ref) by amount, creates the stake-position object owned by
-// the delegator, and raises the validator's delegated total — all or nothing.
-// The delegated total is never raised without a funded position. Returns true
-// when the delegation was applied.
+// (the first mutable_ref) by amount, adds it to the delegator's stake position
+// with that validator, created on the first delegation, and raises the validator's
+// delegated total — all or nothing. The delegated total is never raised without a
+// funded position. Returns true when the delegation was applied.
 func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 	delegator, coinID, validator, amount, ok := d.parseDelegateTx(tx, d.isDelegateTx, true)
 	if !ok {
@@ -1755,10 +1791,12 @@ func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 		return false
 	}
 
-	d.coinStore.SetObject(buildDelegationObject(delegator, validator, amount))
+	posID := DelegationID(delegator, validator)
+	current, _ := d.readDelegationAmount(posID, validator) // zero when there is no position yet
+
+	d.coinStore.SetObject(buildDelegationObject(delegator, validator, safeAdd(current, amount)))
 	d.validators.AddDelegated(validator, amount)
 
-	posID := DelegationID(delegator, validator)
 	events.StakeDelegated(validator, posID, amount)
 	return true
 }
@@ -1792,7 +1830,8 @@ func (d *DAG) handleUndelegate(tx *types.Transaction) bool {
 }
 
 // readDelegationAmount loads a delegation position and returns its amount. ok is
-// false when the position is missing or its content does not target validator.
+// false when the object is missing, is not a delegation position, or does not
+// target validator.
 func (d *DAG) readDelegationAmount(posID, validator [32]byte) (uint64, bool) {
 	data := d.coinStore.GetObject(posID)
 	if data == nil {
@@ -1800,6 +1839,10 @@ func (d *DAG) readDelegationAmount(posID, validator [32]byte) (uint64, bool) {
 	}
 
 	obj := types.GetRootAsObject(data, 0)
+	if obj.Kind() != types.ObjectKindDelegation {
+		return 0, false
+	}
+
 	gotValidator, amount, ok := decodeDelegationContent(obj.ContentBytes())
 	if !ok || gotValidator != validator {
 		return 0, false
@@ -1837,13 +1880,14 @@ func (d *DAG) parseDelegateTx(tx *types.Transaction, matches func(*types.Transac
 }
 
 // decodeDelegateArgs reads the validator(32) and optional amount(8 LE) from
-// delegate/undelegate args. ok is false when the args are too short.
+// delegate/undelegate args. ok is false for any other length: the pod refuses
+// trailing bytes, and the two sides must agree on what a valid call is.
 func decodeDelegateArgs(args []byte, withAmount bool) (validator [32]byte, amount uint64, ok bool) {
 	need := 32
 	if withAmount {
 		need += 8
 	}
-	if len(args) < need {
+	if len(args) != need {
 		return validator, 0, false
 	}
 
@@ -1894,17 +1938,9 @@ func (d *DAG) parseStakeTx(tx *types.Transaction, matches func(*types.Transactio
 
 // strictDebit subtracts amount from a coin only if it fully covers it, leaving
 // the coin untouched otherwise. Unlike deductCoinFee it never zeroes on shortfall.
-// It debits only a singleton (replication==0) coin, mirroring validateGasCoin: a
-// staking/delegation debit against a replicated coin would diverge across nodes
-// (only holders execute), so a non-singleton is rejected to keep the debit uniform.
 func (d *DAG) strictDebit(coinID [32]byte, amount uint64) bool {
 	data := d.coinStore.GetObject(coinID)
 	if data == nil {
-		return false
-	}
-
-	if rep := readCoinReplication(data); rep != 0 {
-		logger.Warn("staked coin is not a singleton", "replication", rep)
 		return false
 	}
 
@@ -1936,13 +1972,14 @@ func firstMutableRefID(tx *types.Transaction) ([32]byte, bool) {
 	return id, true
 }
 
-// decodeStakeAmount reads a Borsh u64 (little-endian) amount from bond/unbond args.
+// decodeStakeAmount reads a Borsh u64 (little-endian) amount from bond/unbond
+// args. Like the pod's own decoder, it refuses trailing bytes.
 func decodeStakeAmount(args []byte) (uint64, bool) {
-	if len(args) < 8 {
+	if len(args) != 8 {
 		return 0, false
 	}
 
-	return binary.LittleEndian.Uint64(args[:8]), true
+	return binary.LittleEndian.Uint64(args), true
 }
 
 // isBondTx checks if a transaction calls bond on the system pod.

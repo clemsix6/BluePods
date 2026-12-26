@@ -51,6 +51,10 @@ type ObjectInfo struct {
 	Owner       [32]byte // Owner is the owner's public key
 	Replication uint16   // Replication is the replication factor
 	Content     []byte   // Content is the raw content bytes
+
+	// Kind is what the object is: an application's own data, a coin, or a stake
+	// position. The content alone never tells.
+	Kind types.ObjectKind
 }
 
 // ValidatorInfo holds validator network information.
@@ -258,6 +262,7 @@ func parseObject(data []byte) *ObjectInfo {
 	info := &ObjectInfo{
 		Version:     obj.Version(),
 		Replication: obj.Replication(),
+		Kind:        obj.Kind(),
 	}
 	copy(info.ID[:], obj.IdBytes())
 	copy(info.Owner[:], obj.OwnerBytes())
@@ -307,18 +312,23 @@ func (c *Client) newTerms() (genesis.Terms, error) {
 }
 
 // RefreshCoin updates a coin's version and balance from the network.
-// Creates the coin entry if it doesn't exist yet.
+// Creates the coin entry if it doesn't exist yet. It refuses an object that is not
+// a coin, whatever its content looks like.
 func (w *Wallet) RefreshCoin(c *Client, coinID [32]byte) error {
 	obj, err := c.GetObject(coinID)
 	if err != nil {
 		return fmt.Errorf("refresh coin:\n%w", err)
 	}
 
-	if len(obj.Content) < 8 {
-		return fmt.Errorf("coin content too short: %d bytes", len(obj.Content))
+	if obj.Kind != types.ObjectKindCoin {
+		return fmt.Errorf("object %x is not a coin: kind %s", coinID[:8], obj.Kind)
 	}
 
-	balance := binary.LittleEndian.Uint64(obj.Content[:8])
+	if len(obj.Content) != 8 {
+		return fmt.Errorf("coin content is %d bytes, want a balance", len(obj.Content))
+	}
+
+	balance := binary.LittleEndian.Uint64(obj.Content)
 
 	w.coins[coinID] = &CoinInfo{
 		ID:      coinID,
