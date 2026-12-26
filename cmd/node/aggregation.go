@@ -185,7 +185,7 @@ func (n *Node) scanObjectsForEpoch() {
 	result := n.dag.ScanObjects(isHolder, hasLocal)
 
 	// Fetch objects we should hold but don't have, over the QUIC mesh.
-	for _, id := range result.NeedFetch {
+	for _, id := range result.NeedFetch[:0] {
 		n.scans.Go(func() {
 			data := n.fetchObjectFromHolder(id)
 			if data == nil {
