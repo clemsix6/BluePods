@@ -51,6 +51,7 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | A vertex carries the largest transaction and its parents | Holds | Holds |
 | The largest useful transaction, 40 objects of 4 KB, fits the limit | Holds | Holds |
 | Execution takes at most half a core, on every validator | No limit | Half a core |
+| Full rounds fit in half the link | No limit on what a round weighs | 462 Mbit/s at 100 validators, 472 at 200, for 500 |
 | Updating the state tree takes at most half a core, at worst | No limit | Half a core |
 | The state changes slower than a newcomer downloads it, at worst | No limit | 12,500 objects per second, for 15,000 |
 | The index of the objects fits in half the memory | 200 GB | Needs the index on disk |
@@ -58,23 +59,23 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | The wait for the leader stays under the pace at rest | Holds | Holds |
 | The common depth stays within the shortest epoch | Holds | Holds |
 | History covers the cuts being served, plus the common depth | 5,550 rounds, for 10,000 | Same |
-| A cut can be downloaded before it is dropped | 234 s, for 337 | 285 s, for 337 |
-| A validator copies its objects within an epoch, at rest | Holds to 1.4 million objects | Holds to 5.4 million |
+| A cut can be downloaded before it is dropped | 235 s, for 337 | 294 s, for 337 |
+| A transaction can be signed a day ahead, even under load | 5 hours | 38 hours |
+| A newcomer receives its share slower than it copies | All of it in one epoch: holds to 1.4 million objects | 10 objects per second, for 286 |
+| What a departure leaves is copied again within an epoch, at rest | 6 minutes, for 8 | 11 minutes, for an hour |
 | One validator in ten down freezes less than one object in a thousand | 1.3% | None |
 | With a third of hostile seats, one billion attempts yield no object | One object in 73 | None |
 | The minimum stakes of all validators fit in the money staked | Holds to 300 validators | Same |
 | The minimum stake is at least a third of an average stake | Holds from 100 validators | Same |
 | A stake stays locked for twice the trust given to an old committee | 20 minutes, for 14 days | 21 days |
-| An object is drawn again before a stake is returned | Never drawn again | 21 days for both |
 | Drawing objects again takes under a hundredth of the link | Never drawn again | 43 KB per second, for 625 |
 | The price of a stored copy does not depend on the number of validators | Falls tenfold from 100 to 1,000 | Constant |
 | A coin costs no more than an object, which weighs more | Ten times more | Half |
-| Naming an object pays for what it costs | 10, for a cost of 48 | 25, for a cost of 18 |
 | A day of payments moves less than the whole supply | Ten times the supply | 0.02% of it |
 | The price of gas about doubles, at most, while a full line empties | Never moves | 2.1 times |
 | Blocking the network for a day costs more than a third of consensus | No limit to fill | 28.8 million tokens, for 15 |
 
-**One relation stays broken.** At 100 million objects, a newcomer needs 18 hours to copy its share at the measured 286 objects per second. If every newcomer is to be ready within an epoch, the network holds about 5.4 million objects at rest, and 800,000 under load, when the same epoch lasts nine minutes. Fetching objects in groups removes the limit. A late newcomer does not break an object by itself: it counts as one absent holder.
+**All of them hold on paper with these values**, provided the work of section 5 is done. The last one to be repaired was the share of a newcomer: at 100 million objects it would need 18 hours to copy it. The draw of holders now gives a validator only what is drawn after it arrives, so its share comes over 21 days.
 
 ## 4. Values
 
@@ -85,19 +86,27 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | Vertex | 8 MB | 384 KB | A third of 200 validators filling theirs still arrives within the wait for the leader |
 | Transaction | 1 MB | 256 KB | 40 objects of 4 KB weigh 168 KB, and the rest is for arguments |
 | Gas one validator executes per round | No limit | 5,000, of which 2,500 at most for objects | Half a core at 50 ms per round |
-| Epoch | 1,000 rounds | 7,200 rounds | One hour at rest, nine minutes under load. Long enough for a newcomer to copy its share of a small network |
+| Epoch | 1,000 rounds | 7,200 rounds | One hour at rest, nine minutes under load. A transaction is valid for 256 epochs at most: at 1,000 rounds, one signed in the evening would be void in the morning. Much longer, and the transactions every node remembers would weigh too much in a cut |
 
 **The limit is counted per validator, not for the network.** Every node knows who holds each object, so every node keeps the same counters, one per validator. A payment runs everywhere and adds to all of them. An object call adds only to those of its holders. Adding validators therefore adds room for object calls, not for payments.
 
-**A transaction declares at least 8 gas for each object it changes or creates, and that part counts for every validator.** Each of these objects changes a leaf of the state tree, which every node computes again in 40 µs, holder or not. Without this, a transaction at the minimum of gas could name 40 coins of its sender, and even fail: their versions advance all the same. For 360 USD an hour, an attacker would take 1.6 cores on every node, and change the state faster than a newcomer can download it. A payment changes two objects, 16 gas out of its 100, so its price does not move.
+**A transaction pays for the work it gives to every node, and that part counts for every validator:** 8 gas for each object it changes or creates, and 1 gas for each 192 bytes it weighs, objects and signatures included. It declares at least that, and at least 100.
 
-| At 100 gas per payment, and 164 per object call plus 16 for everyone | Rounds of 50 ms | Rounds of 75 ms |
+- **The 8 gas are the state tree.** Each object changed is a leaf that every node computes again in 40 µs, holder or not. Without them, a transaction at the minimum of gas could name 40 coins of its sender, and even fail: their versions advance all the same. For 360 USD an hour, an attacker would take 1.6 cores on every node, and change the state faster than a newcomer can download it.
+- **The 192 bytes are the link.** Three vertices carry each transaction, so full rounds of 50 ms bring 462 Mbit/s to every node, out of the 500 kept for consensus. At 256 bytes it would be 620. Without them, a transaction of 256 KB could declare 100 gas, and someone could leave 1.7 GB waiting on every node for about 7 USD. With them, 48 MB.
+
+A payment changes two objects and weighs 440 bytes: 19 gas out of its 100, so its price does not move.
+
+| At 100 gas per payment, and 164 per object call beside the part of everyone | Rounds of 50 ms | Rounds of 75 ms |
 |---|---|---|
 | Payments per second, nothing else running | 1,000 | 667 |
 | Payments per second, always possible | 500 | 333 |
-| Object calls per second, 100 validators | 860 | 580 |
-| Object calls per second, 200 validators | 1,320 | 880 |
-| Calls per second that only read one same object | 280 | 190 |
+| Object calls per second, 100 validators, objects of 300 bytes | 800 | 530 |
+| The same, 1 KB | 740 | 490 |
+| The same, 4 KB | 570 | 380 |
+| Object calls per second, 200 validators, 1 KB | 1,070 | 720 |
+| When every node runs every call, as after a third of the validators stop, 1 KB | 260 | 180 |
+| Calls per second that only read one same object, 1 KB | 260 | 180 |
 | Changes per second to one same object | 1 to 2 | 1 to 2 |
 
 **The last line has nothing to do with gas.** A transaction names the version of the object it changes, so the next one has to wait for the result of the one before: 0.6 to 0.7 s on a worldwide network, simulated by the signatures study. An object that many people change is limited by this, whatever its price. An application spreads such a load over several objects.
@@ -147,9 +156,9 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 | Value | From | To, in units | Calculation |
 |---|---|---|---|
 | Gas | 1 | 1 | 100 payments per second at 100 units pay the machines of 100 validators |
-| Minimum per transaction | 100 | 100, or 8 per object changed or created if that is more | Same calculation, and the state tree |
-| Object referenced | 10 | 25 | 18 for its 4.3 KB and the statements of its holders, and a margin for checking its hash |
-| 256 bytes of arguments | 0 | 1 | The link, at the same rate of use as the processor |
+| Minimum per transaction | 100 | 100, or the part of everyone if that is more | Same calculation |
+| Part of everyone, in gas | 0 | 8 per object changed or created, 1 per 192 bytes | The state tree and the link, above |
+| Object referenced | 10 | Nothing beside its bytes | A 4 KB object costs 23 by its weight, a small one less |
 | Deposit per copy | 1,000 divided by the number of validators | 65 | What 4 KB of disk costs, covered by the 5% a locked deposit loses to dilution each year |
 | Deposit per entry | 25 | 900 | The ledger and index lines kept by 200 validators, the hash included, on the same basis |
 | Deposit of a coin | 1,000, plus the entry | 1,000, plus the entry | About 300 bytes on 200 validators |
@@ -217,7 +226,7 @@ Elliptic curves may have to be replaced. The candidates have much larger signatu
 | ML-DSA-44, 2,420 bytes | 2.7 KB | 43 Mbit/s | 4.1 KB | 8.2 KB | 40 |
 | SLH-DSA-128s, 7,856 bytes | 8.1 KB | 129 Mbit/s | 8.2 KB | 12.4 KB | 40 |
 
-Vertices, payments and object transactions all survive either one. A payment would weigh ten to twenty times more, so its price would have to count its bytes. Nothing else moves in section 4.
+Vertices, payments and object transactions all survive either one. A payment would weigh ten to twenty times more, and still cost 100: the part of everyone would take 38 gas with the first, 59 with the second.
 
 ## 7. Where a value lives, and how it changes
 
@@ -244,10 +253,10 @@ This part is a feature of its own, and gets its own plan. Until it exists, chang
 
 - **One test per relation**, reading each value by its name. A comment says what breaks for a user when the relation does. A relation whose values sit in two packages is tested where both are visible.
 - **A relation is tested when its values are in the code**, in the pull request that sets them. None is written for a value that does not exist yet.
-- **Prices:** the same object costs the same deposit at 10 and 1,000 validators; a megabyte of arguments is refused; an object below the minimum copies is refused, by name.
+- **Prices:** the same object costs the same deposit at 10 and 1,000 validators; a transaction pays for its bytes, whether they are arguments, objects or signatures; an object below the minimum copies is refused, by name.
 - **Gas per round:** a round that receives more than its share runs the rest in the following ones, in the same order on every node, after a restart included. A busy object does not delay payments, and no validator goes past its limit when every call goes to the same holders.
 - **Price of a busy round:** raised at every round of a full line, it stays under 2.2 times the normal price. At the ceiling, a day of full rounds costs more than half of the money staked.
-- **Objects changed:** a transaction that declares less than 8 gas per object it changes or creates is refused by name. One that fails still pays for the versions it advances, and still counts for every validator.
+- **Part of everyone:** a transaction that declares less than its own is refused by name. One that fails still pays it, and it still counts for every validator. A round full of the heaviest transactions stays within the link.
 
 ## 9. Whitepaper
 
@@ -264,7 +273,7 @@ One table lists the values with their reasons, and replaces the fee table marked
 ## 11. What the calculation does not know
 
 - **Nothing here was run on a large network.** Clusters of 4, 10 and 20 nodes receive each vertex 3, 9 and 10 times, as the simulation of the relay says. At 100 validators, the copies are simulated and the bandwidth is computed. The object calls per second come from a simulation as well.
-- **The cost of the state tree** was measured on fewer objects than the target, on one core. At 100 million objects, both its time and what a newcomer downloads again will be a little higher. Spreading it over several cores would raise the object calls.
+- **The cost of the state tree** was measured on fewer objects than the target, on one core. It counts one leaf per object changed. Each transaction adds one for its own result, and a call settled later may write its leaves twice, so the half core can be exceeded at worst. At 100 million objects, both its time and what a newcomer downloads again will be a little higher. Spreading it over several cores would raise the object calls.
 - **The price of storage counts a quarter of the server for its disk.** That is an estimate, and it is high next to the price of a bare drive. It moves the deposits and the 26 USD in proportion.
 - **The real price of a token** is unknown. If it is worth ten times more, every price is ten times too high until the rules change.
 - **How people react to a price** is guessed. With twice the demand the network can take, spread evenly between those who accept the normal price and those who accept a thousand times that, the price settles about three times too high.

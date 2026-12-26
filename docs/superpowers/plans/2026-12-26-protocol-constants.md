@@ -96,7 +96,8 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] In `internal/genesis`, on the default values, for 100 and 200 validators:
   - the minimum stakes of all validators fit in 30% of the default supply;
   - the minimum stake is at least a third of what each of them stakes on average, when 30% of the supply is staked;
-  - the supply times the largest per-mille factor fits in 64 bits.
+  - the supply times the largest per-mille factor fits in 64 bits;
+  - the longest lifetime of a transaction covers a day, at 75 ms per round.
 - [ ] In `internal/consensus`, beside `epoch_length_test.go`, since `genesis` cannot import the engine: the default epoch is no shorter than the grace given to the proofs of the previous one. The same relation for the common depth is written by #16, which brings that depth.
 - [ ] Whitepaper section 9: one table of the values with their reasons replaces the table marked as placeholders.
 - [ ] Scenario `Fees` passes with the prices read from the file.
@@ -112,7 +113,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 ### Task 5.2: The unit and the amounts (complex)
 
 - [ ] One token is 1,000,000 units: `genesis.Token`, used by `bpctl` to read and print amounts. The default supply is 100 million tokens, and the default minimum stake is a thousandth of it.
-- [ ] Prices, in units: gas 1, minimum 100, object referenced 25, entry 900. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
+- [ ] Prices, in units: gas 1, minimum 100, entry 900. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
 - [ ] **The price of a name is not here.** 13,700 a day needs leases counted in days, and comes with them (#74). Charged by epoch, a name would cost 120 tokens a year at rest and 800 under load, instead of 5. Until then the rate per epoch stays.
 - [ ] A payment declares 100 gas in the client, where it declares 1,000 today. Without this, it costs ten times the approved price. The constant is shared, so each call gets its own budget:
 
@@ -128,21 +129,22 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 **Files:** `internal/genesis/prices.go`, `internal/genesis/network.go`, `internal/consensus/fees.go`, `internal/state/state.go`.
 
-- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and four fields come: `copy_deposit` 65, `coin_deposit` 1,000, `singleton_copies` 200, `argument_price` 1. A file in the old form is refused by name.
+- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and the price of a referenced object goes, because its bytes pay. Five fields come: `copy_deposit` 65, `coin_deposit` 1,000, `singleton_copies` 200, `leaf_gas` 8, `gas_bytes` 192. A file in the old form is refused by name.
 - [ ] The deposit of an object is `copies × copy_deposit + entry`, without the number of validators.
 - [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
 - [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: the staked entry work gives it that of a coin, and settles it when the position is topped up, rewarded and taken back. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
-- [ ] Arguments pay 1 unit per 256 bytes, rounded up. The compute term keeps its share of holders.
-- [ ] A transaction declares at least `leaf_gas`, 8, per object it changes or creates, counting its gas coin. It is a field of the file like the other prices. Below it, the transaction is refused by name at submission, on gossip and at commit, never the vertex. That part is paid whole, without the share of holders, since every node does the work. The client raises its budgets by itself for a call that names many objects.
-- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, and a call that changes 40 objects at least 320; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
+- [ ] **The part of everyone** is `leaf_gas` per object the transaction changes or creates, its gas coin included, plus 1 per `gas_bytes` bytes of the whole attested transaction, rounded up. One function computes it, and the client calls the same.
+- [ ] A transaction declares at least its part of everyone, and at least the minimum. Below, it is refused by name at submission, on gossip and at commit, never the vertex.
+- [ ] The fee is the part of everyone, whole, plus the rest of the gas declared times the share of the validators that run the call. The deposits and the flat fees come on top. How the share is computed belongs to the draw of the holders.
+- [ ] The client raises its budgets by itself for a call that names many objects or carries many bytes.
+- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, a call that changes 40 objects at least 320, and one of 256 KB at least 1,366; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
 ### Task 5.4: Relations of the prices, and the documents (integration)
 
 - [ ] In `internal/genesis`, on the default values:
-  - naming an object costs at least its bytes and the statements of its holders, at the price of 256 bytes;
   - one day of payments at 100 per second, deposits included, moves less than 1% of the supply;
-  - the largest arguments cost more than the smallest payment.
+  - a payment costs the minimum: its part of everyone stays under it, with a signature of 2,420 bytes too.
 - [ ] Whitepaper section 9, `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
 - [ ] Every scenario that moves money, on GitHub.
 
@@ -167,7 +169,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 What it must satisfy, as tests:
 
 - [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects, except for one transaction that exceeds it alone and is paid back by the following rounds.
-- [ ] The 8 gas per object changed or created count for every validator, holder or not.
+- [ ] The part of everyone counts for every validator, holder or not. Relation test: full rounds at the fastest pace, each transaction in three vertices, fit in half of a 1 Gbit/s link with 200 validators.
 - [ ] The price of a busy round takes its three values from the network file: `price_rise` 15 and `price_fall` 60, in thousandths per round, and `price_ceiling` 10,000. Relation tests on the default values: raised at each round of a full line, the price stays under 2.2 times the normal one; at the ceiling, a day of full rounds costs more than half of the money staked.
 - [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
 - [ ] Two transactions on the same object keep their order.
@@ -193,7 +195,6 @@ It is part of the staked entry work, whose section 11 left the delay open.
 | Compact parent links | Consensus | An empty vertex of 200 parents weighs under 1 KB |
 | A transaction in a few vertices | Transactions | At 10 nodes, a payment sits in 3 vertices at most, and still commits when the first node that took it stops |
 | Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache |
-| Fetching objects in groups | Consensus, after #35 | A joiner copies 10,000 objects in under 10 seconds at 25 ms of latency |
 
 Without the first two, the relation on the link stays broken. Without the fourth, 100 million objects do not fit in memory.
 
@@ -205,10 +206,11 @@ These relations of §3 hold between values that are not in the code yet. The wor
 | The wait for the leader covers a quorum, then the farthest validator | Same |
 | The wait for the leader stays under the pace at rest | Same |
 | The common depth stays within the shortest epoch | Same |
+| A transaction can be signed a day ahead, even under load | Batch 4, which sets the epoch |
 | A full vertex leaves for every peer before a send is cut | Network, with direct sending |
 | History covers the cuts being served, plus the common depth | The forgetting work |
 | A cut can be downloaded before it is dropped | Provable state (#58) |
-| An object is drawn again no later than a stake is returned, 21 days for both, so that a stake gets one try at each draw | The draw of the holders |
+| A newcomer receives its share slower than it copies it, with the 21 days between two draws | The draw of the holders |
 | The shortest epoch leaves room for the draw, 100 rounds instead of 50 | Same |
 | Execution takes at most half a core | Batch 7 |
 | Updating the state tree takes at most half a core, at worst | Batch 7, or provable state (#58) if it lands after |
