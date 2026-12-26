@@ -77,6 +77,10 @@ jobs:
       - name: Build instrumented system pod
         run: cd pods/pod-system && make release
 
+      # Nodes run on different processors and must agree on the result of every call.
+      - name: Check the system pod holds nothing a processor decides
+        run: cargo test --manifest-path wasm-gas/Cargo.toml --test system_pod -- --ignored
+
       - name: Upload system pod
         uses: actions/upload-artifact@v4
         with:
