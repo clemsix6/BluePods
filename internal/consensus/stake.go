@@ -50,7 +50,7 @@ func quorumReached(cappedSum, total uint64) bool {
 		return false
 	}
 
-	return safeMul(3, cappedSum) >= safeMul(2, total)
+	return safeMul(3, cappedSum) >= total
 }
 
 // cappedStakeOf sums the capped voting weight of the given producers within a
