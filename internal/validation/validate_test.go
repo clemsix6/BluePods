@@ -461,7 +461,105 @@ func TestValidateTx_UniqueDomainRefs(t *testing.T) {
 	}
 }
 
+// TestValidateShape_ReferenceNamesItsObjectOneWay writes an ID beside a domain name.
+// The commit path reads the ID, so accepting both would let made-up names carry one
+// object past the uniqueness rule. No ID may stand beside a name, whatever its size: the
+// signed body leaves out the ones it cannot read, so a relay could add them.
+func TestValidateShape_ReferenceNamesItsObjectOneWay(t *testing.T) {
+	for name, id := range map[string][]byte{
+		"an object": bytes.Repeat([]byte{0xA1}, 32),
+		"zero":      make([]byte, 32),
+		"short":     {0xA1},
+	} {
+		for _, mutable := range []bool{true, false} {
+			if err := ValidateShape(buildTxWithNamedRef(id, "example.pod", mutable)); err == nil {
+				t.Errorf("%s, mutable=%v: an ID beside a domain name is accepted", name, mutable)
+			}
+		}
+	}
+
+	if err := ValidateShape(buildTxWithNamedRef(nil, "example.pod", true)); err != nil {
+		t.Errorf("a reference by name alone is refused: %v", err)
+	}
+}
+
+// TestValidateWrapper_BoundedByReferences checks that a wrapper carries at most one
+// copy and one proof per reference, on either side of the bound.
+func TestValidateWrapper_BoundedByReferences(t *testing.T) {
+	for _, tc := range []struct {
+		refs, objects, proofs int  // refs, objects and proofs count what the wrapper carries
+		valid                 bool // valid is the verdict expected
+	}{
+		{0, 0, 0, true},
+		{2, 0, 0, true},
+		{2, 2, 2, true},
+		{2, 3, 2, false},
+		{2, 2, 3, false},
+		{0, 0, 1, false},
+	} {
+		if err := ValidateWrapper(buildWrapper(tc.refs, tc.objects, tc.proofs)); (err == nil) != tc.valid {
+			t.Errorf("%d references, %d copies, %d proofs: got %v, want valid=%v", tc.refs, tc.objects, tc.proofs, err, tc.valid)
+		}
+	}
+}
+
 // --- Test helpers ---
+
+// buildTxWithNamedRef builds a transaction holding one reference with both fields
+// written as given, which the ordinary builder would tidy up.
+func buildTxWithNamedRef(id []byte, domain string, mutable bool) *types.Transaction {
+	builder := flatbuffers.NewBuilder(256)
+	idVec, name := builder.CreateByteVector(id), builder.CreateString(domain)
+
+	types.ObjectRefStart(builder)
+	types.ObjectRefAddId(builder, idVec)
+	types.ObjectRefAddDomain(builder, name)
+	ref := types.ObjectRefEnd(builder)
+
+	types.TransactionStartMutableRefsVector(builder, 1)
+	builder.PrependUOffsetT(ref)
+	refs := builder.EndVector(1)
+
+	types.TransactionStart(builder)
+	if mutable {
+		types.TransactionAddMutableRefs(builder, refs)
+	} else {
+		types.TransactionAddReadRefs(builder, refs)
+	}
+	builder.Finish(types.TransactionEnd(builder))
+
+	return types.GetRootAsTransaction(builder.FinishedBytes(), 0)
+}
+
+// buildWrapper builds a wrapper with the given number of references, half of them
+// read-only, copies and proofs. Only the counts matter, so the entries are empty.
+func buildWrapper(refs, objects, proofs int) *types.AttestedTransaction {
+	builder := flatbuffers.NewBuilder(256)
+
+	empty := func(count int) flatbuffers.UOffsetT {
+		entries := make([]flatbuffers.UOffsetT, count)
+		for i := range entries {
+			builder.StartObject(0)
+			entries[i] = builder.EndObject()
+		}
+		return builder.CreateVectorOfTables(entries)
+	}
+
+	mutable, read, copies, quorums := empty(refs-refs/2), empty(refs/2), empty(objects), empty(proofs)
+
+	types.TransactionStart(builder)
+	types.TransactionAddMutableRefs(builder, mutable)
+	types.TransactionAddReadRefs(builder, read)
+	tx := types.TransactionEnd(builder)
+
+	types.AttestedTransactionStart(builder)
+	types.AttestedTransactionAddTransaction(builder, tx)
+	types.AttestedTransactionAddObjects(builder, copies)
+	types.AttestedTransactionAddProofs(builder, quorums)
+	builder.Finish(types.AttestedTransactionEnd(builder))
+
+	return types.GetRootAsAttestedTransaction(builder.FinishedBytes(), 0)
+}
 
 // txOptions controls how buildTestRawTx constructs the transaction.
 type txOptions struct {
