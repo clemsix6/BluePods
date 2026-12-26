@@ -21,7 +21,7 @@ func TestTxStatusIndexLifecycle(t *testing.T) {
 		t.Fatalf("state = %d, want pending", st)
 	}
 
-	x.markCommitted(consensus.CommittedTx{Hash: h, Success: false, Reason: consensus.FailVersion}, 102)
+	x.markCommitted(consensus.CommittedTx{Hash: h, Round: 102, Success: false, Reason: consensus.FailVersion})
 	st, reason := x.get(h)
 	if st != network.TxStateFailed || reason != uint8(consensus.FailVersion) {
 		t.Fatalf("state=%d reason=%d, want failed/version", st, reason)

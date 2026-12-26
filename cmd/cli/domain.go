@@ -36,11 +36,7 @@ func cmdDomain(e *env, args []string) error {
 
 // cmdDomainRegister registers --name against an object: an existing one given
 // by --object, or a brand-new one created on the spot when --replication is
-// given instead — the spec §8 two-transaction saga (create, wait for commit,
-// register) that pkg/client's Wallet.RegisterNewObjectDomain carries out,
-// since domain_register requires the sender to already control the pointed
-// object and either-ops-or-pod forbids folding the create call and the
-// declared op into one transaction.
+// given instead (see registerNewObjectDomain).
 func cmdDomainRegister(e *env, args []string) error {
 	fs := flag.NewFlagSet("domain register", flag.ContinueOnError)
 	name := fs.String("name", "", "name to register")
@@ -107,7 +103,8 @@ func registerExistingObjectDomain(cli *client.Client, w *client.Wallet, name, ob
 		return fmt.Errorf("parse --object:\n%w", err)
 	}
 
-	if _, err := w.DomainRegister(cli, name, objectID, term, gasCoin); err != nil {
+	hash, err := w.DomainRegister(cli, name, objectID, term, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("register domain:\n%w", err)
 	}
 
@@ -116,20 +113,21 @@ func registerExistingObjectDomain(cli *client.Client, w *client.Wallet, name, ob
 	return nil
 }
 
-// registerNewObjectDomain runs the spec §8 two-transaction saga
-// (Wallet.RegisterNewObjectDomain): create a brand-new object, wait for that
-// to commit, register name against it, then wait for the register
-// transaction to commit too — the saga only prints success once both halves
-// are confirmed, since domain_register can itself revert at commit (name
-// taken, term over the cap, an unowned namespace) after the object was
-// already created and paid for. A failure from either wait or from the
-// register submission names the already-created object in its error, so the
-// name can be retried with `domain register --object` instead of re-running
-// the whole saga.
+// registerNewObjectDomain creates an object, then registers name against it. Two
+// transactions are needed: a registration must come from someone who already
+// controls the object, and one transaction carries either a pod call or declared
+// operations. The second can be refused after the first was paid for (name taken,
+// term over the cap, a namespace of someone else), so its error names the object:
+// `domain register --object` then retries without creating another.
 func registerNewObjectDomain(cli *client.Client, w *client.Wallet, name string, replication uint16, content string, term uint32, gasCoin [32]byte) error {
-	objectID, _, err := w.RegisterNewObjectDomain(cli, name, replication, []byte(content), term, gasCoin)
-	if err != nil {
-		return fmt.Errorf("register domain on a new object:\n%w", err)
+	objectID, hash, err := w.CreateObject(cli, replication, []byte(content), gasCoin)
+	if err := settle(cli, hash, err); err != nil {
+		return fmt.Errorf("create object:\n%w", err)
+	}
+
+	hash, err = w.DomainRegister(cli, name, objectID, term, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
+		return fmt.Errorf("register domain, object %x is created and can be named with --object:\n%w", objectID, err)
 	}
 
 	fmt.Printf("created and registered %s -> %s\n", name, hex.EncodeToString(objectID[:]))
@@ -163,7 +161,8 @@ func cmdDomainRenew(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.DomainRenew(cli, args[0], uint32(term), gasCoin); err != nil {
+	hash, err := w.DomainRenew(cli, args[0], uint32(term), gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("renew domain:\n%w", err)
 	}
 
@@ -198,7 +197,8 @@ func cmdDomainUpdate(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.DomainUpdate(cli, args[0], objectID, gasCoin); err != nil {
+	hash, err := w.DomainUpdate(cli, args[0], objectID, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("update domain:\n%w", err)
 	}
 
@@ -233,7 +233,8 @@ func cmdDomainTransfer(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.DomainTransfer(cli, args[0], newOwner, gasCoin); err != nil {
+	hash, err := w.DomainTransfer(cli, args[0], newOwner, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("transfer domain:\n%w", err)
 	}
 
@@ -263,7 +264,8 @@ func cmdDomainDelete(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.DomainDelete(cli, args[0], gasCoin); err != nil {
+	hash, err := w.DomainDelete(cli, args[0], gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("delete domain:\n%w", err)
 	}
 

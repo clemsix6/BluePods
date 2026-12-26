@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/index"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
@@ -206,7 +206,7 @@ func TestQuarantine_WedgedCausalBatchCompletes(t *testing.T) {
 // assertOneAnchorFault checks the conviction the quarantining node now reaches:
 // exactly one fault record, keyed by the lying vertex, with evidence a third
 // party verifies from the stored bytes alone, and exactly one event.
-func assertOneAnchorFault(t *testing.T, w *wedge, buf *bytes.Buffer) {
+func assertOneAnchorFault(t *testing.T, w *wedge, buf *eventstest.Buffer) {
 	t.Helper()
 
 	faults := storedFaults(t, w.ahead)
