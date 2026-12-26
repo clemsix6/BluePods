@@ -34,6 +34,23 @@ func claimLength(t *testing.T, output []byte, slot flatbuffers.VOffsetT, length 
 	return forged
 }
 
+// overrun stretches the first content equal to content past the end of the output, into
+// memory that belongs to the node and not to the pod.
+func overrun(t *testing.T, output, content []byte) []byte {
+	t.Helper()
+
+	at := bytes.Index(output, content)
+	if at < 4 {
+		t.Fatal("the output does not hold this content")
+	}
+
+	const past = 32
+	memory := append(bytes.Clone(output), make([]byte, past)...)
+	binary.LittleEndian.PutUint32(memory[at-4:], uint32(len(memory)-at))
+
+	return memory[:len(output)]
+}
+
 // repeatedLog builds an output whose log lines all point at the same text.
 func repeatedLog(size, lines int) []byte {
 	builder := flatbuffers.NewBuilder(size + 1024)
@@ -69,6 +86,7 @@ func TestReadPodOutput_Hostile(t *testing.T) {
 		"cut short":                honest[:len(honest)/2],
 		"a billion updated":        claimLength(t, honest, updatedSlot, 1<<30),
 		"a billion created":        claimLength(t, honest, createdSlot, 1<<30),
+		"content past the end":     overrun(t, honest, types.CoinContent(5)),
 		"one log line, many times": repeatedLog(1<<10, 1<<10),
 	}
 

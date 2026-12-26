@@ -410,13 +410,10 @@ func rebuildTransaction(builder *flatbuffers.Builder, tx *types.Transaction) fla
 	return genesis.RebuildTxInBuilder(builder, tx)
 }
 
-// processOutput validates and applies PodExecuteOutput to the state.
-// Validates creation limits, the unconditional domain-registration rejection,
-// the creation-permission rule, parent immutability, and the pod-output
-// deletion carve-out before applying any mutations. The inputs are the
-// attested object copies the pod ran against, used as the local comparison
-// basis for the parent and deletion checks. If any validation fails, no state
-// changes are made (rollback semantics).
+// processOutput reads, validates and applies what a pod returned. Nothing is applied
+// unless the output can be read whole and validateOutput accepts all of it, so a
+// refused output changes nothing. The inputs are the object copies the pod ran
+// against, which the checks compare the output with.
 func (s *State) processOutput(outputData []byte, txHash [32]byte, tx *types.Transaction, inputs []*types.Object) error {
 	if len(outputData) == 0 {
 		return nil

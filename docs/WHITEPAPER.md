@@ -351,6 +351,7 @@ The output is also checked against what the transaction declared, on every node 
 - Only the system pod may create a coin.
 - A created object has exactly the replication the header declared for it, which is what its storage deposit was computed from.
 - The coins hold as much after the execution as before. A pod moves balances between coins; it never makes or loses one.
+- A coin the transaction deletes is left empty, and is not the coin that pays for it. The deposit a deletion releases is refunded to the gas coin, so deleting that one would refund a coin that no longer exists. A `merge` that deletes the coins it absorbs therefore pays its fee with another one.
 
 ### Post-execution
 

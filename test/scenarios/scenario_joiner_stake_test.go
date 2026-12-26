@@ -93,8 +93,8 @@ func founderStake(t *testing.T, cli *client.Client) uint64 {
 
 // enterWithStake makes n, which registered itself when it joined, a validator with
 // stake behind it: it funds n's own key from the founder, names that coin as n's
-// reward coin, and bonds. The bond is awaited on its own event, since a refused one
-// still commits as a success.
+// reward coin, and bonds. The bond is awaited on its own event, which every node emits
+// once the stake is there.
 func enterWithStake(t *testing.T, c *harness.Cluster, n *harness.Node, stake uint64) {
 	t.Helper()
 
