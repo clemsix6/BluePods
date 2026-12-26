@@ -112,10 +112,15 @@ func (s *State) validateCreatedParents(output *types.PodExecuteOutput, tx *types
 // The protected surface is the object-parent branches: an object-parent is
 // allowed only when it was created earlier in this output, is reached through
 // a domain reference, or is controlled by the sender per the consensus cascade
-// walk.
+// walk. Any other parent kind is refused: the tracker would not count the object
+// as a child, and its parent could be deleted from under it.
 func (s *State) createdParentAllowed(kind byte, parent, sender Hash, staged, domainParents map[Hash]bool, tx *types.Transaction) bool {
 	if kind == parentKindKeyRoot {
 		return true
+	}
+
+	if kind != parentKindObject {
+		return false
 	}
 
 	if staged[parent] || domainParents[parent] {

@@ -337,6 +337,7 @@ The output is bounded by what only holders can see. A pod may set the parent of 
 
 The output is also checked against what the transaction declared, on every node that executes, and the first violation reverts it whole. The checks apply to every pod, the system pod included:
 
+- The output must be readable to its end, and its logs no larger than the output itself. The bytes come from the pod, so a malformed output is refused like any other failure.
 - An updated object must be referenced by ID in MutableRefs and appear once. The protocol takes only its content from the pod and carries every other field over from the current object.
 - An object never changes kind, and a pod neither creates nor changes a stake position.
 - Only the system pod may create a coin.
@@ -556,7 +557,7 @@ To maintain network stability, the number of validators added or removed per epo
 
 ### Staking and bonding
 
-Stake is the network's only Sybil defense: it gives a validator its voting weight in consensus and its weight in the reward, and (once slashing lands) it is the slashable collateral. Stake is a field on the validator's record, not a flag on coins. Bonding debits a coin the validator owns and credits its self-stake; unbonding reverses it. The protocol applies stake operations itself, on every node. One it refuses, for want of funds or of a known validator for instance, fails the whole transaction and moves nothing. A validator's `effective_stake` is its self-stake plus the stake delegated to it.
+Stake is the network's only Sybil defense: it gives a validator its voting weight in consensus and its weight in the reward, and (once slashing lands) it is the slashable collateral. Stake is a field on the validator's record, not a flag on coins. Bonding debits a coin the validator owns and credits its self-stake; unbonding reverses it. The protocol applies stake operations itself, on every node. Each references a single object by ID, the coin it debits or credits, and carries nothing else. One the protocol refuses, for want of funds or of a known validator for instance, fails the whole transaction and moves nothing. A validator's `effective_stake` is its self-stake plus the stake delegated to it.
 
 A minimum self-stake is required to register and remain a validator. It is a governed parameter, calibrated against the validator-set size (which in turn sets per-object holder-set sizes), and it serves as both anti-spam and skin in the game. An unbonding period, during which withdrawn stake stays locked, is tied to fraud-detection latency and is finalized together with slashing; for now unbonding returns the stake without delay.
 

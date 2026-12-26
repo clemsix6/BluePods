@@ -16,6 +16,8 @@ var (
 	otherPod   = Hash{0x5E} // otherPod is a developer's pod
 	rulesOwner = Hash{0x01} // rulesOwner sends the transactions and owns the objects
 	gasCoinID  = Hash{0x90} // gasCoinID pays for the transactions
+
+	rulesTxHash = Hash{0x77} // rulesTxHash is the hash of the transactions
 )
 
 // ruleCase is one pod output judged against the transaction it answers.
@@ -106,7 +108,7 @@ func (c ruleCase) judge(t *testing.T, s *State) error {
 		gasCoinID[:], c.refs, nil, genesis.Sponsorship{}, concatIDs(c.deleted), nil)
 	tx := types.GetRootAsTransaction(body, 0)
 
-	return s.validateOutput(podOutput(c.updated, c.created), tx, Hash{0x77}, s.resolveMutableObjects(tx, inputs))
+	return s.validateOutput(podOutput(c.updated, c.created), tx, rulesTxHash, s.resolveMutableObjects(tx, inputs))
 }
 
 // runRules judges each case on a fresh node.
@@ -155,6 +157,24 @@ func TestOutputRules_Created(t *testing.T) {
 		with("plain object by a developer pod", otherPod, []uint16{10}, nil, plainObject(Hash{}, 10, "data"), ""),
 		with("replication below the declared one", otherPod, []uint16{10}, nil, plainObject(Hash{}, 0, "data"), "declared 10"),
 		with("replication above the declared one", otherPod, []uint16{0}, nil, plainObject(Hash{}, 10, "data"), "declared 0"),
+	})
+}
+
+// TestOutputRules_CreatedUnderAnother verifies an object may hang under one the
+// same output creates, and only through the one kind of parent that counts it as a
+// child: under any other, its parent could be deleted from under it.
+func TestOutputRules_CreatedUnderAnother(t *testing.T) {
+	parent := computeObjectID(rulesTxHash, 0)
+	under := func(name string, kind byte, refusal string) ruleCase {
+		child := changed(plainObject(Hash{}, 0, "child"), func(o *types.ObjectT) { o.Owner, o.ParentKind = parent[:], kind })
+
+		return ruleCase{name: name, pod: otherPod, reps: []uint16{0, 0},
+			created: []*types.ObjectT{plainObject(Hash{}, 0, "parent"), child}, refusal: refusal}
+	}
+
+	runRules(t, []ruleCase{
+		under("as its child", parentKindObject, ""),
+		under("through an unknown kind of parent", parentKindObject+1, "unauthorized parent"),
 	})
 }
 

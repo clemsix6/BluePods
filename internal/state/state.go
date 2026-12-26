@@ -423,7 +423,10 @@ func (s *State) processOutput(outputData []byte, txHash [32]byte, tx *types.Tran
 		return nil
 	}
 
-	output := types.GetRootAsPodExecuteOutput(outputData, 0)
+	output, err := readPodOutput(outputData)
+	if err != nil {
+		return err
+	}
 
 	for i := 0; i < output.LogsLength(); i++ {
 		logger.Debug("pod log", "msg", string(output.Logs(i)))

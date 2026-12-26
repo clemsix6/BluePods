@@ -1592,15 +1592,15 @@ func (d *DAG) handleDeregisterValidator(tx *types.Transaction, commitRound uint6
 
 // handleStakeOperation applies a transaction that calls one of the system pod's
 // stake functions and reports whether it may stand. Any other transaction passes
-// untouched. A stake operation carries nothing else: were it allowed to create or
-// delete objects, the pod's output could still be refused once the stake has moved.
+// untouched. A stake operation carries its coin and nothing else: anything more
+// could still make the pod fail once the stake has moved.
 func (d *DAG) handleStakeOperation(tx *types.Transaction, commitRound uint64) bool {
 	isStakeOp := d.isBondTx(tx) || d.isUnbondTx(tx) || d.isDelegateTx(tx) || d.isUndelegateTx(tx)
 	if !isStakeOp || d.coinStore == nil {
 		return true
 	}
 
-	if tx.CreatedObjectsReplicationLength() > 0 || tx.DeletedObjectsLength() > 0 {
+	if !carriesOnlyItsCoin(tx) {
 		return false
 	}
 
@@ -1615,6 +1615,18 @@ func (d *DAG) handleStakeOperation(tx *types.Transaction, commitRound uint64) bo
 	}
 
 	return d.handleUnbond(tx) || d.handleDelegate(tx) || d.handleUndelegate(tx)
+}
+
+// carriesOnlyItsCoin reports whether a transaction references one object by ID, the
+// coin its stake moves to or from, and creates and deletes nothing.
+func carriesOnlyItsCoin(tx *types.Transaction) bool {
+	if tx.CreatedObjectsReplicationLength() > 0 || tx.DeletedObjectsLength() > 0 || tx.ReadRefsLength() > 0 {
+		return false
+	}
+
+	var ref types.ObjectRef
+
+	return tx.MutableRefsLength() == 1 && tx.MutableRefs(&ref, 0) && len(ref.Domain()) == 0
 }
 
 // handleBond applies a bond transaction: it strictly debits the staked coin and

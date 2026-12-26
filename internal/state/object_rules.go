@@ -44,7 +44,7 @@ func (s *State) validateCreatedKinds(output *types.PodExecuteOutput, tx *types.T
 func (s *State) validateUpdatedObjects(output *types.PodExecuteOutput, tx *types.Transaction, inputs []*types.Object) error {
 	byID := inputsByID(inputs)
 	refs := mutableRefIDs(tx)
-	seen := make(map[Hash]bool, output.UpdatedObjectsLength())
+	seen := make(map[Hash]bool, len(refs))
 
 	var obj types.Object
 	for i := 0; i < output.UpdatedObjectsLength(); i++ {

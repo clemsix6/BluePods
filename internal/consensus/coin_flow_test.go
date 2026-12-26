@@ -107,6 +107,8 @@ func TestStake_RefusedOperationSaysSo(t *testing.T) {
 		{"delegate past the balance", rigTx{fn: "delegate", args: delegateArgs(owner, 50_001)}},
 		{"delegate with trailing bytes", rigTx{fn: "delegate", args: append(delegateArgs(owner, 100), 0)}},
 		{"undelegate with no position", rigTx{fn: "undelegate", args: owner[:]}},
+		{"bond with a second coin", rigTx{fn: "bond", args: amountArgs(100), mutable: append(refAt(coin, 1), refAt(gas, 1)...)}},
+		{"bond with a name the pod cannot read", rigTx{fn: "bond", args: amountArgs(100), mutable: append(refAt(coin, 1), genesis.ObjectRefData{Domain: "\xff"})}},
 	}
 
 	for _, c := range cases {
@@ -116,7 +118,11 @@ func TestStake_RefusedOperationSaysSo(t *testing.T) {
 			rig.fund(coin, owner, 50_000)
 			rig.registered(t, rigTx{key: key})
 
-			c.spec.key, c.spec.gasCoin, c.spec.mutable = key, gas[:], refAt(coin, 1)
+			c.spec.key, c.spec.gasCoin = key, gas[:]
+			if c.spec.mutable == nil {
+				c.spec.mutable = refAt(coin, 1)
+			}
+
 			if v := rig.commit(t, rig.sign(c.spec)); v.Success || v.Reason != FailStake {
 				t.Fatalf("verdict = %+v, want a refused stake operation", v)
 			}
