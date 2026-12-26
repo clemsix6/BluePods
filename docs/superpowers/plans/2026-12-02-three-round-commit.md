@@ -221,7 +221,7 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 - [ ] **Run** the full package, green on the current rule.
 - [ ] **Commit:** `Test vertices name the real producers of their parents`.
 
-### Task 2.1b: The designated producer is drawn by stake (§4.11)
+### Task 2.1b: The designated producer is drawn by stake (§4.12)
 
 **Files:** Modify `internal/consensus/anchor.go` (`anchorProducerFor`), `stake.go` (the per-member capped weights, shared with `cappedStakeOf`), `eligible.go` if the fallback moves (+ tests).
 
@@ -507,7 +507,7 @@ The merged change removes `WithMinValidators` and `freezeGenesis`, which the fix
 
 ### Task 8.1: Whitepaper and README
 
-**Files:** Modify `docs/WHITEPAPER.md` (abstract `:5`; section 5 "Rounds and quorum" `:154`, `:158`; "Commit rule and finality" `:164`, `:168`; "Anchoring the index root" `:192`, `:218`; "Bootstrap and convergence" `:229`; section 7 `:285`, `:329`; section 13 `:722`), `README.md:5`.
+**Files:** Modify `docs/WHITEPAPER.md` (abstract `:5`; section 5 "Rounds and quorum" `:154`, `:158`; "Commit rule and finality" `:164`, `:168`; "Anchoring the index root" `:192`, `:218`; "Bootstrap and convergence" `:229`; section 7 `:285`, `:329`; section 9's join procedure `:646`, which still names a number of rounds; section 13 `:722`), `README.md:5`.
 
 - [ ] One description of the rule (section 5) that section 7 and the README restate in one sentence each; admissibility stated where the stake quorum is described; production conditions replace the 500 ms timer paragraph; the designated producer drawn by capped stake, with the reason already given for votes; the common depth below which no vertex is applied, and what a client must know about it: a transaction left in a vertex too old is not applied through it, and sending the same bytes again is safe, since a transaction is applied once at most; three-round finality everywhere; nothing about relaxed rounds is left.
 - [ ] **Commit:** `Documents of record describe the three-round commit and paced production`.

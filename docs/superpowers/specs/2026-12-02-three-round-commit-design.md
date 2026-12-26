@@ -62,7 +62,7 @@ Where BluePods differs, and why safety still holds:
 | Mysticeti | BluePods | Why it is safe |
 |---|---|---|
 | 2f + 1 blocks | Capped-stake quorum `3 x capped_sum >= 2 x capped_total` (`stake.go:48`, `stake.go:64`), distinct producers | Any two quorums over one weight function intersect in at least a third of the capped total, which exceeds the faulty stake under the assumption below. Counting is per distinct producer, so an equivocator contributes its weight once per set. |
-| Several proposer slots per round, round-robin | One designated anchor per round, drawn by hash among eligible committed members, by capped stake (`anchorProducerFor`, `anchor.go:26`; section 4.11) | The paper's proofs are per slot; a single slot per round is the special case `numOfProposers = 1`. Designation is a deterministic function of committed state, identical on every node deciding the round. |
+| Several proposer slots per round, round-robin | One designated anchor per round, drawn by hash among eligible committed members, by capped stake (`anchorProducerFor`, `anchor.go:26`; section 4.12) | The paper's proofs are per slot; a single slot per round is the special case `numOfProposers = 1`. Designation is a deterministic function of committed state, identical on every node deciding the round. |
 | Vote by depth-first search | Vote = the first parent link that names the designated producer | BluePods parents are exactly the previous round (`collectParents`, `dag.go:1449`; `validateParentLink` rejects other rounds when it runs, `validate.go:331`), so a round-N+1 vertex reaches round N only through its direct parents, and the depth-first search reduces to "first parent of that author". Reading the producer from the link makes the vote a function of the voter's own bytes. |
 | Validity rule at ingress: 2f + 1 parents | Admissibility evaluated by the commit rule (section 3) | Every lemma that uses the validity rule is applied only to vertices the rule has proven admissible. |
 
@@ -282,7 +282,7 @@ The new rule is written and proven before the regime is gone. Until then a node 
 
 ---
 
-### 4.11 The designated producer is drawn by stake
+### 4.12 The designated producer is drawn by stake
 
 `anchorProducerFor` gives every eligible member of the committee the same chance, whatever its stake. A round whose designated producer is silent is skipped, so many small validators, crashed or hostile, can have most rounds skipped while they hold almost no stake. Agreement does not depend on it, but finality does, and so does the length of a run of skipped rounds, which the common depth has to exceed.
 
