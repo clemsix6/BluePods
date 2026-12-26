@@ -6,8 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# On a pull request only the last push matters, so it cancels the run before it. On main
+# every merge is checked to the end: a run cancelled by the next merge would hide which
+# one broke the build.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
