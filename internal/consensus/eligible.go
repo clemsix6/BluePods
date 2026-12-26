@@ -12,7 +12,7 @@ import "encoding/binary"
 // (bootstrap fallback). Eligibility gates designation only: quorum, support, and
 // blame weights always use the full holder snapshot.
 
-// recordProducedMember admits a member to the live produced set on its first
+// recordProducedMember admits a committed member to the live produced set on its first
 // committed vertex and marks the set dirty so it is persisted atomically with the
 // commit cursor. It never touches a frozen eligible set: eligibility changes only
 // at the freeze events. The caller holds commitMu.
@@ -21,7 +21,7 @@ func (d *DAG) recordProducedMember(pubkey Hash) {
 		d.producedMembers = make(map[Hash]bool)
 	}
 
-	if d.producedMembers[pubkey] {
+	if d.producedMembers[pubkey] || !d.isCommittedMember(pubkey) {
 		return
 	}
 

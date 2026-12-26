@@ -16,7 +16,7 @@ func VertexReceived(vertex, producer [32]byte, round uint64) {
 // VertexRejected marks a vertex terminally rejected during validation: it is
 // not stored and it is not relayed. reason is one of the fixed validation
 // failure codes (for example "bad_signature", "not_canonical", "wrong_epoch",
-// "parent_round", "too_many_parents").
+// "parent_round", "too_many_parents", "repeated_parent", "too_large").
 func VertexRejected(vertex [32]byte, reason string) {
 	emit(EvVertexRejected, hexAttr("vertex", vertex), slog.String("reason", reason))
 }

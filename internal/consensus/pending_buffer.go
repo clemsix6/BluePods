@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"encoding/hex"
+	"sync/atomic"
 
 	"BluePods/internal/logger"
 	"BluePods/internal/types"
@@ -15,6 +16,10 @@ type pendingEntry struct {
 	round    uint64 // round is the vertex round, which orders retries and evictions
 	producer Hash   // producer is the vertex producer, whose share holds the entry when it is known
 	arrival  uint64 // arrival orders entries of the same round
+
+	// absent is the parent the last check found absent. Until it arrives there is nothing
+	// else to check, and a vertex names thousands of them.
+	absent atomic.Pointer[absentParent]
 }
 
 // ref returns the entry as a child names it.

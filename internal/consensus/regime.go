@@ -24,6 +24,16 @@ func (d *DAG) roundIsRelaxed(round uint64) bool {
 	return !d.strictLatched || round < d.strictStartRound
 }
 
+// isCommittedMember reports whether a producer registered in committed history, or founded
+// the chain. A vertex can be committed without that: a validator may name the vertex of any
+// producer, and the state every node keeps must not grow with the ones it makes up.
+//
+// An empty set means a unit test built the whole committee up front, with no self-add to
+// exclude (see freezeGenesis): every producer counts then. The caller holds commitMu.
+func (d *DAG) isCommittedMember(pubkey Hash) bool {
+	return len(d.committedMembers) == 0 || d.committedMembers[pubkey]
+}
+
 // recordCommittedMember admits a validator to the committed member set — from a
 // committed register_validator transaction or from genesis seeding — and refreshes
 // the epoch-0 genesis regime. It reads committed membership only, so an optimistic

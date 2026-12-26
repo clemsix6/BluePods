@@ -196,10 +196,18 @@ The integration test stalled at round 0 without any attack. `frontierLeafToRebro
 
 **Files:** Test `internal/consensus/hostile_ingress_test.go`.
 
-- [ ] **Test:** in-process DAGs without `minValidators`, wired by a broadcaster and a fetcher with seeded delays, one of them faulty and using at once: invented parents, double signatures up to the parent limit, padded copies of the others' vertices, a chain withheld then released, noise in its own share. The honest nodes keep storing each other's vertices, and end with the same stored set up to the last common round.
-- [ ] **Run** `go build ./... && go vet ./... && go test ./internal/consensus/ -count=1 -timeout 600s && go test -short ./... -timeout 300s`, all green, and the package once with `-race`.
-- [ ] **Commit:** `One faulty validator cannot keep honest vertices from being stored`.
+- [x] **Test:** in-process DAGs without `minValidators`, wired by a broadcaster and a fetcher with seeded delays, one of them faulty and using at once: invented parents, double signatures up to the parent limit, padded copies of the others' vertices, a chain withheld then released, noise in its own share. The honest nodes keep storing each other's vertices, and end with the same stored set up to the last common round.
+- [x] **Run** `go build ./... && go vet ./... && go test ./internal/consensus/ -count=1 -timeout 600s && go test -short ./... -timeout 300s`, all green, and the package once with `-race`.
+- [x] **Commit:** `One faulty validator cannot keep honest vertices from being stored`.
 - [ ] **Orchestrator, after the review:** `TestScenarioConsensusBasics`, `TestScenarioJoining`, `TestScenarioColdRestart`, one at a time. These clusters still run the bootstrap regime: a decision that differs between nodes before the strict start is the known fork, not a failure of this batch.
+- **As built:** no broadcaster, no clock and no goroutine: a tick delivers what is due and gives each node its turn, so a seed replays the same run. The test spans `hostile_ingress_test.go`, `ingress_storm_test.go`, `ingress_storm_check_test.go`, `storm_node_test.go`, `storm_outsider_test.go` and `faulty_validator_test.go`. It fails when an attack stops reaching the honest nodes, so a later refusal must come with another form of the attack. It takes most of the package's time under `-race`.
+
+### Task 1.10: What the review of the batch found (§3.6)
+
+- [x] Tests first, each red before its fix: `vertex_limits_test.go`, `own_vertex_test.go`, `named_strangers_test.go`.
+- [x] **Commit:** `Only committed members leave a mark in the committed state`.
+- [x] **Commit:** `No node stores a vertex the network cannot complete, check cheaply or serve`.
+- **As built:** `vertex_limits.go` holds the limits of a vertex and the production that obeys them (`fillVertex` replaces `takePendingTxs`). `validateVertex` settles everything the bytes settle, then calls `validateInContext`, which is all a pending vertex goes through again. An absent parent is the typed error `absentParent`, and the waiting entry keeps it.
 
 ---
 
@@ -426,14 +434,14 @@ The merged change removes `WithMinValidators` and `freezeGenesis`, which the fix
 - [ ] **Test:** in-process cluster of 4 DAGs wired by an instant in-memory broadcaster (model on any existing multi-DAG test harness in the package; if none exists, a minimal fake `Broadcaster` that calls `AddVertex` on the peers): idle for a bounded wall time, rounds advance at about one per heartbeat; with transactions submitted continuously, rounds per second stay at or below `1/minRoundDelay` and above the idle rate; no node ever produces two vertices for one round; every produced vertex is admissible; with one node's anchor vertices withheld, the others still advance after `anchorTimeout`. Use generous bounds (this is a pacing test, not a benchmark) and `-race`.
 - [ ] **Commit:** `Rounds advance on evidence instead of a fixed tick`. Body: `[-]` fixed-tick production.
 
-### Task 5.4: A vertex takes a bounded share of the pending transactions (§5.7)
+### Task 5.4: A producer leaves out transactions that cannot count (§5.7)
 
-**Files:** Create `internal/consensus/tx_selection.go` (+ test), moving `takePendingTxs` out of `dag.go`.
+**Files:** Modify `internal/consensus/vertex_limits.go`, or move `fillVertex` to a file of its own if the selection makes it too long. The size limit itself landed with Task 1.10.
 
 **Produces:** the producer also leaves out, for good, the pending transactions that are past their last epoch, already executed, or unable to pay by its own state. It is a local choice and never a validity rule: a vertex that carries one stays valid, or two nodes at different points of the log would judge it differently.
 
-- [ ] **Test:** an expired, an executed and an unpayable transaction never enter a vertex this node produces, and a vertex of another producer that carries them is stored and committed; pending transactions above the byte budget leave in order over several rounds, none lost or repeated; the produced vertex, with its headers, fits the network's message limit (`internal/network/protocol.go`); one transaction of the largest admitted size still leaves; a failed durable write puts the taken ones back in front of the queue.
-- [ ] **Commit:** `A vertex carries a bounded amount of transactions`. Body: `[!]` a vertex over the network's message limit was stored and never sent, cutting its producer off.
+- [ ] **Test:** an expired, an executed and an unpayable transaction never enter a vertex this node produces, and a vertex of another producer that carries them is stored and committed; a failed durable write puts the taken ones back in front of the queue.
+- [ ] **Commit:** `A producer leaves out the transactions that cannot count`.
 
 ### Task 5.5: Integration — suite and live scenarios
 

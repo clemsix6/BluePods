@@ -1,6 +1,8 @@
 package consensus
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"BluePods/internal/types"
@@ -85,5 +87,76 @@ func TestIngress_ForgedCopyNeverDisplacesTheVertex(t *testing.T) {
 				t.Fatalf("a forged copy sent first made the node lose the genuine vertex")
 			}
 		})
+	}
+}
+
+// stormRun is one run of the storm.
+type stormRun struct {
+	name  string     // name says what sets the run apart
+	seed  int64      // seed draws the run
+	scale stormScale // scale sizes it
+}
+
+// stormRuns are the runs kept, the first ones enough for every attack to work.
+var stormRuns = []stormRun{
+	{"every attack", 4, stormScale{members: 4, flood: 20, noise: maxPendingShareEntries}},
+	{"every attack", 1, stormScale{members: 4, flood: 20, noise: maxPendingShareEntries}},
+	{"round wider than a share", 1, stormScale{members: 4, flood: maxPendingShareEntries + 100}},
+	{"larger committee", 4, stormScale{members: 7, flood: 20, noise: maxPendingShareEntries}},
+}
+
+// TestIngress_StormLeavesOneHonestHistory runs every attack one faulty validator has
+// against storage at once, on nodes that see different delivery orders and do not all know
+// the same validators. Honest nodes must keep producing, and all end up holding every
+// vertex an honest vertex reaches, in its producer's own bytes. Hostile vertices nobody
+// honest cites may differ between nodes: nothing needs them, and the test only counts them.
+//
+// What the nodes decide is not compared: this is about storage alone.
+func TestIngress_StormLeavesOneHonestHistory(t *testing.T) {
+	runs := stormRuns
+	if testing.Short() {
+		runs = runs[:2]
+	}
+
+	tally := make(map[string]int)
+	for _, run := range runs {
+		t.Run(fmt.Sprintf("%s, seed %d", run.name, run.seed), func(t *testing.T) {
+			s := weather(t, run)
+			s.outcomes(tally)
+			t.Logf("%d hostile vertices nobody honest cites are stored on some nodes only", s.uncitedApart())
+		})
+	}
+
+	// Without this, a change that defuses an attack would leave a test that proves nothing.
+	for _, effect := range []string{
+		signedTwice, withheld, foreign, unknownThere, inventedAsked, copyFirst, shareFilled, spanAsked,
+	} {
+		if !t.Failed() && tally[effect] == 0 {
+			t.Errorf("no run shows that %s", effect)
+		}
+	}
+}
+
+// weather plays a run to its end. It fails if the honest nodes stop producing or end with
+// different histories.
+func weather(t *testing.T, run stormRun) *ingressStorm {
+	t.Helper()
+
+	captureEvents(t) // thousands of events would hide a failure
+	s := newIngressStorm(t, run.seed, run.scale)
+	s.run()
+	s.settle()
+
+	return s
+}
+
+// TestIngress_StormReplaysFromItsSeed plays one seed twice. Every node must store the same
+// vertices both times, or a failure could not be looked into.
+func TestIngress_StormReplaysFromItsSeed(t *testing.T) {
+	run := stormRun{seed: 4, scale: stormScale{members: 4, flood: 20}}
+
+	first, second := weather(t, run), weather(t, run)
+	if first.tick != second.tick || !slices.Equal(first.fingerprint(), second.fingerprint()) {
+		t.Errorf("seed %d gave two different runs, of %d and %d ticks", run.seed, first.tick, second.tick)
 	}
 }

@@ -1,6 +1,9 @@
 package consensus
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // pendingPeer is a mesh peer that serves the vertices it holds by hash, through the
 // ingress path a fetch response takes. It serves no range, so a test that completes
@@ -162,9 +165,10 @@ func TestPendingHistory_RoundWiderThanAShareCompletes(t *testing.T) {
 	withheld := peer.hold(buildTestVertexWithParentLinks(t, vals[2], 0, 0, nil), vals[2])
 
 	// Each vertex of the round differs from the others by an equivocation of the root.
+	signer := newSigner(t, vals[3])
 	var wide []parentLink
 	for i := range maxPendingShareEntries + 100 {
-		other := peer.hold(buildTestVertexWithParentLinks(t, vals[3], 0, 0, []parentLink{{hash: Hash{0xEE, byte(i), byte(i >> 8)}, producer: vals[3].pubKey}}), vals[3])
+		other := peer.hold(signer.signVertexWith(0, nil, buildTestATX(t, fmt.Sprintf("root_%d", i), nil, nil, 0)).data, vals[3])
 		wide = append(wide, peer.hold(buildTestVertexWithParentLinks(t, vals[3], 1, 0, []parentLink{root, withheld, other}), vals[3]))
 	}
 
