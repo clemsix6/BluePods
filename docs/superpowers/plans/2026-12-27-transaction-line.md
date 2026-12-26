@@ -15,14 +15,13 @@
 | Needed before | What must be in `main` |
 |---|---|
 | Batches 1 and 2, carrying | The three-round commit (#16) up to its batch 5: capped weight of each member (Task 2.1b), `productionGate` (Task 5.2), `fillVertex` and the transactions a producer leaves out (Task 5.4), `causalFloor`. The structural checks of outside bytes (#27) |
-| Batch 3, the line as data | Batches 1 to 3 of the provable state plan (#58): `Classify`, `RecordEntries`, one call at each decided round. Batch 5 of the protocol constants plan (#86): the function that computes the part of everyone, `leaf_gas`, `gas_bytes`, `max_gas` 2,500 |
-| Batch 4, the turn | Batches 1, 2 and 4 of the content hash and results plan (#73 and #95): `voiceOrder`, open calls, `runFromTheStart`, the hashes a transaction signs, `max_price` in its format |
-| Batch 5, catching up | Nothing more |
-| Batch 6, clients and joining | Batch 3 of that plan, which serves the inputs of a cut by their hash. A registration that pays (validators' entry and exit) |
+| Batch 3, the line as data | Batch 1 of the content hash and results plan (#73 and #95): open calls, `voiceOrder`, the family `in/`, `GetInputsRequest`. It needs batches 1 to 6 of the provable state plan (#58) itself, so a node already joins through a cut. Batch 5 of the protocol constants plan (#86): the part of everyone, `leaf_gas`, `gas_bytes`, `max_gas` 2,500 |
+| Batch 4, the turn | Batches 2 to 4 of the content hash and results plan: settling, `takeRoom` and `takeRoomForAll`, `runFromTheStart`, the hashes a transaction signs, `max_price` in its format. A registration that pays (validators' entry and exit), or registrations would enter the line for free |
+| Batch 5, carriers and clients | Nothing more |
 
 - Carrying is delivered alone, in a first pull request. The line is a second one.
 - Names taken from those plans may differ in the merged code. Follow the code and report it.
-- Agreed with the content hash plan, which brings them: `takeRoom(member Hash, gas uint64) bool` and `takeRoomForAll(gas uint64) bool`, which say yes until Task 13; `GetInputsRequest{Cut uint64; Hashes [][32]byte}` over keys `in/` + hash; `max_price`, mandatory, at least 1,000, outside the hash of the transaction and under all its signatures.
+- Agreed with the content hash plan, which brings them: `takeRoom(member Hash, gas uint64) bool` and `takeRoomForAll(gas uint64) bool`, which say yes until Task 13; `GetInputsRequest{Cut uint64; Hashes [][32]byte}` over keys `in/` + hash; the second change of an object that waits for the first (section 5 of the content hash design), built here; `max_price`, mandatory, at least 1,000, outside the hash of the transaction and under all its signatures.
 
 - **Left to the signature algorithms design**, not approved yet: the change of a key, which would apply in the round that orders it instead of waiting, use its part of everyone, pay the price of the moment, and debit its coin without changing its version. That work brings the operation and its test, on a full line. A carrier drops a transaction whose signature no longer proves anything through the checks of Task 2, with nothing to add.
 
@@ -30,7 +29,7 @@
 
 - **Carrying:** 3 carriers per turn, 3 turns, 8 rounds between two turns, 24 rounds for a transaction whose previous one does not come, 64 MB kept by a node. Constants of `internal/consensus/carry_limits.go`: they change no verdict, so they stay out of the network file.
 - **The line:** `round_gas` 5,000, `line_rounds` 50, `price_step` 200 thousandths, required fields of the network file. Half a round is `round_gas / 2`. A file whose `max_gas` exceeds it is refused by name.
-- **A decision of the line depends on the shared state alone**, never on what this node holds, ran, or carries.
+- **A decision of the line depends on the shared state alone**, never on what this node holds, ran, or carries. What a node computes from the line and keeps in memory is what a node that starts at this round would compute.
 - **Nothing here refuses a vertex.** A transaction is skipped, not ordered, refused or run, and the vertex counts all the same.
 - Everything a round writes to shared state goes through `storage.Ledger`. Every new key is declared in `provable.Classify`.
 - Whole numbers only: weights, prices and shares never go through a floating point.
@@ -88,12 +87,13 @@ type carryView struct { ... }                                // reads complete r
 func (d *DAG) carryView() carryView
 type carryFit uint8                                          // carryReady, carryEarly (a version still to come), carryNever
 func (v carryView) check(atx *types.AttestedTransaction) (fit carryFit, reason string) // everything, signatures and content included
-func (v carryView) recheck(c *carried) (fit carryFit, reason string)                   // what the state may have changed: ordered, last epoch, coin, versions
+func (v carryView) recheck(c *carried) (fit carryFit, reason string)                   // what time and the state may have changed: ordered, last epoch, epoch of the proofs, coin, versions
 func (v carryView) cost(tx *types.Transaction) uint64        // fee and deposit, what the coin must hold
 ```
 
 - Same functions as the commit path, never copies of them: `ValidateShape`, `verifyTxAuth`, the content check, `lifetimeRefusal`, the fee formula. The order is the one of the commit path.
-- Reasons, new values of `ingress.tx.rejected`: `authenticity_failed`, `proof_failed` until transactions sign the content and `content_mismatch` after, `expired`, `valid_until_too_far`, `duplicate`, `unfunded`, `version_conflict`.
+- Reasons, new values of `ingress.tx.rejected`: `authenticity_failed`, `proof_failed` until transactions sign the content and `content_mismatch` after, `expired`, `valid_until_too_far`, `duplicate`, `unfunded`, `version_conflict`, and `fee_rejected` for a gas budget out of bounds.
+- **Proofs age.** Until transactions sign the content, the commit path refuses proofs of the epoch before once its grace is over, free and without remembering anything. `recheck` applies the same rule: otherwise such a transaction would come back in every vertex of its carriers until its last epoch.
 - **A node that is behind** knows that its state is old: while its commit cursor is more than 24 rounds under the round it sees, it keeps what only its state refuses (`unfunded`, a version to come) and lets the other eight judge.
 
 - [ ] **Test** `TestCarryCheck`: one case per reason, each with the same verdict as the commit path on the same state. A coin that belongs to someone else. A sponsored transaction whose sponsor cannot pay. A registration, which has no coin.
@@ -117,13 +117,13 @@ type carried struct {
 	place      int      // in the draw of the live epoch, -1 outside
 	fromClient bool
 	since      uint64   // the round its turns count from
-	earlySince uint64   // the round it started to wait for a previous version, 0 when it does not
+	orphanSince uint64  // the round since which nothing this node knows of gives the version it waits for, 0 when something does
 	vertex     Hash     // the own vertex that carries it, zero when none
 	vertexRound uint64
 }
 func newCarryPool(limit int) *carryPool                      // its lock is a leaf: nothing is called while it is held
 func (p *carryPool) add(c carried, balance uint64) (reason string) // "", "duplicate", "unfunded", "busy"
-func (p *carryPool) due(round uint64, size int, v carryView) []*carried // what the vertex of this round takes, in order
+func (p *carryPool) due(round, unbroken uint64, size int, v carryView) []*carried // what the vertex of this round takes, in order; unbroken is the first round of the own vertices that follow each other up to this one
 func (p *carryPool) hasDue(round uint64) bool                // for the pace: no state read
 func (p *carryPool) included(vertex Hash, round uint64, taken []*carried)
 func (p *carryPool) ordered(hash Hash)
@@ -133,15 +133,17 @@ func (p *carryPool) newEpoch(epoch uint64, place func(key Hash) int) (dropped in
 ```
 
 - **The coin covers all it has promised:** `add` refuses `unfunded` when the costs kept for this key, this one included, exceed the balance. A transaction already ordered no longer counts.
-- **Order:** by turn, then by arrival, except that a transaction that names a version to come goes in only after the one that produces it, in the same vertex or in an earlier own vertex. This holds for coins and for other objects held by all. For a replicated object, a version to come waits for the state.
-- `due` rechecks each transaction before it gives it. One that can no longer be ordered leaves the pool. One that waits for a previous version for 24 rounds leaves it too.
+- **Order:** by turn, then by arrival, except that a transaction that names a version to come goes in only after the one that produces it, in the same vertex or in an own vertex since `unbroken`. A validator that fell behind jumps rounds, and its next vertex may not descend from the last one: the first transaction then goes in again with the second. This holds for coins and for other objects held by all. For a replicated object, a version to come waits for the state.
+- `due` rechecks each transaction before it gives it. One that can no longer be ordered leaves the pool.
+- **An orphan leaves after 24 rounds.** The count runs only while the chain of previous transactions leads to nothing: neither the pool nor the state holds the one that gives the version awaited. A chain that comes back on itself leads to nothing. As long as the previous one is held, whatever it waits for, the next one waits with it.
 - Transactions are filed by the round their turn comes, so a production attempt does not read the whole pool.
 - **Full:** a new one is refused `busy`. Task 15 lets a higher price push out a lower one.
 - `newEpoch` computes the places again and starts the turns again. One that is outside the draw and did not come from a client stays one more epoch, to answer the new nine, then leaves. One past its last epoch leaves.
 
-- [ ] **Test** `TestPoolKeepsOneCoinInOrder`: 40 payments of one coin added in every order come out in the order of their versions; without the first, none comes out, and all have left after 24 rounds.
+- [ ] **Test** `TestPoolKeepsOneCoinInOrder`: 40 payments of one coin added in every order come out in the order of their versions; without the first, none comes out, and all have left after 24 rounds. With the first one held for 60 rounds, in a vertex that is never applied for instance, all come out after it.
+- [ ] **Test** `TestPoolChains`: two transactions that each wait for the version the other gives leave after 24 rounds. A chain through two coins and an object held by all comes out whole. A node that jumps five rounds puts the first one in again beside the second.
 - [ ] **Test** `TestPoolCoinPromise`: a coin worth one fee and a hundred transactions: one is kept. Once it is ordered, the coin can promise again what it still holds.
-- [ ] **Test** `TestPoolGivesBack`: a vertex that failed its durable write, a vertex applied without ordering one of its transactions, a vertex never applied and under the causal floor: each time the transaction comes out again at the next round, and not before.
+- [ ] **Test** `TestPoolGivesBack`: a vertex that failed its durable write, a vertex applied without ordering one of its transactions, a vertex never applied and under the causal floor: each time the transaction comes out again at the next round, and not before. One whose proofs are of a past epoch leaves the pool instead.
 - [ ] **Test** `TestPoolIsBounded`: 64 MB of transactions of 440 bytes and of 256 KB: the limit holds, and a production attempt on the full pool reads the state for those it takes only.
 - [ ] **Test** `TestPoolEpochs`: a transaction valid for 200 epochs crosses three boundaries: kept by the nine of each, gone from the first ones after the second boundary, kept all along by the node its client chose.
 - [ ] **Run** `go test ./internal/consensus -run Pool -race -timeout 5m`, FAIL, implement, PASS.
@@ -160,11 +162,12 @@ func (d *DAG) CarryTx(atx []byte) (reason string, err error)                   /
 
 - `CarryTx` accepts a place in the draw of the live epoch, of the one before or of the next one.
 - The gate's "busy" reads `hasDue`, never the size of the pool. What Task 5.4 of #16 leaves out is now what `due` drops: one rule, not two.
+- The faucet moves to the next version of its coin only once its transaction is kept. A refused one would otherwise leave every later grant waiting for a version that never comes.
 - `processTransactions` tells the pool what a round ordered and which own vertices were applied, once the round is committed.
 - Gossip stays as it is until batch 2: every node still receives everything, and those outside the draw drop it.
 
 - [ ] **Test** `TestThreeVerticesCarryIt`: 10 nodes in one process, 20 seeds: a transaction given to one node, then to all of them at once, is in 3 vertices. The figure is the median, and never above 5.
-- [ ] **Test** `TestSilentCarriers`: 20 nodes, the first three of the draw stopped: ordered after the second turn. The nine stopped: ordered by the node that received it. In both cases it runs once.
+- [ ] **Test** `TestSilentCarriers`: 20 nodes. The first three of the draw, then the nine, produce their vertices and leave the transaction out, as a hostile validator would: ordered after the second turn, then by the node that received it. In both cases it runs once. With the first three stopped instead, the same.
 - [ ] **Test** `TestTwoPaymentsThroughTwoDoors`: two payments in a row of one coin sent to different nodes, a hundred times: all succeed.
 - [ ] **Test** `TestIdleWithAHopelessTransaction`: a transaction whose previous version never comes: the network goes back to its idle pace within the round, and stays there.
 - [ ] **Test:** the tests of `SubmitTx` that send a transaction no coin pays for now send one that is valid. List them in the report. No assertion is weakened.
@@ -272,7 +275,7 @@ func (r *rations) takeLeftovers(gas uint64) bool             // step 5: what the
 **Interfaces produced:**
 
 ```go
-type lineEntry struct { tx, input Hash; lastEpoch, epoch, deposit uint64; awaits []Hash } // what the state holds
+type lineEntry struct { tx, input Hash; lastEpoch, epoch, deposit uint64; copies []uint16; awaits []Hash } // what the state holds; copies of each object it modifies, in their order
 type waiting struct { lineEntry; atx *types.AttestedTransaction; round uint64; gas, part uint64; everywhere bool; modifies []Hash; voices []Hash }
 func loadLine(db *storage.Storage) (*line, error)            // an entry whose body is missing or does not match its hash stops the start, by name
 func (l *line) push(w *waiting)
@@ -280,7 +283,7 @@ func (l *line) remove(w *waiting)
 func (l *line) each(fn func(*waiting) bool)                  // oldest first
 func (l *line) versionAhead(object Hash) uint64              // how many waiting transactions modify it
 func (l *line) blockedBy(w *waiting) bool                    // an earlier one modifies an object that w modifies, or reads at the version that one gives
-func (l *line) refreshVoices(voices func(object Hash, copies uint16) []Hash) // at the start of a round
+func (l *line) refresh(voices func(object Hash, copies uint16) []Hash, byEveryone func(*waiting) bool, all bool, changed []Hash) // at the start of a round
 func (l *line) workEverywhere() uint64
 func (l *line) workOf(voices []Hash) uint64                  // the busiest of these validators, for calls
 func (l *line) deposits() uint64
@@ -289,18 +292,20 @@ func (l *line) deposits() uint64
 - `m:line/` + round in 16 hexadecimal digits: the entries that round put in line and that still wait, in their order, one after the other. The entry goes when it is empty. In the record.
 - The body is `in/` + hash, the family of the content hash plan: class named. It goes when the transaction has run, unless an open call names the same hash.
 - `awaits` lists the objects whose hash is not in the state yet. It shortens as they are settled.
-- **The voices of a waiting call are computed again only when the committee or the list of those set aside changed**, both read at the start of the round. Without this, a full line would draw a hundred thousand orders per round.
+- **Which half and which voices never come from what the node remembers.** An object may be deleted, or change hands, while a call on it waits: read again at a restart, its number of copies would be zero, and that node alone would count the call for everyone. The copies are therefore in the entry, and `refresh` computes the voices and the half at the start of each round, from the state.
+- `refresh` takes every call when the committee or the list of those set aside changed, and otherwise only those that name an object drawn again or deleted since the last round. A full line would otherwise draw a hundred thousand orders per round. An object that is gone gives no voice, and costs its call nothing: it can only be refused.
+- When too few validators are left, `byEveryone` moves the calls to the half of what runs everywhere, and back once there are enough.
 
-- [ ] **Test** `TestLineSurvivesARestart`: 2,000 random pushes, removals and settlings: the line loaded from storage equals the one in memory, field by field, and so do its work, its versions and its deposits.
+- [ ] **Test** `TestLineSurvivesARestart`: 2,000 random pushes, removals and settlings, with an object deleted ahead of a call that names it, a validator set aside then back, an object whose holders change, and a boundary that leaves too few validators then enough: **after every round**, the line loaded from storage and refreshed equals the one in memory, field by field, and so do its work, its versions and its deposits.
 - [ ] **Test** `TestVersionAhead`: a merge of 40 coins waits, then a payment on one of them: it names the version after the merge, and is blocked by it. Two readers are blocked by nothing. A reader at the version to come is blocked by the one that gives it.
-- [ ] **Test** `TestWorkIsTheBusiestVoice`: two objects of 19 copies, 37 voices with nothing and one with 12,500 gas ahead: 12,500. A call that every node runs counts for everybody. A validator set aside counts from the next `refreshVoices`.
+- [ ] **Test** `TestWorkIsTheBusiestVoice`: two objects of 19 copies, 37 voices with nothing and one with 12,500 gas ahead: 12,500. A call that every node runs counts for everybody. A validator set aside counts from the next `refresh`.
 - [ ] **Test:** the codec refuses any length but the exact one. `TestEveryKeyIsClassified` covers the family. Two nodes that received the same rounds have the same bytes.
 - [ ] **Run** `go test ./internal/consensus ./internal/provable -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `One line for every node, in the state`
 
 ### Task 10: Integration, a joining node and the money supply know the line
 
-**Files:** Modify `internal/state/supply.go`, `internal/provable/cuts.go`, `cmd/node/callinputs.go` (content hash plan, Task 10), `test/harness/invariants.go`, `internal/consensus/round_crash_fixture_test.go`.
+**Files:** Modify `internal/state/supply.go`, `internal/provable/cuts.go`, `cmd/node/callinputs.go` (content hash plan, Task 3), `test/harness/invariants.go`, `internal/consensus/round_crash_fixture_test.go`.
 
 - The deposits in line are a term of the supply, read from the entries. What the price destroys leaves the total supply.
 - A joiner asks for the bodies of the line in the same request as the inputs of open calls, checks each against its hash, and applies no round before it has them all.
@@ -310,6 +315,8 @@ func (l *line) deposits() uint64
 - [ ] **Test:** a joiner through a cut with 300 waiting transactions has the line of its source, byte for byte. A false body is refused and asked elsewhere.
 - [ ] **Run** the unit suite, commit, then `TestScenarioJoining` and `TestScenarioCrash`, three passes each.
 - [ ] **Commit:** `The line crosses restarts and joins`
+
+This batch writes a stored format that the next one builds on. It is read with batch 4, whose review is given the commits of both.
 
 ---
 
@@ -330,12 +337,14 @@ func TxNotOrdered(tx, vertex [32]byte, round uint64, reason string) // no_room, 
 ```
 
 - `executeTx` is cut in three: `orderTx`, the wait, `runTx` (Task 12). `orderTx` follows the table "When it pays" of §4, line by line, in that order. Nothing is written before its fifth line.
+- **The bounds of the gas declared belong to the first line, "form"**: under its part of everyone, or over `max_gas`, a transaction is skipped, free and not remembered. Today `deductFees` alone checks the upper one. A call larger than its half would otherwise never run, and would hold its objects for ever.
 - The coin must hold the fee **at the price of the moment** and the deposit. It is no longer emptied when it cannot: not ordered, free.
 - A version that has passed is refused and pays. Its part of everyone comes out of the ration of its own half, so a refusal that finds no room is not ordered.
 - A reader that names the version to come is accepted, and waits behind the one that gives it.
-- The normal price goes to the rewards of the epoch of this round. The rest is destroyed.
+- `carryView` reads the line from this task on: a version the line will give is a version to come that is held, for the checks of Tasks 2 and 3.
+- The normal price goes to the rewards of the epoch of this round. The rest is destroyed: `supply.burned`, reason `congestion`.
 
-- [ ] **Test** `TestOrderTable`: one case per line of the table, with what is paid, what is remembered, what uses a ration, and whether the same bytes pass later.
+- [ ] **Test** `TestOrderTable`: one case per line of the table, with what is paid, what is remembered, what uses a ration, and whether the same bytes pass later. Gas budgets at each bound and one beyond it, in a vertex of a hostile producer.
 - [ ] **Test** `TestPriceOfAPlace`: the price follows what is ahead in the same half and for the same voices; fifty transactions that wait for the same content pay the rise themselves; one above its maximum has paid nothing and passes when the price comes down; the deposit does not depend on the price.
 - [ ] **Test** `TestLine_HigherPriceIsTheSameTransaction`: a creation signed twice with two prices, both in the vertices of one round, in the two orders: one object, one fee, one deposit.
 - [ ] **Test** `TestEmptyCoinsUseNothing`: a vertex full of empty coins before an honest payment: the payment runs in the round.
@@ -349,22 +358,25 @@ func TxNotOrdered(tx, vertex [32]byte, round uint64, reason string) // no_room, 
 **Interfaces produced:**
 
 ```go
-func (d *DAG) canRun(w *waiting, r *rations) (run bool, refusal string) // awaited content, order on its objects, room
-func (d *DAG) runTx(w *waiting, round, time uint64)                     // checks again, runs, writes the status, frees the deposit or gives it to the object
+func (d *DAG) ready(w *waiting) bool                          // nothing awaited, nothing ahead on its objects
+func (d *DAG) judgeAtTurn(w *waiting) (refusal string)        // everything the state may have changed
+func (d *DAG) runTx(w *waiting, refusal string, round, time uint64) // runs or refuses, writes the status, frees the deposit or gives it to the object
 func TxQueued(tx, vertex [32]byte, round uint64)
 ```
 
-- At its turn everything is judged again except the last epoch and the price: versions read included, settled content against the signed hash, control of each object through its parents, a declared deletion, the pod.
-- `tx.committed` comes at the turn, with the round of the turn. A transaction that runs in the round that ordered it emits no `tx.queued`.
-- The deposit of one that did not succeed goes to the rewards of the epoch of its turn. A refund goes to the coin that paid if it still belongs to who paid, and is destroyed otherwise.
+- At its turn everything is judged again except the last epoch and the price: versions read included, settled content against the signed hash, control of each object through its parents, the two rules on a declared deletion (`delete_has_children`, `delete_not_global`), the pod.
+- **Judged first, then room is taken:** the part of everyone for a refusal, all its gas otherwise.
+- `tx.committed` comes at the turn, with the round of the turn. For a transaction that waited, its vertex is empty on every node: the entry does not hold it, so a node that restarted could not name it. `tx.queued` does. A transaction that runs in the round that ordered it emits no `tx.queued`.
+- The deposit of one that did not succeed goes to the rewards of the epoch of its turn. A refund goes to the coin that paid if it still belongs to who paid, and goes to the rewards of that epoch otherwise.
 - One that signed a content other than the settled one is refused in the round that settles it, by `settleCall`.
 
 - [ ] **Test** `TestLine_ParentGivenAwayWhileWaiting` and `TestLine_ReadersKeepAnOrder`, as §9 describes them.
 - [ ] **Test** `TestTurnJudgesTheStateOfTheTurn`: while one waits, its coin is given away, an object it reads changes, a child is attached to what it deletes, a content settles otherwise: refused each time, fee kept, deposit in the rewards, and the object still usable after.
 - [ ] **Test** `TestLastEpochIsJudgedOnce`: ordered in the last round of its last epoch, it runs in the next one, and its status lasts as long as that of the others.
+- [ ] **Test** `TestSecondChangeWaitsForTheFirst`, the "In line" tests of section 11 of the content hash design: it applies when the first ends as its sender expected, and is refused in the round that settles the first otherwise. One that waits for two objects. It takes the place of the test of the reason `content_unsettled`, which goes.
 - [ ] **Test** `TestSameObjectKeepsItsOrder`: two modifications, a small one after a large one that finds no room: the small one waits. A transaction on two objects waits behind one of each.
 - [ ] **Run** `go test ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
-- [ ] **Commit:** `A transaction that waited is judged at its turn`. Body calls out: `tx.committed` carries the round of the turn (breaking), new event `tx.queued`.
+- [ ] **Commit:** `A transaction that waited is judged at its turn`. Body calls out: `tx.committed` carries the round of the turn, and no vertex for a transaction that waited (breaking), new event `tx.queued`.
 
 ### Task 13: What a decided round does
 
@@ -378,12 +390,14 @@ func (d *DAG) applyDecidedRound(round uint64, batch []Hash)  // nil batch for a 
 
 - The five steps of §4, in their order. A skipped round does all but the fourth, with the time of the last committed round. The round that ends an epoch does all of them, then the epoch changes.
 - `takeRoom` and `takeRoomForAll` now answer from the rations of the round, in the objects' half. Catching up reads the open calls, oldest first: voices still to call, and calls to run by every node. It keeps nothing of its own.
+- Replacements and runs by every node keep their first try where the content hash plan puts it, at the end of a committed round. One that finds no room is what catching up takes, in the rounds that follow, skipped ones included.
 - Catching up goes first in even rounds, the line in odd ones.
 - The gate's "busy" gains the line: a node is busy while it is not empty.
 
 - [ ] **Test** `TestFiveStepsInOrder`: one round with a replacement due, a full line, a statement that settles a content awaited in line, and new transactions: the exact list of what ran, in order, for an even and an odd round.
 - [ ] **Test** `TestNothingWaitsForEver`: two calls of 2,500 without a common voice come back at each round, and a third one shares a voice with each: it runs within 3 rounds of being the oldest. The same with a call whose voice went silent.
 - [ ] **Test** `TestEachKindKeepsItsHalf`: a flood of payments at four times the limit, and a call per round: no call waits. A flood of calls: payments keep 2,500, and take what the calls leave.
+- [ ] **Test** `TestTooFewValidatorsLeft`: a boundary leaves fewer validators than a call has voices: the calls in line move to the other half, new payments are not ordered until they have run, 8 seconds of rounds at most, then calls by voices come back with the validators.
 - [ ] **Test** `TestSkippedRoundsWork`: half of the rounds skipped: the line empties at the same number of decided rounds.
 - [ ] **Run** `go test ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every decided round gives each validator the same ration`
@@ -392,7 +406,8 @@ func (d *DAG) applyDecidedRound(round uint64, batch []Hash)  // nil batch for a 
 
 **Files:** Create `internal/consensus/line_network_test.go`. Modify `test/harness/invariants.go`, `test/TESTING.md`.
 
-- [ ] **Test** `TestLineIsTheSameEverywhere`: 10 nodes in one process, 20 seeds, bursts at four times the limit, payments and calls on 1 to 40 objects, a restart in the middle, a joiner, an epoch boundary: same runs in the same rounds, same prices, same root after every round, line empty at the end.
+- [ ] **Test** `TestLineIsTheSameEverywhere`: 10 nodes in one process, 20 seeds, bursts at four times the limit, payments and calls on 1 to 40 objects, a restart in the middle, a joiner, an epoch boundary, then the same with a third of the validators stopped and one that contradicts every call: same runs in the same rounds, same prices, same root after every round, line empty at the end. **The test adds up, per validator and per round, the gas of what each node really ran**, runs by every node included: never above 5,000, nor 2,500 for objects.
+- [ ] **Harness:** the check of the same verdicts pairs those of a transaction that waited by the transaction alone. Test of the harness: two nodes that disagree on one of them are reported.
 - [ ] **Test** `TestLine_SupplyExactEveryRound`, on that history, at each round: coins, deposits, deposits in line and rewards are the supply of the start less what was destroyed.
 - [ ] **Test** `TestBelowTheLimitNothingChanges`: the same history at half the limit, on this code and with a `round_gas` a thousand times larger: same verdicts, rounds and balances.
 - [ ] **Test** `TestLineBounds`: the heaviest transactions at the least gas they may declare: 48 MB of bodies at most. Payments just above 1,250 gas: a full line still empties in 50 rounds. Restarted with a full line and no traffic, the network empties it and rests.
@@ -416,12 +431,13 @@ func (v lineView) admits(gas, part uint64, voices []Hash) bool
 ```
 
 - A transaction the line would not take, or whose maximum is under the price, is blocked: it is not due, whatever its turn, and keeps nobody awake. When it becomes possible again, its turns start again from that round.
-- Blocked ones are filed by the maximum they accept. After each round the pool looks again at the highest first, and stops once it has what fills a vertex, or after 4,096.
+- Blocked payments and blocked calls are filed apart, or a flood of payments would hide the calls. After each round the pool looks at the payments from the highest maximum down, and stops at the first one under the price, or once it has what fills a vertex. The price of a call depends on its voices: the pool looks at 4,096 calls per round at most, and starts where it stopped the round before.
 - `cost` is taken at `max_price`. Of two copies that differ by it, the pool keeps the higher one and counts it alone.
 - A full pool drops the lowest `max_price` first. A new one that is the lowest is refused `busy`.
-- Versions to come count what the line will give, not only what the pool holds.
+- The versions the line gives are already in the state the pool reads since batch 4: a transaction whose previous one waits in line is no orphan.
 
 - [ ] **Test** `TestNoRushWhenThePriceFalls`: a transaction given to 30 nodes waits for its price for 60 rounds: it is then in 3 vertices, not 30.
+- [ ] **Test** `TestBlockedPaymentsDoNotHideACall`: 100,000 payments blocked at the highest maximum, and one call at the normal price that becomes possible: it is due within the rounds that a full turn of the blocked calls takes.
 - [ ] **Test** `TestHigherPriceReplaces`: signed again at a higher price: one is kept, the coin covers one. The lower one, received after, changes nothing.
 - [ ] **Test** `TestPoolDropsTheLowestPrice`: full at 64 MB: a higher price enters, the lowest leaves, an equal one is refused `busy`. The largest whole number as `max_price`: refused `unfunded`, no overflow.
 - [ ] **Test** `TestFullLineKeepsVerticesLight`: 5,000 payments wait outside a full line: the vertices of honest nodes carry none until there is room, and the network does not stay awake for those above their price.
@@ -438,14 +454,14 @@ func (v lineView) admits(gas, part uint64, voices []Hash) bool
 type GetPriceRequest struct { Objects [][32]byte }           // none: a payment
 type GetPriceResponse struct { Price, RoundsAhead uint64 }
 func (c *Client) Price(objects ...[32]byte) (Price, error)
-func (c *Client) RaisePrice(signed []byte, maxPrice uint64, key Signer) ([]byte, error) // same transaction, same hash
+func (c *Client) RaisePrice(signed []byte, maxPrice uint64, signers ...Signer) ([]byte, error) // same transaction, same hash; every one who signed signs again
 ```
 
 - The status "in line" with the rounds of work ahead. "Pending" with its reason, `full` or `price`, from the node that carries it.
 - The answer about an object gains `busyRounds`, zero when no waiting transaction modifies it.
-- The client declares the gas and accepts ten times the price of the moment by default, 1,000 at least. The caller may give another maximum.
+- The caller gives the maximum price, and 1,000 stands for it otherwise, the normal price: nobody pays more than they asked for. `Price` tells what to ask for on a busy network. The coin must hold the fee at that maximum, so a library that chose a high one would have small coins refused.
 
-- [ ] **Test:** each status, read on a carrier, on another validator and on an observer. An object with a waiting modification says how many rounds, then gives its new content. `RaisePrice` keeps the hash, and refuses a lower price.
+- [ ] **Test:** each status, read on a carrier, on another validator and on an observer. An object with a waiting modification says how many rounds, then gives its new content. `RaisePrice` keeps the hash, refuses a lower price, and refuses a sponsored transaction without the signature of the sponsor.
 - [ ] **Test:** more than 40 objects in a price request, an unknown one, one held by all beside a replicated one. A fuzz target for each decoder.
 - [ ] **Run** `go test ./cmd/node ./internal/network ./pkg/client -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `A client knows the price and its place in line`
