@@ -92,8 +92,8 @@ func replayReplicatedMutationVerdict(t *testing.T, buf *eventstest.Buffer, atxBy
 
 // buildReplicatedTransferATX builds an attested "transfer" transaction mutating
 // objID, with the attested replicated object (owner objOwner, given replication)
-// carried in the ATX Objects vector. It carries no proofs, so the proof gate is
-// skipped and the transaction reaches the ownership check.
+// carried in the ATX Objects vector under a proof nothing verifies here, so the
+// transaction reaches the ownership check.
 func buildReplicatedTransferATX(t *testing.T, sender, objID, objOwner Hash, replication uint16, gasCoin Hash, maxGas uint64) []byte {
 	t.Helper()
 
@@ -133,8 +133,11 @@ func buildReplicatedTransferATX(t *testing.T, sender, objID, objOwner Hash, repl
 	builder.PrependUOffsetT(objOff)
 	objVec := builder.EndVector(1)
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOff := buildProof(builder, objID, nil)
+
+	types.AttestedTransactionStartProofsVector(builder, 1)
+	builder.PrependUOffsetT(proofOff)
+	prfVec := builder.EndVector(1)
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)

@@ -80,7 +80,7 @@ A transaction declares its object dependencies through two lists:
 - **ReadRefs**: objects read but not modified. Their version is checked but not incremented.
 - **MutableRefs**: objects that may be modified. Their version is incremented once the transaction passes the protocol checks.
 
-A transaction may reference up to 40 objects total across both lists. References can use either a 32-byte object ID or a human-readable domain name (see Section 3). Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
+A transaction may reference up to 40 objects total across both lists. Each reference names its object one way, by a 32-byte object ID or by a human-readable domain name (see Section 3), never both, and no ID or name may appear twice across the two lists. A transaction that breaks one of these rules is refused at submission and again at commit, on every node and with no fee. Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
 
 ---
 
@@ -244,7 +244,7 @@ The daemon's role is purely coordinative: it cannot forge attestations because i
 
 ### BLS signatures and stored attestations
 
-Each holder attests to an object's state by signing `H = BLAKE3(content || version_u64_BE)` over the object's content bytes with its BLS key. BLS keys are derived deterministically from the validator's Ed25519 seed: `BLAKE3("bluepods-bls-keygen" || ed25519_seed)`.
+Each holder attests to an object by signing `H = BLAKE3(object)` with its BLS key, where `object` is every field of the object it stores: ID, owner, content, version, replication, deposit, and parent kind, the variable-length ones preceded by their length. Covering the whole object is what lets a transaction carry it: a copy altered in any field, or presented under another object's ID, no longer matches the signature. BLS keys are derived deterministically from the validator's Ed25519 seed: `BLAKE3("bluepods-bls-keygen" || ed25519_seed)`.
 
 The signature is deterministic: it is identical for every requester for as long as the object stays at that version. A holder therefore computes it once, eagerly, at execution time, and stores it next to the object. An attestation request is then a pure read of stored bytes. There is no designated top-ranked holder and no full-object response: every holder answers with the same hash and its stored signature (32 + 96 bytes), and a holder that does not hold the object, or holds it at a different version, answers with a static error and signs nothing. Getting the object content is a separate request the daemon makes to any holder it chooses.
 
@@ -287,6 +287,14 @@ The vertex enters the DAG. When referenced by vertices two rounds later by a two
 Before a committed transaction takes effect, each node re-verifies its authenticity in the commit path, deterministically and on every node: it recomputes the canonical body hash, checks it against the declared hash, and verifies the sender's Ed25519 signature (and, for a sponsored transaction, the sponsor's signature) against that hash. This matters because a transaction can reach commit through a gossiped vertex without ever passing the local ingress check of the node that commits it. Validating only at ingress would let a relaying node inject a forged transaction inside an otherwise valid (producer-signed) vertex; enforcing authenticity at commit, where every node agrees, closes that gap. The check runs after the attestation-proof verdict is consumed and before the duplicate guard, so it neither desyncs proof verification nor lets a forged hash censor a legitimate transaction.
 
 Because forwarding places a transaction in several validators' pending sets, the same transaction can appear in more than one committed vertex. The commit path is therefore idempotent per transaction: each validator records the hashes it has already processed and skips any repeat, so object creation, fee deduction, and validator-set changes apply exactly once. The hash covers the mutable references and their versions, so a genuine retry against a newer version is a distinct transaction and is not mistaken for a duplicate. Replay of a sponsored transaction is prevented by the same duplicate guard, now keyed on a commit-verified hash, bounded further by `valid_until`.
+
+### Attached objects
+
+A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in reference order with MutableRefs before ReadRefs, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
+
+The order counts because a pod addresses its inputs by position, while the sender signs the references and not the copies: a free order would let whoever wraps a transaction choose which object it writes. The wrapper being unsigned also decides what a failure costs. Anyone can wrap someone else's transaction badly, so a proof or attachment failure never records the transaction's hash, and the sender can submit the same signed transaction again under an honest wrapper.
+
+Since such a failure is free, it must also be cheap. Checking a signature is the most expensive thing a node does for a refused transaction, while an entry repeated in a wrapper weighs a few bytes. A transaction with malformed references, or a wrapper with more copies or proofs than the transaction has references, is therefore refused before any proof is verified.
 
 ### Attestation epoch validity
 
