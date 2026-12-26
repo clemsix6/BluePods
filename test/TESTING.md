@@ -74,6 +74,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
+| functional | `TestScenarioVertexTraffic4`, `10`, `20` | 4, 10, 20 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
@@ -482,6 +483,9 @@ gh run download <run> -n TestScenarioCrash-7
 pushed; its commit is settled when the run starts. A red scenario leaves its
 log and its nodes' directories as an artifact, named after the scenario, with
 the number of the repetition when there are several.
+
+A figure a scenario logs on a line starting with `measured: ` shows in the output of
+its job, green or red.
 
 ## Maintenance rule
 
