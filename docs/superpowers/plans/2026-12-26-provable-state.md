@@ -83,6 +83,7 @@ func FoldChildren(p Prefix, children [16]Subtree) ([32]byte, error)
 
 - [ ] **Test** `TestStoredTreeMatchesReference`: 5,000 random insertions, changes and removals over 2,000 keys, in batches of 1 to 200; after each batch the root equals the one of a recursive reference written in the test from the spec's rules alone, and equals `BuildStored` over the same leaves.
 - [ ] **Test** `TestStoredTreeOldVersionKeepsItsRoot`: a version kept aside still answers `Under` with its own hashes after 50 updates.
+- [ ] **Test** `TestStoredTreeUpdateIsLocal`: in a tree of 10,000 leaves, changing one reads 32 leaves at most and hashes 100 nodes at most, counted by a wrapper around the source and by `readHashCount`. Growing from 0 to 10,000 leaves then shrinking back to 0 leaves no level in memory.
 - [ ] **Test** `TestSubtreeRootRefuses`: a leaf outside the prefix, two leaves in the wrong order, a repeated key.
 - [ ] **Test** `TestFoldChildrenMatchesUnder`: for random trees and prefixes, folding the 16 subtrees four levels down gives the hash of the prefix, including when a single leaf remains. A leaf announced as a node never makes a wrong state pass: it changes the fold, or leaves the hash of the child as it was.
 - [ ] **Test** `TestFoldChildrenRefuses`: a full subtree announced empty with its true hash gives another hash. A prefix with no room for 16 children is an error.
