@@ -9,10 +9,6 @@ import (
 // sigKeyPrefix is the Pebble key prefix for stored object signatures.
 const sigKeyPrefix = "objsig:"
 
-// SigKeyPrefix is the exported key prefix for stored object signatures.
-// Snapshot collection uses it to scan signature entries by prefix.
-const SigKeyPrefix = sigKeyPrefix
-
 // sigValueSize is the length of a stored signature value: version (8) + BLS signature (96).
 const sigValueSize = 8 + BLSSignatureSize
 

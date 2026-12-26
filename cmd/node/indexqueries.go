@@ -13,10 +13,10 @@ import (
 // a client can check the name against a quorum-attested root instead of taking
 // this node's word for it. A name with no leaf at all comes back with an
 // absence proof, which is just as verifiable as an inclusion. The authenticated
-// answer is the leaf and its proof; Found and ObjectID are the legacy,
-// unproven path, read outside the lock the leaf is read under, so a domain op
-// committing between the two reads can leave them describing a different state
-// than the proof does.
+// answer is the leaf and its proof, as of the last recorded round; Found and
+// ObjectID are the legacy, unproven path, read from the state as it is being
+// written, so a domain op of the round in progress can leave them describing a
+// different state than the proof does.
 func (n *Node) handleDomainResolve(data []byte) ([]byte, error) {
 	req, err := network.DecodeDomainResolve(data)
 	if err != nil {
@@ -101,9 +101,9 @@ func (n *Node) handleGetAncestors(data []byte) ([]byte, error) {
 // manager keeps no versioned validator trees, so a set from another epoch
 // would rebuild a root no live anchor carries and prove nothing. The epoch
 // label comes from the commit path's lock-free mirror rather than from the
-// index, which holds no epoch of its own; across an epoch boundary the freeze
-// lands before the counter moves, so the label can trail the served set by an
-// instant. That costs a client nothing: what authenticates the set is its root
+// index, which holds no epoch of its own; across an epoch boundary the counter
+// moves before the round that carries the new set is recorded, so the label can run
+// ahead of the served set by an instant. That costs a client nothing: what authenticates the set is its root
 // inside the anchored index root, never this label.
 func (n *Node) handleGetValidatorTree(data []byte) ([]byte, error) {
 	req, err := network.DecodeGetValidatorTree(data)

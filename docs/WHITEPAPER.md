@@ -220,7 +220,7 @@ There is consequently no index-specific slashing to build. A lie is never refere
 
 ### Verified reads
 
-A client reads the index from one node and verifies the answer itself. It asks that node to resolve a name, list a parent's children, or walk an ancestry; it gets the value, a Merkle proof, and an anchor bundle, which is a set of producer-signed headers all reporting the same committed round and index root and together carrying a stake quorum. It then checks locally that the headers are signed by validators of the right epoch, that they reach the quorum, and that the proof folds to the root they attest. The serving node assembles the bundle once per frontier from vertices it holds anyway and caches it, so one bundle serves every query at that frontier.
+A client reads the index from one node and verifies the answer itself. It asks that node to resolve a name, list a parent's children, or walk an ancestry; it gets the value, a Merkle proof, and an anchor bundle, which is a set of producer-signed headers all reporting the same committed round and index root and together carrying a stake quorum. It then checks locally that the headers are signed by validators of the right epoch, that they reach the quorum, and that the proof folds to the root they attest. The serving node assembles the bundle once per frontier from vertices it holds anyway and caches it, so one bundle serves every query at that frontier. A query reads the trees as the last committed round left them, in a version that later rounds do not touch, so answering one never makes the commit wait.
 
 The validator tree closes the circularity of "which validators weigh the quorum". An epoch's attested root commits to that epoch's validator set, so a client that trusts one checkpoint walks forward across boundaries by reading each new set out of the index with a proof, the standard light-client pattern. At a boundary the sets overlap by construction, since churn is capped, and the client only re-pins to a new epoch when that epoch's own headers carry its committee's quorum, never on the strength of a minority: one byzantine member must not be able to drag a client's trust forward by a whole epoch.
 
@@ -297,7 +297,7 @@ The vertex enters the DAG. When referenced by vertices two rounds later by a two
 
 Before a committed transaction takes effect, each node re-verifies its authenticity in the commit path, deterministically and on every node: it recomputes the canonical body hash, checks it against the declared hash, and verifies the sender's Ed25519 signature (and, for a sponsored transaction, the sponsor's signature) against that hash. This matters because a transaction can reach commit through a gossiped vertex without ever passing the local ingress check of the node that commits it. Validating only at ingress would let a relaying node inject a forged transaction inside an otherwise valid (producer-signed) vertex; enforcing authenticity at commit, where every node agrees, closes that gap. The check runs after the attestation-proof verdict is consumed and before the duplicate guard, so it neither desyncs proof verification nor lets a forged hash censor a legitimate transaction.
 
-Because forwarding places a transaction in several validators' pending sets, the same transaction can appear in more than one committed vertex. The commit path is therefore idempotent per transaction: each validator records the hashes it has already processed and skips any repeat, so object creation, fee deduction, and validator-set changes apply exactly once. The hash covers the mutable references and their versions, so a genuine retry against a newer version is a distinct transaction and is not mistaken for a duplicate. Replay of a sponsored transaction is prevented by the same duplicate guard, now keyed on a commit-verified hash, bounded further by `valid_until`.
+Because forwarding places a transaction in several validators' pending sets, the same transaction can appear in more than one committed vertex. The commit path is therefore idempotent per transaction: each validator records the hashes it has already processed and skips any repeat, so object creation, fee deduction, and validator-set changes apply exactly once. The record is committed state: it travels in sync snapshots (Section 11), because a node that joined without it would execute a replay every other node skips. The hash covers the mutable references and their versions, so a genuine retry against a newer version is a distinct transaction and is not mistaken for a duplicate. Replay of a sponsored transaction is prevented by the same duplicate guard, now keyed on a commit-verified hash, bounded further by `valid_until`.
 
 ### Attached objects
 
@@ -347,6 +347,7 @@ The output is also checked against what the transaction declared, on every node 
 
 - The output must be readable to its end, and its logs no larger than the output itself. The bytes come from the pod, so a malformed output is refused like any other failure.
 - An updated object must be referenced by ID in MutableRefs and appear once. The protocol takes only its content from the pod and carries every other field over from the current object.
+- A created or updated object holds at most 4,096 bytes of content, the size the flat storage fee is priced for.
 - An object never changes kind, and a pod neither creates nor changes a stake position.
 - Only the system pod may create a coin.
 - A created object has exactly the replication the header declared for it, which is what its storage deposit was computed from.
@@ -409,6 +410,8 @@ If you have written Solidity or Move, the model will feel familiar: a function r
 ### Gas metering
 
 Gas metering is implemented through WASM instrumentation: a separate tool (`wasm-gas`) injects calls to the `gas()` host function into the pod's bytecode before deployment. This ensures metering is transparent to the developer and cannot be bypassed.
+
+Every instruction counts for one. An instruction that moves, fills or allocates memory does as much work as it is asked to, so it counts for one more per 32 bytes, and so do the host functions that copy the input into the pod and the output out of it. The rest is bounded rather than priced: a pod holds at most 16 MB of memory and returns at most 1 MB, and going past either fails the call.
 
 One unit of gas buys `instructions_per_gas` WASM instructions, and a transaction declares its budget in `max_gas`. That budget is what the sender pays for and all the pod can consume: past it, execution is immediately aborted and the transaction reverts like any other failed call. The declaration itself is bounded, by `min_gas` below and `max_gas_cap` above, for the fee-exempt validator registrations too. A transaction declaring anything else is refused before execution. Both the unit and the bounds are protocol parameters (Section 9), because every node has to stop a pod at the same instruction. Fees are deducted regardless of the outcome. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
 
@@ -679,7 +682,7 @@ A connection that presents a validator certificate joins the trusted mesh; every
 New validators synchronize through state snapshots:
 
 1. The new validator buffers incoming vertices for a configurable period (default 12 seconds).
-2. It requests a snapshot from the bootstrap node, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, and the last 100 rounds of committed vertices.
+2. It requests a snapshot from the bootstrap node, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, the hashes of the transactions already processed, and the last 100 rounds of committed vertices.
 3. The snapshot is compressed with zstd and verified via a BLAKE3 checksum over canonically sorted data.
 4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the index it rebuilt is attested.
 

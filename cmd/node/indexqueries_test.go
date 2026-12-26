@@ -562,15 +562,11 @@ func TestProvedIndexQueries_ExpiredLeaseInclusionProofCarriesExpiry(t *testing.T
 	}
 }
 
-// TestProvedIndexQueries_UnanchoredBetweenMutationAndFrontier covers the other
-// unanchored branch: Anchor.Anchored comes from comparing the trees' live
-// combined root against the root the last SetFrontier call recorded, not from
-// FrontierRound alone. A query landing after a tree mutation but before the
-// SetFrontier call that closes its batch — exactly the gap buildProvedFixture
-// itself opens between its writes and its own SetFrontier — must therefore
-// come back unanchored even though the manager still names a real, previously
-// committed round.
-func TestProvedIndexQueries_UnanchoredBetweenMutationAndFrontier(t *testing.T) {
+// TestProvedIndexQueries_AnswerTheLastRoundWhileTheNextIsWritten covers a query landing
+// after a tree mutation but before the SetFrontier call that closes its round, the gap
+// commitNextRound leaves open for as long as the round takes to apply. The answer must be
+// the one of the last recorded round, still provable, with nothing of the round in progress.
+func TestProvedIndexQueries_AnswerTheLastRoundWhileTheNextIsWritten(t *testing.T) {
 	dir := t.TempDir()
 	_, privKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -588,19 +584,16 @@ func TestProvedIndexQueries_UnanchoredBetweenMutationAndFrontier(t *testing.T) {
 	var top [32]byte
 	top[0] = 0xC3
 
-	// Mutate the tree without closing the batch with SetFrontier — the same
-	// gap commitNextRound leaves open between a tree write and the
-	// setIndexFrontier call that closes its batch.
+	before := queryProved(t, n, "none.bp", owner, top)
 	n.dag.TrackObject(top, 1, 0, 0, index.KeyRootKind, owner)
+	during := queryProved(t, n, "none.bp", owner, top)
 
-	pass := queryProved(t, n, "unanchored.bp", owner, top)
-
-	if pass.resolve.Anchor.Anchored {
-		t.Fatal("resolve answered anchored while queried between a tree mutation and its closing SetFrontier")
+	frontier, root := n.idxManager.CommittedFrontier()
+	if a := during.children.Anchor; !a.Anchored || a.FrontierRound != frontier || a.IndexRoot != root {
+		t.Fatalf("answered at round %d (anchored %v), want the recorded round %d", a.FrontierRound, a.Anchored, frontier)
 	}
 
-	if pass.resolve.Anchor.FrontierRound != 0 {
-		t.Fatalf("an unanchored answer carries FrontierRound %d, want 0 — Round is meaningful only when Anchored",
-			pass.resolve.Anchor.FrontierRound)
+	if got, want := len(during.children.Children), len(before.children.Children); got != want {
+		t.Fatalf("enumerated %d children while a round was being written, want the %d of the last one", got, want)
 	}
 }
