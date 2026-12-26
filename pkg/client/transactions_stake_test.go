@@ -22,7 +22,7 @@ func TestBondTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 
 	const amount = 5000
 
-	txBytes, _ := w.buildCoinTx(testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3)
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -59,7 +59,7 @@ func TestRegisterValidatorTxCarriesRewardCoinAndNoGas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var rewardCoin [32]byte
 	rewardCoin[0] = 0x55
@@ -96,7 +96,7 @@ func TestRegisterValidatorTxWithoutRewardCoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", [32]byte{})
 	if err != nil {
@@ -146,7 +146,7 @@ func newRegisteringTestWallet(t *testing.T) *Wallet {
 		t.Fatalf("generate key: %v", err)
 	}
 
-	return &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	return NewWalletFromKey(priv)
 }
 
 // walletBLSKey returns the BLS public key the wallet's Ed25519 key derives, the
@@ -154,7 +154,12 @@ func newRegisteringTestWallet(t *testing.T) *Wallet {
 func walletBLSKey(t *testing.T, w *Wallet) []byte {
 	t.Helper()
 
-	key, err := attest.DeriveFromED25519(w.privKey)
+	secret, err := w.secret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+
+	key, err := attest.DeriveFromED25519(secret)
 	if err != nil {
 		t.Fatalf("derive BLS key: %v", err)
 	}

@@ -21,7 +21,7 @@ import (
 // mutable_ref at its current version, no pod call, and the supplied gas coin.
 func TestReparentOpTxTargetsObjectParent(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, newParent, gasCoin [32]byte
 	objectID[0] = 0x11
@@ -31,7 +31,7 @@ func TestReparentOpTxTargetsObjectParent(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 7)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, _ := w.buildOpsTx(mutableRefs, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -57,7 +57,7 @@ func TestReparentOpTxTargetsObjectParent(t *testing.T) {
 // the caller-supplied singleton coin, not the transferred object.
 func TestTransferObjectOpTxTargetsKeyRoot(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, recipient, gasCoin [32]byte
 	objectID[0] = 0x44
@@ -67,7 +67,7 @@ func TestTransferObjectOpTxTargetsKeyRoot(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 2)
 	op := reparentOpFor(objectID, keyRootKind, recipient[:])
 
-	txBytes, _ := w.buildOpsTx(mutableRefs, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -90,7 +90,7 @@ func TestTransferObjectOpTxTargetsKeyRoot(t *testing.T) {
 // from that same coin, mirroring the pre-existing self-paying coin convention.
 func TestCoinTransferOpTxUsesCoinAsGasAndTarget(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var coinID, recipient [32]byte
 	coinID[0] = 0x77
@@ -99,7 +99,7 @@ func TestCoinTransferOpTxUsesCoinAsGasAndTarget(t *testing.T) {
 	mutableRefs := buildMutableRef(coinID, 9)
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
 
-	txBytes, _ := w.buildOpsTx(mutableRefs, coinID, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, coinID, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, coinID)
@@ -119,7 +119,7 @@ func TestCoinTransferOpTxUsesCoinAsGasAndTarget(t *testing.T) {
 // (and is refunded to) the caller-supplied gas coin.
 func TestDeleteObjectOpTxCarriesDeleteKind(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, gasCoin [32]byte
 	objectID[0] = 0x99
@@ -128,7 +128,7 @@ func TestDeleteObjectOpTxCarriesDeleteKind(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 3)
 	op := genesis.DeclaredOp{Kind: deleteOpKind, ObjectID: objectID[:]}
 
-	txBytes, _ := w.buildOpsTx(mutableRefs, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -150,7 +150,7 @@ func TestDeleteObjectOpTxCarriesDeleteKind(t *testing.T) {
 // not merely carried alongside it.
 func TestOpsTxRoundTripsAuthenticity(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, newParent, gasCoin [32]byte
 	objectID[0] = 0xBB
@@ -160,7 +160,7 @@ func TestOpsTxRoundTripsAuthenticity(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 5)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, txHash := w.buildOpsTx(mutableRefs, gasCoin, op)
+	txBytes, txHash := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 	if !bytes.Equal(tx.HashBytes(), txHash[:]) {
@@ -178,8 +178,8 @@ func TestSponsoredOpsTxVerifies(t *testing.T) {
 	_, senderPriv, _ := ed25519.GenerateKey(rand.Reader)
 	_, sponsorPriv, _ := ed25519.GenerateKey(rand.Reader)
 
-	sender := &Wallet{privKey: senderPriv, pubKey: senderPriv.Public().(ed25519.PublicKey), coins: map[[32]byte]*CoinInfo{}}
-	sponsor := &Wallet{privKey: sponsorPriv, pubKey: sponsorPriv.Public().(ed25519.PublicKey), coins: map[[32]byte]*CoinInfo{}}
+	sender := NewWalletFromKey(senderPriv)
+	sponsor := NewWalletFromKey(sponsorPriv)
 
 	var objectID, recipient, gasCoin [32]byte
 	objectID[0] = 0xEE
@@ -191,7 +191,11 @@ func TestSponsoredOpsTxVerifies(t *testing.T) {
 		Operations:  []genesis.DeclaredOp{reparentOpFor(objectID, keyRootKind, recipient[:])},
 	}
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, 12)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, 12)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+
 	txBytes := assembleSponsored(sponsor, signed)
 
 	assertPureOpsTx(t, txBytes)

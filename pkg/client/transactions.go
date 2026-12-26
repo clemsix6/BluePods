@@ -1,7 +1,6 @@
 package client
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 	"fmt"
 
@@ -51,7 +50,10 @@ func (w *Wallet) Split(c *Client, coinID [32]byte, amount uint64, recipient [32]
 	}
 
 	args := encodeSplitArgs(amount, recipient)
-	txBytes, txHash := w.buildCoinTx(c.systemPod, "split", args, []uint16{0}, coinID, coin.Version)
+	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "split", args, []uint16{0}, coinID, coin.Version)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, fmt.Errorf("sign split tx:\n%w", err)
+	}
 	newCoinID := computeNewObjectID(txHash)
 
 	if err := c.submit(txBytes); err != nil {
@@ -74,7 +76,10 @@ func (w *Wallet) Transfer(c *Client, coinID [32]byte, recipient [32]byte) ([32]b
 	mutableRefs := buildMutableRef(coinID, coin.Version)
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
 
-	txBytes, txHash := w.buildOpsTx(mutableRefs, coinID, op)
+	txBytes, txHash, err := w.buildOpsTx(mutableRefs, coinID, op)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign transfer tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit transfer tx:\n%w", err)
@@ -90,7 +95,10 @@ func (w *Wallet) Transfer(c *Client, coinID [32]byte, recipient [32]byte) ([32]b
 func (w *Wallet) CreateObject(c *Client, replication uint16, metadata []byte, gasCoinID [32]byte) ([32]byte, [32]byte, error) {
 	args := encodeCreateObjectArgs(w.Pubkey(), replication, metadata)
 
-	txBytes, txHash := w.buildObjectTx(c.systemPod, "create_object", args, []uint16{replication}, nil, gasCoinID)
+	txBytes, txHash, err := w.buildObjectTx(c.systemPod, "create_object", args, []uint16{replication}, nil, gasCoinID)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, fmt.Errorf("sign create_object tx:\n%w", err)
+	}
 	objectID := computeNewObjectID(txHash)
 
 	if err := c.submit(txBytes); err != nil {
@@ -114,7 +122,10 @@ func (w *Wallet) TransferObject(c *Client, objectID [32]byte, recipient [32]byte
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := reparentOpFor(objectID, keyRootKind, recipient[:])
 
-	txBytes, txHash := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign transfer_object tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit transfer_object tx:\n%w", err)
@@ -138,7 +149,10 @@ func (w *Wallet) Reparent(c *Client, objectID [32]byte, newParent [32]byte, gasC
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, txHash := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign reparent tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit reparent tx:\n%w", err)
@@ -162,7 +176,10 @@ func (w *Wallet) DeleteObject(c *Client, objectID [32]byte, gasCoinID [32]byte) 
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := genesis.DeclaredOp{Kind: deleteOpKind, ObjectID: objectID[:]}
 
-	txBytes, txHash := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign delete tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit delete tx:\n%w", err)
@@ -186,7 +203,10 @@ func (w *Wallet) SetObject(c *Client, objectID [32]byte, content []byte, gasCoin
 	args := encodeSetObjectArgs(objectID, content)
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 
-	txBytes, txHash := w.buildObjectTx(c.systemPod, "set_object", args, nil, mutableRefs, gasCoinID)
+	txBytes, txHash, err := w.buildObjectTx(c.systemPod, "set_object", args, nil, mutableRefs, gasCoinID)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign set_object tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit set_object tx:\n%w", err)
@@ -198,31 +218,35 @@ func (w *Wallet) SetObject(c *Client, objectID [32]byte, content []byte, gasCoin
 // buildCoinTx builds a signed coin operation that pays its own gas from the
 // operated coin. The coin is referenced as a mutable ref (at coinVersion) and as
 // the gas coin, so the same singleton funds the fee. Returns the tx bytes and hash.
-func (w *Wallet) buildCoinTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, coinID [32]byte, coinVersion uint64) ([]byte, [32]byte) {
+func (w *Wallet) buildCoinTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, coinID [32]byte, coinVersion uint64) ([]byte, [32]byte, error) {
 	mutableRefs := buildMutableRef(coinID, coinVersion)
 
-	return buildSignedGasTx(w.privKey, pod, funcName, args, createdReps, mutableRefs, nil, coinID)
+	return buildSignedTx(w.signer, pod, funcName, args, createdReps, mutableRefs, nil, coinID[:], nil)
 }
 
 // buildObjectTx builds a signed object operation that pays gas from a separately
 // owned singleton coin supplied by the caller. The object refs (if any) are
 // passed through unchanged. Returns the tx bytes and hash.
-func (w *Wallet) buildObjectTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte) ([]byte, [32]byte) {
-	return buildSignedGasTx(w.privKey, pod, funcName, args, createdReps, mutableRefs, nil, gasCoinID)
+func (w *Wallet) buildObjectTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte) ([]byte, [32]byte, error) {
+	return buildSignedTx(w.signer, pod, funcName, args, createdReps, mutableRefs, nil, gasCoinID[:], nil)
 }
 
 // buildOpsTx builds a signed transaction carrying one or more protocol-declared
-// operations (reparent, delete) in place of a pod call. Gas is paid from
+// operations (reparent, delete) in place of a pod call: the pod and the function name stay
+// empty, so the operations alone decide the outcome at commit. Gas is paid from
 // gasCoinID, following the same convention as buildCoinTx/buildObjectTx.
 // Returns the tx bytes and hash.
-func (w *Wallet) buildOpsTx(mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte, ops ...genesis.DeclaredOp) ([]byte, [32]byte) {
-	return buildSignedOpsTx(w.privKey, mutableRefs, gasCoinID, ops)
+func (w *Wallet) buildOpsTx(mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte, ops ...genesis.DeclaredOp) ([]byte, [32]byte, error) {
+	return buildSignedTx(w.signer, [32]byte{}, "", nil, nil, mutableRefs, nil, gasCoinID[:], ops)
 }
 
 // DeregisterValidator sends a deregister_validator transaction.
 // The validator is removed from the active set at the next epoch boundary.
 func (w *Wallet) DeregisterValidator(c *Client) error {
-	txBytes, _ := buildSignedTx(w.privKey, c.systemPod, "deregister_validator", nil, nil, nil, nil)
+	txBytes, _, err := buildSignedTx(w.signer, c.systemPod, "deregister_validator", nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		return fmt.Errorf("sign deregister_validator tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return fmt.Errorf("submit deregister_validator tx:\n%w", err)
@@ -235,7 +259,10 @@ func (w *Wallet) DeregisterValidator(c *Client) error {
 // wallet's validator identity. The coin is both the staked coin (first
 // mutable_ref) and the gas coin. Returns the tx hash.
 func (w *Wallet) Bond(c *Client, coinID [32]byte, coinVersion uint64, amount uint64) ([32]byte, error) {
-	txBytes, txHash := w.buildCoinTx(c.systemPod, "bond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "bond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign bond tx:\n%w", err)
+	}
 
 	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit bond tx:\n%w", err)
@@ -247,7 +274,8 @@ func (w *Wallet) Bond(c *Client, coinID [32]byte, coinVersion uint64, amount uin
 // RegisterValidator (re-)registers this wallet's key as a validator, optionally
 // designating a reward coin (zero value = no designation). Raw, gas-free tx. The
 // registration claims the BLS key derived from the wallet's own, the only one the
-// wallet can prove possession of.
+// wallet can prove possession of, so a wallet whose signer keeps its secret cannot
+// register.
 func (w *Wallet) RegisterValidator(c *Client, quicAddr string, rewardCoin [32]byte) error {
 	txBytes, err := w.buildRegisterValidatorTx(c.systemPod, quicAddr, rewardCoin)
 	if err != nil {
@@ -264,12 +292,17 @@ func (w *Wallet) RegisterValidator(c *Client, quicAddr string, rewardCoin [32]by
 // buildRegisterValidatorTx builds this wallet's signed register_validator
 // transaction, optionally designating a reward coin.
 func (w *Wallet) buildRegisterValidatorTx(pod [32]byte, quicAddr string, rewardCoin [32]byte) ([]byte, error) {
-	key, err := attest.DeriveFromED25519(w.privKey)
+	secret, err := w.secret()
+	if err != nil {
+		return nil, err
+	}
+
+	key, err := attest.DeriveFromED25519(secret)
 	if err != nil {
 		return nil, fmt.Errorf("derive BLS key:\n%w", err)
 	}
 
-	return genesis.BuildRegisterValidatorRawTx(w.privKey, pod, quicAddr,
+	return genesis.BuildRegisterValidatorRawTx(secret, pod, quicAddr,
 		key.PublicKeyBytes(), key.ProveKeyPossession(w.Pubkey()), rewardCoin), nil
 }
 
@@ -332,100 +365,39 @@ func encodeCreateObjectArgs(owner [32]byte, replication uint16, metadata []byte)
 	return buf
 }
 
-// buildSignedTx builds a signed raw Transaction (not ATX) that names no gas coin,
-// as a validator's departure may. It still declares a gas budget: the budget bounds
-// what the pod consumes, whoever pays for it.
-// The client submits it through the daemon, which aggregates attestations for any
-// replicated objects before submission; singleton-only transactions are submitted
-// raw and wrapped by the validator.
+// buildSignedTx builds a raw Transaction (not ATX) signed by signer, that carries a pod call
+// or declared operations. It always declares a gas budget, which bounds what the pod consumes
+// whoever pays; gasCoin is the coin that pays, or nil when none does, as for a validator's
+// departure. Submission aggregates the attestations a replicated object needs.
 // Returns the serialized Transaction bytes and the transaction hash.
 func buildSignedTx(
-	privKey ed25519.PrivateKey,
+	signer Signer,
 	pod [32]byte,
 	funcName string,
 	args []byte,
 	createdObjectsReplication []uint16,
 	mutableRefs []genesis.ObjectRefData,
 	readRefs []genesis.ObjectRefData,
-) ([]byte, [32]byte) {
-	pubKey := privKey.Public().(ed25519.PublicKey)
-
-	unsignedBytes := genesis.BuildUnsignedTxBytesWithRefs(
-		pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, mutableRefs, readRefs,
-	)
-	hash := blake3.Sum256(unsignedBytes)
-	sig := ed25519.Sign(privKey, hash[:])
-
-	builder := flatbuffers.NewBuilder(1024)
-	txOffset := genesis.BuildTxTableWithRefs(
-		builder, pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, hash, sig, mutableRefs, readRefs,
-	)
-	builder.Finish(txOffset)
-
-	return builder.FinishedBytes(), hash
-}
-
-// buildSignedGasTx builds a signed raw Transaction that pays gas from gasCoin.
-// It mirrors buildSignedTx but threads the client's default gas budget and the
-// gas-coin ID into the canonical body, so the transaction is no longer rejected
-// at commit for lacking a funded gas coin.
-// Returns the serialized Transaction bytes and the transaction hash.
-func buildSignedGasTx(
-	privKey ed25519.PrivateKey,
-	pod [32]byte,
-	funcName string,
-	args []byte,
-	createdObjectsReplication []uint16,
-	mutableRefs []genesis.ObjectRefData,
-	readRefs []genesis.ObjectRefData,
-	gasCoin [32]byte,
-) ([]byte, [32]byte) {
-	pubKey := privKey.Public().(ed25519.PublicKey)
-
-	unsignedBytes := genesis.BuildUnsignedTxBytesWithRefs(
-		pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin[:], mutableRefs, readRefs,
-	)
-	hash := blake3.Sum256(unsignedBytes)
-	sig := ed25519.Sign(privKey, hash[:])
-
-	builder := flatbuffers.NewBuilder(1024)
-	txOffset := genesis.BuildTxTableWithRefs(
-		builder, pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin[:], hash, sig, mutableRefs, readRefs,
-	)
-	builder.Finish(txOffset)
-
-	return builder.FinishedBytes(), hash
-}
-
-// buildSignedOpsTx builds a signed raw Transaction carrying declared protocol
-// operations (reparent, delete) instead of a pod call. The pod and function
-// name stay zero/empty, so commit's txHasPodCall reports false and the
-// operations — never WASM — decide the outcome; the two are mutually
-// exclusive. Gas is paid from gasCoin, following the same convention as
-// buildSignedGasTx. Returns the serialized Transaction bytes and the
-// transaction hash.
-func buildSignedOpsTx(
-	privKey ed25519.PrivateKey,
-	mutableRefs []genesis.ObjectRefData,
-	gasCoin [32]byte,
+	gasCoin []byte,
 	ops []genesis.DeclaredOp,
-) ([]byte, [32]byte) {
-	pubKey := privKey.Public().(ed25519.PublicKey)
-	var zeroPod [32]byte
+) ([]byte, [32]byte, error) {
+	sender := signer.PublicKey()
 
-	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pubKey, zeroPod, "", nil, nil, clientMaxGas, gasCoin[:], mutableRefs, nil, genesis.Sponsorship{}, nil, ops,
+	unsigned := genesis.BuildUnsignedTxBytesSponsored(
+		sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, mutableRefs, readRefs, genesis.Sponsorship{}, nil, ops,
 	)
-	hash := blake3.Sum256(unsignedBytes)
-	sig := ed25519.Sign(privKey, hash[:])
+
+	hash, sig, err := signTx(signer, sender, unsigned)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
 
 	builder := flatbuffers.NewBuilder(1024)
-	txOffset := genesis.BuildTxTableSponsored(
-		builder, pubKey, zeroPod, "", nil, nil, clientMaxGas, gasCoin[:], hash, sig, mutableRefs, nil, genesis.Sponsorship{}, nil, nil, ops,
-	)
-	builder.Finish(txOffset)
+	builder.Finish(genesis.BuildTxTableSponsored(
+		builder, sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, hash, sig, mutableRefs, readRefs, genesis.Sponsorship{}, nil, nil, ops,
+	))
 
-	return builder.FinishedBytes(), hash
+	return builder.FinishedBytes(), hash, nil
 }
 
 // computeNewObjectID computes the deterministic ID for the first created object.

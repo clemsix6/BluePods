@@ -22,10 +22,10 @@ type Client struct {
 	daemon    *daemon.Daemon // daemon collects attestations for replicated objects
 }
 
-// Wallet holds a keypair and tracks owned coins.
+// Wallet signs with a key and tracks owned coins.
 type Wallet struct {
-	privKey ed25519.PrivateKey     // privKey is the Ed25519 private key
-	pubKey  ed25519.PublicKey      // pubKey is the Ed25519 public key
+	signer  Signer                 // signer holds the key and signs with it
+	pubKey  ed25519.PublicKey      // pubKey is the signer's public key
 	coins   map[[32]byte]*CoinInfo // coins tracks owned coins by ID
 	objects map[[32]byte]bool      // objects tracks IDs of created objects
 
@@ -94,25 +94,36 @@ func (c *Client) SystemPod() [32]byte {
 
 // NewWallet creates a new wallet with a random Ed25519 keypair.
 func NewWallet() *Wallet {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 
-	return &Wallet{
-		privKey: priv,
-		pubKey:  pub,
-		coins:   make(map[[32]byte]*CoinInfo),
-		objects: make(map[[32]byte]bool),
-	}
+	return NewWalletFromKey(priv)
 }
 
 // NewWalletFromKey creates a wallet from an existing Ed25519 private key.
 // Used for integration testing where a node's private key is loaded from file.
 func NewWalletFromKey(privKey ed25519.PrivateKey) *Wallet {
+	return NewWalletFromSigner(keySigner{key: privKey})
+}
+
+// NewWalletFromSigner creates a wallet whose key is held elsewhere. It can do all a wallet
+// does except what needs the secret itself: Save and RegisterValidator.
+func NewWalletFromSigner(s Signer) *Wallet {
 	return &Wallet{
-		privKey: privKey,
-		pubKey:  privKey.Public().(ed25519.PublicKey),
+		signer:  s,
+		pubKey:  s.PublicKey(),
 		coins:   make(map[[32]byte]*CoinInfo),
 		objects: make(map[[32]byte]bool),
 	}
+}
+
+// secret returns the wallet's private key, or an error when its signer keeps it.
+func (w *Wallet) secret() (ed25519.PrivateKey, error) {
+	s, ok := w.signer.(keySigner)
+	if !ok {
+		return nil, errNoSecret
+	}
+
+	return s.key, nil
 }
 
 // Pubkey returns the wallet's public key as a 32-byte array.
