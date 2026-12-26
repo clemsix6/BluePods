@@ -33,6 +33,8 @@ type Cluster struct {
 	mu    sync.Mutex // mu guards nodes (Spawn appends to it)
 	nodes []*Node    // nodes is every node of the cluster, founders first, indexed by position
 
+	liars map[string]bool // liars holds the key, as hex, of every validator a Liar speaks for
+
 	clientsMu sync.Mutex             // clientsMu guards clients
 	clients   map[int]*client.Client // clients caches one client.Client per node index, keyed by Node.Index
 }

@@ -31,8 +31,9 @@ func TestCheckOneVertexPerRound(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		nodes []*Node // nodes are the cluster's journals
-		want  string  // want is the expected violation, empty for none
+		nodes []*Node         // nodes are the cluster's journals
+		liars map[string]bool // liars are the validators a Liar speaks for
+		want  string          // want is the expected violation, empty for none
 	}{
 		"one vertex each, seen by everyone": {nodes: []*Node{
 			nodeWithEvents(t, 0, producedLine(t, 7, "aa"), receivedLine(t, 7, "p1", "bb"), producedLine(t, 8, "cc")),
@@ -44,9 +45,15 @@ func TestCheckOneVertexPerRound(t *testing.T) {
 			nodeWithEvents(t, 0, receivedLine(t, 7, "p2", "aa")),
 			nodeWithEvents(t, 1, receivedLine(t, 7, "p2", "bb")),
 		}, want: "p2 signed two for round 7"},
+		"a liar signs two on purpose": {nodes: []*Node{
+			nodeWithEvents(t, 0, receivedLine(t, 7, "p2", "aa"), receivedLine(t, 7, "p2", "bb")),
+		}, liars: map[string]bool{"p2": true}},
+		"a liar does not excuse the others": {nodes: []*Node{
+			nodeWithEvents(t, 0, receivedLine(t, 7, "p1", "aa"), receivedLine(t, 7, "p1", "bb")),
+		}, liars: map[string]bool{"p2": true}, want: "p1 signed two for round 7"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := checkOneVertexPerRound(tc.nodes)
+			err := checkOneVertexPerRound(tc.nodes, tc.liars)
 			if tc.want == "" && err != nil {
 				t.Fatalf("unexpected violation: %v", err)
 			}

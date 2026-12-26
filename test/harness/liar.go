@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"slices"
@@ -86,6 +87,12 @@ func (c *Cluster) Impersonate(i int) *Liar {
 		c.t.Fatalf("impersonate node %d: %v", i, err)
 	}
 	c.t.Cleanup(l.leave)
+
+	if c.liars == nil {
+		c.liars = make(map[string]bool)
+	}
+	key := l.Pubkey()
+	c.liars[hex.EncodeToString(key[:])] = true
 
 	l.parted.Add(1)
 	go l.takePart()

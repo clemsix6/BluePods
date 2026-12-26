@@ -17,8 +17,8 @@ type signedRound struct {
 // the validator loses its vote. Nothing else shows it, since the cluster still
 // agrees. A node that crashed and forgot what it had already sent is how an honest
 // one gets there, which is why the check spans every node, dead or alive, and every
-// process run.
-func checkOneVertexPerRound(nodes []*Node) error {
+// process run. The validators of liars are left out: a test has them do it on purpose.
+func checkOneVertexPerRound(nodes []*Node, liars map[string]bool) error {
 	signed := make(map[signedRound]string)
 
 	for _, n := range nodes {
@@ -28,7 +28,7 @@ func checkOneVertexPerRound(nodes []*Node) error {
 
 		for _, e := range n.Journal().all() {
 			turn, vertex, ok := parseSignedVertex(n, e)
-			if !ok {
+			if !ok || liars[turn.producer] {
 				continue
 			}
 

@@ -40,7 +40,7 @@ func (c *Cluster) CheckInvariants(t *testing.T) {
 	violations := []error{
 		checkSchemaDrift(nodes),
 		checkRollback(nodes),
-		checkOneVertexPerRound(nodes),
+		checkOneVertexPerRound(nodes, c.liars),
 		checkSameVerdicts(nodes),
 	}
 
