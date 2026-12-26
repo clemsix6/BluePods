@@ -126,13 +126,14 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 | Everything else, object creation included | More than 100 for 4 KB | As today |
 
 - [ ] These budgets are for what runs. From task 5.3 on, the client adds the part of everyone, except for a payment: 100 covers both, 59 to run and 27 for everyone.
-- [ ] Test: each call succeeds within its budget with at least a fifth to spare, at 2, 5 and 40 coins for a merge. A budget too short loses its fee.
+- [ ] A payment declares the minimum, or its part of everyone plus 65 if that is more, as with larger signatures.
+- [ ] Test: each call succeeds within its budget with at least a tenth to spare, at 2, 5 and 40 coins for a merge. A budget too short loses its fee.
 
 ### Task 5.3: What the formula charges (complex)
 
 **Files:** `internal/genesis/prices.go`, `internal/genesis/network.go`, `internal/consensus/fees.go`, `internal/state/state.go`.
 
-- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and the price of a referenced object goes, because its bytes pay. Five fields come: `copy_deposit` 65, `coin_deposit` 400, `singleton_copies` 200, `leaf_gas` 8, `gas_bytes` 192. A file in the old form is refused by name.
+- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and the price of a referenced object goes, because its bytes pay. Five fields come: `copy_deposit` 65, `coin_deposit` 400, `singleton_copies` 200, `leaf_gas` 8, `gas_bytes` 160. A file in the old form is refused by name.
 - [ ] The deposit of an object is `copies × copy_deposit + entry`, without the number of validators.
 - [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
@@ -143,7 +144,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] The fee is the part of everyone, whole, plus the rest of the gas declared times the share of the validators that run the call. The deposits and the flat fees come on top. How the share is computed belongs to the draw of the holders.
 - [ ] **A deletion destroys nothing any more.** The 5% it keeps, and a deposit with nobody to refund, join the fees of the epoch, in the three places of `internal/consensus/commit.go` that call `SubSupply` with the reason `deletion`. The supply no longer moves there, and the harness check follows. `supply.burned` keeps its name, for the price of a full network and for lost income: its reason `deletion` disappears, which is a breaking change to state in the commit.
 - [ ] The client adds the part of everyone to its budgets by itself. A payment stays at the minimum, which covers both.
-- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, one that changes 40 coins at least 336 plus its bytes, one that changes 40 objects of 4 KB at least 1,560, and one of 256 KB at least 1,366; a call that uses more than the gas declared less its part of everyone fails; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
+- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, one that changes 40 coins at least 336 plus its bytes, one that changes 40 objects of 4 KB at least 1,739, and one of 256 KB at least 1,639; a call that uses more than the gas declared less its part of everyone fails; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
 ### Task 5.4: Relations of the prices, and the documents (integration)
 
@@ -175,7 +176,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 What it must satisfy, as tests:
 
 - [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects. Relation test: `max_gas` is no more than half a round.
-- [ ] The part of everyone counts for every validator, holder or not. Relation test: full rounds at the fastest pace, each transaction in three vertices, fit in half of a 1 Gbit/s link with 200 validators.
+- [ ] The part of everyone counts for every validator, holder or not. Relation test: full rounds fit in 500 Mbit/s with 200 validators and the signatures of the code. It reads by name the gas of a round, the bytes per gas, the shortest round, the number of vertices that carry a transaction, and how many times a node receives each vertex. It fails when any of them moves too far. **Until direct sending lands, a vertex arrives about ten times and this test cannot pass**: the later of the two works writes it.
 - [ ] Relation test: the worst round changes 625 leaves at most, `gas per round / leaf_gas`. The time of one leaf is measured by the provable state work, which keeps the worst round under 20 ms on four cores.
 - [ ] Three fields join the prices in the network file: `round_gas` 5,000, `line_rounds` 50, and `price_step` 200, the rise in thousandths per round of work ahead. Each half is `round_gas / 2`, and a file whose `max_gas` exceeds it is refused by name.
 - [ ] Relation test on the default values: the last place costs between 5,500 and 20,000 times the normal price. Under it, blocking payments for a day costs less than a third of consensus.
