@@ -317,12 +317,12 @@ func (n *Node) fetchBody(ctx context.Context, id [32]byte) bool                 
 
 ### Task 10: What a validator set aside does not earn
 
-**Files:** Modify `internal/consensus/commit.go` (`creditLiveness`), `internal/consensus/epoch.go` (`distributeEpochRewards`, `rewardWeight`), `internal/consensus/epoch_accumulators.go`, `internal/provable/record.go`, `internal/events/epoch.go`.
+**Files:** Modify `internal/consensus/commit.go` (`creditLiveness`), `internal/consensus/epoch.go` (`distributeEpochRewards`, `rewardWeight`), `internal/consensus/epoch_accumulators.go`, `internal/provable/record.go`, `test/harness/invariants.go` (the supply check), `test/TESTING.md`.
 
 - `creditLiveness` counts a round of a validator set aside in a second bucket per epoch, `epochRoundsAside`. `producedMembers` does not change.
-- The total weight counts both buckets. The share of the second is taken out of the total supply before the remainder is credited, once, with its amount in `rewards.distributed` (`destroyed`). It is not a leftover: it goes to no later epoch.
+- The total weight counts both buckets. The share of the second leaves the total supply before the remainder is credited, once per settled epoch, with the event `supply.burned` and the reason `silence`, as the protocol constants design names it (#86, section 4). It is not a leftover: it goes to no later epoch.
 
-- [ ] **Test** `TestAsideEarnsNothing`: five validators, one aside for half of an epoch: it earns half, the others exactly what they would have earned without it, and the supply falls by the difference.
+- [ ] **Test** `TestAsideEarnsNothing`: five validators, one aside for half of an epoch: it earns half, the others exactly what they would have earned without it, and the supply falls by the difference, which is the amount of one `supply.burned`. The same for one set aside for a wrong statement.
 - [ ] **Test:** everyone aside for the whole epoch: the pool is destroyed, nothing divides by zero. Delegators of a validator set aside follow it.
 - [ ] **Run** `go test ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Income lost while set aside is destroyed`
@@ -444,7 +444,7 @@ func CheckCarried(atx *types.AttestedTransaction) error     // package validatio
 
 **Files:** Modify `docs/WHITEPAPER.md`, `docs/ROADMAP.md` if it exists by then, `test/TESTING.md`, `site/` where it quotes a changed claim.
 
-- [ ] **Whitepaper:** every passage listed in H section 12 and R sections 9 and 10. Section 6 is written again. Figures are taken again on the final code: time to settle, outage of a fifth, work and bytes per object.
+- [ ] **Whitepaper:** every passage listed in H section 12 and R sections 9 and 10, and in section 10 the total supply, which also falls by the lost income of validators set aside. Section 6 is written again. Figures are taken again on the final code: time to settle, outage of a fifth, work and bytes per object.
 - [ ] **Sweep:** no document, comment or message still speaks of attestations, of 67 % of holders or of a quorum of an object.
 - [ ] **Run** the unit suite, commit, then the whole list of scenarios of this plan once.
 - [ ] **Commit:** `The documents describe objects checked by their hash`
