@@ -127,8 +127,12 @@ func (p *Peer) Send(data []byte) error {
 
 	// Close (FIN) here is verified non-blocking: writeMessage already
 	// succeeded, so the receiver has already granted (and is consuming) the
-	// window this stream needed.
-	return stream.Close()
+	// window this stream needed. Its only error says the receiver has abandoned
+	// the stream, which it does once it has read the whole message or refused it:
+	// either way nothing is left to send.
+	stream.Close()
+
+	return nil
 }
 
 // acquireSend takes this peer's single send slot, giving up when ctx ends. It
