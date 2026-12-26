@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	gosync "sync"
 	"testing"
 	"time"
 
@@ -18,36 +17,21 @@ import (
 
 // mockSnapshotProvider implements SnapshotProvider for testing.
 type mockSnapshotProvider struct {
-	mu    gosync.Mutex     // mu guards round, which the manager reads from its own goroutine
-	round uint64           // round is the committed round the provider reports
+	round uint64
 	db    *storage.Storage // db backs the consistent-cut storage snapshot
 }
 
-// Round returns the mock round.
 func (m *mockSnapshotProvider) Round() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	return m.round
-}
-
-// setRound moves the mock round while the manager is running.
-func (m *mockSnapshotProvider) setRound(round uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.round = round
 }
 
 // ExportConsistentCut returns a cut whose cursor and round are the mock round and
 // whose storage snapshot is taken from the manager's backing db, so CreateSnapshot
 // can collect (empty) object state from a real consistent view.
 func (m *mockSnapshotProvider) ExportConsistentCut(historyRounds uint64) consensus.ConsistentCut {
-	round := m.Round()
-
 	return consensus.ConsistentCut{
-		Cursor:     round,
-		Round:      round,
+		Cursor:     m.round,
+		Round:      m.round,
 		DBSnapshot: m.db.Snapshot(),
 	}
 }
@@ -119,7 +103,7 @@ func TestSnapshotManager_UpdatesOnNewRound(t *testing.T) {
 	}
 
 	// Update round
-	provider.setRound(20)
+	provider.round = 20
 
 	// Wait for next snapshot cycle
 	time.Sleep(200 * time.Millisecond)
