@@ -43,13 +43,15 @@ func (d *DAG) commitDeclaredOps(tx *types.Transaction, txHash, vertexHash Hash, 
 
 	reason := FailNone
 	commitReason := ""
+	status := statusSucceeded
 	if !success {
 		reason = FailOps
 		commitReason = "declared_ops"
+		status = statusRefused
 	}
 
 	d.emitTransaction(tx, success, reason)
-	events.TxCommitted(txHash, vertexHash, commitRound, success, commitReason)
+	events.TxCommitted(txHash, vertexHash, commitRound, success, commitReason, d.recordStatus(tx, status))
 
 	return poolUnlockedStorage(feeSplit, withheldStorage)
 }

@@ -71,15 +71,16 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	}
 }
 
-// hashCommittedTxs folds in the transactions the node remembers having processed:
-// two nodes that differ here agree today and fork on the next replay.
+// hashCommittedTxs folds in the transactions the node remembers having processed and
+// their statuses: two nodes that do not remember the same ones agree today and fork on
+// the next replay.
 func hashCommittedTxs(hasher *blake3.Hasher, snap *storage.Snapshot) {
-	hashes, err := consensus.CommittedTxs(snap)
+	entries, err := consensus.CommittedTxs(snap)
 	if err != nil {
 		logger.Error("fingerprint: read committed transactions", "error", err)
 	}
 
-	_, _ = hasher.Write(hashes)
+	_, _ = hasher.Write(entries)
 }
 
 // collectSingletons reads the full bytes of every singleton (replication == 0)

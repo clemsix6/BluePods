@@ -7,15 +7,9 @@ import (
 	"BluePods/internal/events"
 )
 
-const (
-	// acceptedVerdict is the verdict recorded for a transaction that passed every
-	// protocol check.
-	acceptedVerdict = "accepted"
-
-	// executionFailed is the reason published when the pod itself refuses. Only the
-	// holders of the objects run it, so the other nodes rightly publish a success.
-	executionFailed = "execution_error"
-)
+// entrustedStatus is the status of a transaction that only the holders of its objects
+// run. They alone see it fail, so the other nodes rightly publish a success.
+const entrustedStatus = "entrusted"
 
 // txInVertex names one appearance of a transaction. Several producers may carry the
 // same transaction: its first committed appearance counts, the others are duplicates.
@@ -26,7 +20,7 @@ type txInVertex struct {
 
 // nodeVerdict is what a node decided for one appearance of a transaction.
 type nodeVerdict struct {
-	verdict string // verdict is acceptedVerdict, or the published reason of a refusal
+	verdict string // verdict is what protocolVerdict reads from the node's event
 	node    int    // node is the deciding node's index
 }
 
@@ -85,14 +79,19 @@ func firstVerdicts(n *Node) map[txInVertex]string {
 	return verdicts
 }
 
-// protocolVerdict reads the part of a verdict every node must share.
+// protocolVerdict reads the part of a verdict every node must share: the status, and
+// the reason too unless only the holders know it. An appearance that leaves nothing to
+// remember has no status, so its reason alone counts.
 func protocolVerdict(e Event) string {
-	success, _ := e.Attrs["success"].(bool)
+	status, _ := e.Attrs["status"].(string)
 	reason, _ := e.Attrs["reason"].(string)
 
-	if success || reason == executionFailed {
-		return acceptedVerdict
+	switch {
+	case status == "":
+		return reason
+	case status == entrustedStatus || reason == "":
+		return status
+	default:
+		return status + ": " + reason
 	}
-
-	return reason
 }

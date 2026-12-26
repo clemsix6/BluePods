@@ -121,10 +121,10 @@ table Snapshot {
     // wedges. Checksum-covered.
     epoch_state:[ubyte];
 
-    // committed_txs holds every processed transaction that may still commit again: the
-    // last epoch it may commit in (8 bytes, big-endian) and its hash (32 bytes), entries
-    // concatenated in ascending order. Without it a joiner would execute a replayed
-    // transaction every other node skips. Checksum-covered.
+    // committed_txs holds every processed transaction the network still remembers: the
+    // last epoch it may commit in (8 bytes, big-endian), its hash (32 bytes) and its
+    // status (1 byte), entries concatenated in ascending order. Without it a joiner
+    // would execute a replayed transaction every other node skips. Checksum-covered.
     committed_txs:[ubyte];
 }
 

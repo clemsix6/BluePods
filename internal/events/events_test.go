@@ -34,7 +34,7 @@ func TestEmitCarriesReservedKey(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	defer slog.SetDefault(old)
 
-	TxCommitted([32]byte{0xAA}, [32]byte{0xBB}, 7, false, "version_conflict")
+	TxCommitted([32]byte{0xAA}, [32]byte{0xBB}, 7, false, "version_conflict", "refused")
 
 	var rec map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
@@ -43,7 +43,7 @@ func TestEmitCarriesReservedKey(t *testing.T) {
 	if rec[Key] != "tx.committed" || rec["msg"] != "tx.committed" {
 		t.Fatalf("bad record: %v", rec)
 	}
-	if rec["round"] != float64(7) || rec["success"] != false || rec["reason"] != "version_conflict" {
+	if rec["round"] != float64(7) || rec["success"] != false || rec["reason"] != "version_conflict" || rec["status"] != "refused" {
 		t.Fatalf("bad attrs: %v", rec)
 	}
 	if !strings.HasPrefix(rec["tx"].(string), "aa000000") {

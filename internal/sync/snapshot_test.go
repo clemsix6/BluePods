@@ -1122,7 +1122,8 @@ func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
 }
 
 // TestSnapshot_CommittedTxsRoundtrip hands a new node the transactions already
-// processed: it must remember exactly those, whatever their hashes look like.
+// processed: it must remember exactly those, whatever their hashes look like, each with
+// the status its source gives it.
 func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
 	source, cleanupSource := createTestStorage(t)
 	defer cleanupSource()
@@ -1130,6 +1131,7 @@ func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
 	var entries []byte
 	for i, hash := range lookalikeIDs() {
 		entries = append(binary.BigEndian.AppendUint64(entries, uint64(i)), hash[:]...)
+		entries = append(entries, byte(i%4+1))
 	}
 
 	records, err := consensus.CommittedTxRecords(entries)
@@ -1151,23 +1153,25 @@ func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
 		t.Fatalf("ApplySnapshot: %v", err)
 	}
 
-	if got, want := storedKeys(t, target), storedKeys(t, source); !slices.Equal(got, want) {
+	if got, want := storedPairs(t, target), storedPairs(t, source); !slices.Equal(got, want) {
 		t.Errorf("the new node remembers %q, want %q", got, want)
 	}
 }
 
 // TestSnapshot_CommittedTxsAreCovered alters the list of processed transactions in a
-// finished snapshot, and builds one that is not made of whole hashes. Both must be
-// refused with nothing written.
+// finished snapshot, and builds one that is not made of whole entries and one with a
+// byte that is no status. All must be refused with nothing written.
 func TestSnapshot_CommittedTxsAreCovered(t *testing.T) {
-	hashes := bytes.Repeat([]byte{0xAB}, 64)
+	entry := append(bytes.Repeat([]byte{0xAB}, 40), 2)
+	entries := append(bytes.Clone(entry), entry...)
 
-	altered := buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes)
+	altered := buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, entries)
 	types.GetRootAsSnapshot(altered, 0).CommittedTxsBytes()[40] ^= 1
 
 	for name, data := range map[string][]byte{
 		"altered":     altered,
-		"cut in half": buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes[:48]),
+		"cut in half": buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, entries[:48]),
+		"no status":   buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, append(bytes.Repeat([]byte{0xAB}, 40), 5)),
 	} {
 		db, cleanup := createTestStorage(t)
 
@@ -1180,6 +1184,22 @@ func TestSnapshot_CommittedTxsAreCovered(t *testing.T) {
 
 		cleanup()
 	}
+}
+
+// storedPairs lists every key in db, each followed by its value.
+func storedPairs(t *testing.T, db *storage.Storage) []string {
+	t.Helper()
+
+	var pairs []string
+	err := db.IteratePrefix(nil, func(key, value []byte) error {
+		pairs = append(pairs, string(key)+"="+string(value))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("list pairs: %v", err)
+	}
+
+	return pairs
 }
 
 // storedKeys lists every key in db.

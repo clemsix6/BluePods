@@ -259,6 +259,7 @@ func TestShouldExecuteHolder(t *testing.T) {
 	disableTxAuth(dag)
 
 	holderObj := Hash{0x10}
+	dag.tracker.trackObject(holderObj, 0, 50, 0, keyRootKind, Hash{})
 
 	// Configure isHolder to say we are holder of holderObj
 	dag.isHolder = func(objectID [32]byte, replication uint16) bool {
@@ -273,7 +274,7 @@ func TestShouldExecuteHolder(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: we are holder of holderObj")
 	}
 }
@@ -288,6 +289,7 @@ func TestShouldExecuteNotHolder(t *testing.T) {
 	disableTxAuth(dag)
 
 	otherObj := Hash{0x20}
+	dag.tracker.trackObject(otherObj, 0, 50, 0, keyRootKind, Hash{})
 
 	// We are NOT a holder of anything
 	dag.isHolder = func(objectID [32]byte, replication uint16) bool {
@@ -301,7 +303,7 @@ func TestShouldExecuteNotHolder(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if dag.shouldExecute(atx, tx) {
+	if dag.shouldExecute(tx) {
 		t.Fatal("should NOT execute: we are not holder")
 	}
 }
@@ -327,7 +329,7 @@ func TestShouldExecuteSingleton(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: singletons not in ATX → replication=0 → all validators hold them")
 	}
 }
@@ -343,6 +345,7 @@ func TestShouldExecuteNoSharding(t *testing.T) {
 
 	// isHolder not set (nil)
 	objID := Hash{0x10}
+	dag.tracker.trackObject(objID, 0, 50, 0, keyRootKind, Hash{})
 	atxBytes := buildTestATXWithObjects(t, "test_func",
 		[]objectRef{{id: objID, version: 0}},
 		[]testObject{{id: objID, replication: 50}},
@@ -350,7 +353,7 @@ func TestShouldExecuteNoSharding(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: no sharding configured → execute everything")
 	}
 }
@@ -371,24 +374,15 @@ func TestCreatesObjectsAllValidatorsExecute(t *testing.T) {
 	}
 
 	objID := Hash{0x10}
+	dag.tracker.trackObject(objID, 0, 50, 0, keyRootKind, Hash{})
 
 	// Build ATX with max_create_objects=1
 	atxBytes := buildTestATX(t, "test_func", nil, []objectRef{{id: objID, version: 0}}, 1)
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	// max_create_objects check happens in executeTx, not shouldExecute directly
-	// The check is: if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(...)
-	maxCreate := tx.CreatedObjectsReplicationLength()
-
-	if maxCreate == 0 {
-		t.Fatal("created_objects_replication should be > 0")
-	}
-
-	// With max_create_objects>0, the shouldExecute check is bypassed
-	shouldSkip := maxCreate == 0 && !dag.shouldExecute(atx, tx)
-	if shouldSkip {
-		t.Fatal("max_create_objects>0 should force execution on all validators")
+	if !dag.shouldExecute(tx) {
+		t.Fatal("a creation should execute on all validators")
 	}
 }
 

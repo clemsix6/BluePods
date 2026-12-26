@@ -67,9 +67,13 @@ func (d *DAG) transitionEpoch(round uint64) {
 	// function, so it is named explicitly rather than read back off d.
 	d.sweepExpiredDomains(d.currentEpoch + 1)
 
-	// The outgoing epoch has no round left to commit, so a transaction that could
-	// only commit until then is refused for its date from here on.
-	d.tracker.forgetCommitted(d.currentEpoch)
+	// A transaction that could only commit until the outgoing epoch is refused for its
+	// date from here on, but it stays for one more epoch: applied in the last round,
+	// it would otherwise be in no signed state, and nobody could prove its outcome.
+	// The first epoch has none before it.
+	if d.currentEpoch > 0 {
+		d.tracker.forgetCommitted(d.currentEpoch - 1)
+	}
 
 	// Retain the outgoing epoch's snapshot for the grace window so an ATX
 	// collected late in the previous epoch still verifies shortly after the

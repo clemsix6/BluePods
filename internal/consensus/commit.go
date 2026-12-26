@@ -648,7 +648,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if err := validation.ValidateShape(tx); err != nil {
 		logger.Warn("tx shape rejected", "func", funcName, "error", err)
 		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape", "")
 		return FeeSplit{}
 	}
 
@@ -657,7 +657,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if err := validation.ValidateWrapper(atx); err != nil {
 		logger.Warn("tx wrapper rejected", "func", funcName, "error", err)
 		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed", "")
 		return FeeSplit{}
 	}
 
@@ -672,7 +672,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if err := d.proofVerdict(atx, commitRound, verdicts); err != nil {
 		logger.Warn("ATX proof verification failed", "func", funcName, "error", err)
 		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed", "")
 		return FeeSplit{}
 	}
 
@@ -688,7 +688,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if err := d.verifyTxAuth(tx); err != nil {
 		logger.Warn("tx authenticity verification failed", "func", funcName, "error", err)
 		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "authenticity_failed")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "authenticity_failed", "")
 		return FeeSplit{}
 	}
 
@@ -698,7 +698,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != FailNone {
 		logger.Warn("tx outside its lifetime", "func", funcName, "reason", refusal)
 		d.emitTransaction(tx, false, refusal)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String())
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String(), "")
 		return FeeSplit{}
 	}
 
@@ -712,7 +712,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	txCommit, hashed := txCommitHash(tx)
 	if hashed && d.tracker.wasCommitted(tx.ValidUntil(), txCommit) {
 		logger.Debug("duplicate tx skipped", "func", funcName)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate", "")
 		return FeeSplit{}
 	}
 
@@ -731,19 +731,23 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		if err := d.checkAttachedObjects(atx, tx); err != nil {
 			logger.Warn("attached objects rejected", "func", funcName, "error", err)
 			d.emitTransaction(tx, false, FailAuth)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed", "")
 			return FeeSplit{}
 		}
 	}
 
+	// From here on the transaction is remembered, refused until a later way out says
+	// otherwise. Both land with the round, so a crash keeps both or neither.
+	refused := ""
 	if hashed {
 		d.tracker.markCommitted(tx.ValidUntil(), txCommit)
+		refused = statusRefused.String()
 	}
 
 	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict", refused)
 		return FeeSplit{}
 	}
 
@@ -754,7 +758,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if !proceed {
 		logger.Debug("fee deduction rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailFee)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "fee_rejected")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "fee_rejected", refused)
 		return feeSplit
 	}
 
@@ -776,7 +780,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if !d.validateMutableRefOwnership(tx) {
 		logger.Warn("mutable_ref ownership rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOwner)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership", refused)
 		return failedSplit
 	}
 
@@ -786,7 +790,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if d.deletesParentedObject(tx) {
 		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children", refused)
 		return failedSplit
 	}
 
@@ -797,7 +801,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if tx.DeletedObjectsLength() > 0 && !d.executedByAll(tx) {
 		logger.Debug("declared deletion outside global execution rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_not_global")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_not_global", refused)
 		return failedSplit
 	}
 
@@ -808,7 +812,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if refusal := d.handleRegisterValidator(tx, commitRound); refusal != "" {
 		logger.Warn("registration rejected", "func", funcName, "reason", refusal)
 		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal, refused)
 		return failedSplit
 	}
 
@@ -817,7 +821,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if !d.handleStakeOperation(tx, commitRound) {
 		logger.Debug("stake operation rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailStake)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "stake_rejected")
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "stake_rejected", refused)
 		return failedSplit
 	}
 
@@ -828,14 +832,14 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	d.handleDeregisterValidator(tx, commitRound)
 
-	// Execution sharding: skip execution if not a holder of any mutable object.
-	// created_objects_replication > 0 → ALL validators execute (holder unknown
-	// until after execution).
-	// Otherwise → only holders of mutable objects execute.
-	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(atx, tx) {
+	everyone := d.runByEveryone(tx)
+
+	// Execution sharding: a call that not every node runs is left to the holders of
+	// the objects it modifies.
+	if !d.shouldExecute(tx) {
 		logger.Debug("skipping execution (not holder)", "func", funcName)
 		d.emitTransaction(tx, true, FailNone)
-		events.TxCommitted(txHash, vertexHash, commitRound, true, "")
+		events.TxCommitted(txHash, vertexHash, commitRound, true, "", d.recordStatus(tx, executedStatus(everyone, true)))
 		return feeSplit
 	}
 
@@ -877,7 +881,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if !success {
 		commitReason = "execution_error"
 	}
-	events.TxCommitted(txHash, vertexHash, commitRound, success, commitReason)
+	events.TxCommitted(txHash, vertexHash, commitRound, success, commitReason, d.recordStatus(tx, executedStatus(everyone, success)))
 
 	return feeSplit
 }
@@ -962,6 +966,9 @@ func (d *DAG) deletesParentedObject(tx *types.Transaction) bool {
 // mutable. A reference by domain name says nothing of its target's replication, so
 // it does not qualify. The state layer holds the deletions a pod returns to the
 // same rule.
+//
+// It is not runByEveryone, for which one singleton among the mutable objects is
+// enough: a deletion wants them all to be.
 func (d *DAG) executedByAll(tx *types.Transaction) bool {
 	if tx.CreatedObjectsReplicationLength() > 0 {
 		return true
@@ -1451,43 +1458,6 @@ func extractCreatedObjectsReplication(tx *types.Transaction) []uint16 {
 	}
 
 	return reps
-}
-
-// shouldExecute returns true if this node should execute the transaction.
-// A node executes if it is a holder of at least one object in MutableRefs.
-// Singletons (replication=0, not in ATX objects) are held by all validators.
-func (d *DAG) shouldExecute(atx *types.AttestedTransaction, tx *types.Transaction) bool {
-	if d.isHolder == nil {
-		return true
-	}
-
-	replicationMap := buildReplicationMap(atx)
-
-	var ref types.ObjectRef
-	for i := 0; i < tx.MutableRefsLength(); i++ {
-		if !tx.MutableRefs(&ref, i) {
-			continue
-		}
-
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
-		}
-
-		var objectID [32]byte
-		copy(objectID[:], idBytes)
-
-		replication, found := replicationMap[objectID]
-		if !found {
-			replication = 0
-		}
-
-		if d.isHolder(objectID, replication) {
-			return true
-		}
-	}
-
-	return tx.MutableRefsLength() == 0
 }
 
 // buildReplicationMap extracts objectID → replication from ATX objects vector.

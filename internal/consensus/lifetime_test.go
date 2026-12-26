@@ -132,9 +132,9 @@ func TestLifetime_RefusalLeavesNoTrace(t *testing.T) {
 }
 
 // TestLifetime_BoundaryRound commits a transaction in the very round that ends its
-// last epoch, then sends it again on both sides of the boundary: skipped while the
-// node remembers it, refused for its date once the node forgot it, and never executed
-// twice. One whose lifetime goes on must still be remembered.
+// last epoch, then sends it again on both sides of the boundary: skipped until its
+// last epoch is over, refused for its date afterwards, and never executed twice. Each
+// is forgotten one epoch after its last one.
 func TestLifetime_BoundaryRound(t *testing.T) {
 	const boundary = lifetimeEpochLength
 	rig, creation := newLifetimeRig(t)
@@ -150,8 +150,8 @@ func TestLifetime_BoundaryRound(t *testing.T) {
 	}
 
 	rig.crossBoundary(boundary)
-	if got := rig.remembered(t); got != 1 {
-		t.Fatalf("the node remembers %d transactions after the boundary, want 1", got)
+	if got := rig.remembered(t); got != 2 {
+		t.Fatalf("the node remembers %d transactions after the boundary, want 2", got)
 	}
 
 	rig.requireNoTrace(t, boundary+1, last, FailExpired)
@@ -161,6 +161,11 @@ func TestLifetime_BoundaryRound(t *testing.T) {
 
 	rig.crossBoundary(2 * boundary)
 	rig.requireNoTrace(t, 2*boundary+1, longer, FailExpired)
+	if got := rig.remembered(t); got != 1 {
+		t.Fatalf("the node remembers %d transactions an epoch later, want 1", got)
+	}
+
+	rig.crossBoundary(3 * boundary)
 	if got := rig.remembered(t); got != 0 {
 		t.Fatalf("the node still remembers %d transactions nobody can send again", got)
 	}
@@ -178,15 +183,25 @@ func TestNonce_SameRequestTwice(t *testing.T) {
 	rig.requireNoTrace(t, 1, second, FailNone)
 }
 
-// TestCommittedTxRecords_RefusesPartialEntry checks a snapshot's list is read whole or
-// not at all, and in the layout the commit path looks records up under.
-func TestCommittedTxRecords_RefusesPartialEntry(t *testing.T) {
+// TestCommittedTxRecords_WholeOrNotAtAll checks a snapshot's list is read in the layout
+// the commit path looks records up under, and refused whole for a cut entry or for a
+// byte that is not a status.
+func TestCommittedTxRecords_WholeOrNotAtAll(t *testing.T) {
 	hash := Hash{0xAB}
-	entry := append(binary.BigEndian.AppendUint64(nil, 7), hash[:]...)
+	key := append(binary.BigEndian.AppendUint64(nil, 7), hash[:]...)
+	entry := append(bytes.Clone(key), byte(statusFailed))
 
 	records, err := CommittedTxRecords(entry)
-	if err != nil || len(records) != 1 || string(records[0].Key) != string(committedTxKey(7, hash)) {
+	if err != nil || len(records) != 1 || string(records[0].Key) != string(committedTxKey(7, hash)) ||
+		!bytes.Equal(records[0].Value, []byte{byte(statusFailed)}) {
 		t.Fatalf("got %+v, %v", records, err)
+	}
+
+	for status := range 256 {
+		valid := status >= int(statusRefused) && status <= int(statusEntrusted)
+		if _, err := CommittedTxRecords(append(bytes.Clone(entry), append(bytes.Clone(key), byte(status))...)); (err == nil) != valid {
+			t.Errorf("status %d: %v", status, err)
+		}
 	}
 
 	if _, err := CommittedTxRecords(entry[:len(entry)-1]); err == nil {

@@ -41,6 +41,7 @@ type crashWorld struct {
 	versions  map[Hash]uint64        // versions tracks the version the next transaction must cite, per object
 	rounds    [][]scenarioVertex     // rounds holds the vertices of each round, in producer order
 	txs       map[[2]int][]byte      // txs maps (round, producer index) to the attested transaction it carries
+	reasons   map[Hash]FailReason    // reasons maps each transaction meant to fail to its reason
 	params    FeeParams              // params are the governed fee parameters every node runs
 	coins     map[Hash]testValidator // coins maps each genesis coin to its owner
 }
@@ -61,6 +62,7 @@ func newCrashWorld(t *testing.T) *crashWorld {
 		joiner:   newTestValidator(),
 		versions: make(map[Hash]uint64),
 		txs:      make(map[[2]int][]byte),
+		reasons:  make(map[Hash]FailReason),
 		params:   DefaultFeeParams(),
 		coins:    make(map[Hash]testValidator),
 	}
@@ -120,12 +122,29 @@ func (w *crashWorld) scheduleTransactions(t *testing.T) {
 
 	w.pod(6, 0, w.bob, bobGas, undelegateFunc, target[:], nil, crashObject("bob-coin"))
 	w.ops(6, 1, w.bob, bobGas, nil, deleteDomainOp("beta"))
+	w.ops(6, 2, w.alice, aliceGas, nil, deleteDomainOp("nobody's"))
+	w.meantToFail(6, 2, FailOps)
+
+	w.pod(7, 0, w.alice, aliceGas, "nothing", nil, []uint16{0})
+	w.meantToFail(7, 0, FailRevert)
+	w.txs[[2]int{7, 1}] = w.signedATX(7, w.alice, testSystemPod, "touch", nil, nil, aliceGas, []Hash{crashObject("shared")}, nil, w.sharedBody())
 
 	w.txs[[2]int{9, 0}] = genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(w.joiner.privKey, testSystemPod, crashTerms(9)))
 	split(9, 1, "alice-coin", w.alice, aliceGas)
 
 	w.ops(10, 0, w.alice, aliceGas, []Hash{b}, genesis.DeclaredOp{Kind: reparentOp, ObjectID: b[:], TargetKind: keyRootKind, Target: w.alice.pubKey[:]})
 	split(14, 0, "bob-coin", w.bob, bobGas)
+}
+
+// meantToFail records that the transaction placed there must fail for reason.
+func (w *crashWorld) meantToFail(round, producer int, reason FailReason) {
+	tx := types.GetRootAsAttestedTransaction(w.txs[[2]int{round, producer}], 0).Transaction(nil)
+	w.reasons[toHash(tx.HashBytes())] = reason
+}
+
+// sharedBody is alice's replicated object as its holders store it at genesis.
+func (w *crashWorld) sharedBody() []byte {
+	return replicatedBody(crashObject("shared"), w.alice.pubKey, 0, borshBytes("shared"))
 }
 
 // registration builds the joiner's register_validator transaction, carrying a BLS
@@ -156,8 +175,9 @@ func (w *crashWorld) ops(round, producer int, sender testValidator, gas Hash, mu
 }
 
 // signedATX builds a genuinely signed transaction citing the current version of
-// every object it mutates, and advances those versions as its commit will.
-func (w *crashWorld) signedATX(round int, sender testValidator, pod Hash, fn string, args []byte, created []uint16, gas Hash, mutable []Hash, ops []genesis.DeclaredOp) []byte {
+// every object it mutates, and advances those versions as its commit will. attached
+// are the copies of the replicated objects it names.
+func (w *crashWorld) signedATX(round int, sender testValidator, pod Hash, fn string, args []byte, created []uint16, gas Hash, mutable []Hash, ops []genesis.DeclaredOp, attached ...[]byte) []byte {
 	refs := make([]genesis.ObjectRefData, len(mutable))
 	for i, id := range mutable {
 		refs[i] = genesis.ObjectRefData{ID: id, Version: w.versions[id]}
@@ -170,9 +190,9 @@ func (w *crashWorld) signedATX(round int, sender testValidator, pod Hash, fn str
 	sig := ed25519.Sign(sender.privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
-	builder.Finish(genesis.BuildTxTableSponsored(builder, sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], hash, sig, refs, nil, terms, nil, nil, ops))
+	txOff := genesis.BuildTxTableSponsored(builder, sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], hash, sig, refs, nil, terms, nil, nil, ops)
 
-	return genesis.WrapInATX(builder.FinishedBytes())
+	return finishRigATX(builder, txOff, attached, genuineProofs(attached...))
 }
 
 // buildVertices links every round to the whole previous one, so each round is
@@ -204,7 +224,8 @@ func (w *crashWorld) buildVertices(t *testing.T) {
 }
 
 // crashPod stands in for the WASM runtime: it performs the storage writes a coin
-// split performs through the real state layer, and nothing for other calls.
+// split performs through the real state layer, fails for a function that does not
+// exist, and does nothing for other calls.
 type crashPod struct {
 	node *crashNode // node is the node executing the call
 }
@@ -212,7 +233,11 @@ type crashPod struct {
 // Execute applies one attested transaction.
 func (p *crashPod) Execute(atxBytes []byte) error {
 	tx := types.GetRootAsAttestedTransaction(atxBytes, 0).Transaction(nil)
-	if string(tx.FunctionName()) != "split" {
+	switch string(tx.FunctionName()) {
+	case "split":
+	case "nothing":
+		return fmt.Errorf("no such function")
+	default:
 		return nil
 	}
 
@@ -265,7 +290,7 @@ func openCrashNode(t *testing.T, w *crashWorld, dir string) *crashNode {
 	)
 
 	n.st.SetEpochSource(n.dag.LiveEpoch)
-	n.dag.SetFeeSystem(n.st, &w.params, nil)
+	n.dag.SetFeeSystem(n.st, &w.params, func([32]byte, int) []Hash { return nil })
 	n.dag.SetOnObjectDeleted(n.st.DeleteObject)
 	n.dag.SetOnObjectReparented(n.st.ReparentObject)
 
@@ -311,8 +336,9 @@ func (w *crashWorld) liveValidators(db *storage.Storage) *ValidatorSet {
 	return vs
 }
 
-// seedLedger writes the genesis ledger: the coins, three plain objects of
-// alice's with their deposits, and the supply counters that account for both.
+// seedLedger writes the genesis ledger: the coins, three singletons of alice's with
+// their deposits, a replicated object of hers without one, and the supply counters
+// that account for them.
 func (n *crashNode) seedLedger() {
 	for id, owner := range n.world.coins {
 		n.st.SetObject(buildTestCoinObject(id, crashCoin, owner.pubKey, 0))
@@ -325,6 +351,9 @@ func (n *crashNode) seedLedger() {
 		n.st.SetObject(buildTestCoinObject(crashObject(name), 0, n.world.alice.pubKey, 0))
 		n.dag.TrackObject(crashObject(name), 0, 0, deposit, keyRootKind, n.world.alice.pubKey)
 	}
+
+	n.st.SetObject(n.world.sharedBody())
+	n.dag.TrackObject(crashObject("shared"), 0, 3, 0, keyRootKind, n.world.alice.pubKey)
 
 	coins := uint64(len(n.world.coins)) * crashCoin
 	n.st.SetCoinsTotal(coins)

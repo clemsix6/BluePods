@@ -89,7 +89,8 @@ func runUninterrupted(t *testing.T, w *crashWorld, dir string) (complete map[uin
 		n.commit(func() { complete[n.dag.lastCommitted] = n.committedState(t) })
 	}
 
-	n.requireEveryTransactionSucceeded(t)
+	n.requireExpectedVerdicts(t)
+	requireEveryStatus(t, complete)
 	n.requireSupplyBalances(t)
 	final = n.fullState(t)
 	n.close(t)
@@ -142,17 +143,38 @@ func (n *crashNode) catchUp() {
 	}
 }
 
-// requireEveryTransactionSucceeded guards the history itself: a rejected
-// transaction would leave its writes out of the test without saying so.
-func (n *crashNode) requireEveryTransactionSucceeded(t *testing.T) {
+// requireEveryStatus guards the history too: it must remember a transaction of each
+// status, or a crash around the missing one would go untested.
+func requireEveryStatus(t *testing.T, complete map[uint64]map[string]string) {
+	t.Helper()
+
+	seen := make(map[txStatus]bool)
+	for _, state := range complete {
+		for key, value := range state {
+			if strings.HasPrefix(key, string(committedTxPrefix)) {
+				seen[txStatus(value[0])] = true
+			}
+		}
+	}
+
+	for status := statusRefused; status <= statusEntrusted; status++ {
+		if !seen[status] {
+			t.Errorf("no transaction of the history is %s", status)
+		}
+	}
+}
+
+// requireExpectedVerdicts guards the history itself: a transaction rejected by
+// accident would leave its writes out of the test without saying so.
+func (n *crashNode) requireExpectedVerdicts(t *testing.T) {
 	t.Helper()
 
 	committed := 0
 	for len(n.dag.committed) > 0 {
 		tx := <-n.dag.committed
 		committed++
-		if !tx.Success {
-			t.Errorf("transaction %q rejected: reason %v", tx.Function, tx.Reason)
+		if want := n.world.reasons[tx.Hash]; tx.Reason != want {
+			t.Errorf("transaction %q ends with reason %v, want %v", tx.Function, tx.Reason, want)
 		}
 	}
 	if committed != len(n.world.txs) {

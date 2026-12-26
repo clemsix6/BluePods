@@ -9,11 +9,11 @@ import (
 
 // verdictLine builds a fabricated transaction verdict event line, a success when
 // reason is empty.
-func verdictLine(t *testing.T, tx, vertex, reason string) []byte {
+func verdictLine(t *testing.T, tx, vertex, reason, status string) []byte {
 	t.Helper()
 
 	return eventLine(t, events.EvTxCommitted, map[string]any{
-		"tx": tx, "vertex": vertex, "round": 7, "success": reason == "", "reason": reason,
+		"tx": tx, "vertex": vertex, "round": 7, "success": reason == "", "reason": reason, "status": status,
 	})
 }
 
@@ -34,31 +34,39 @@ func nodeWithEvents(t *testing.T, index int, lines ...[]byte) *Node {
 // TestCheckSameVerdicts covers what nodes may legitimately publish differently, and
 // the two ways a transaction ends up applied at another place in the order.
 func TestCheckSameVerdicts(t *testing.T) {
-	restarted := nodeWithEvents(t, 0, verdictLine(t, "t1", "aa", ""))
+	restarted := nodeWithEvents(t, 0, verdictLine(t, "t1", "aa", "", "entrusted"))
 	restarted.Journal().NewSegment()
-	if err := restarted.Journal().Append(verdictLine(t, "t1", "aa", "duplicate")); err != nil {
+	if err := restarted.Journal().Append(verdictLine(t, "t1", "aa", "duplicate", "")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 
-	reference := nodeWithEvents(t, 1, verdictLine(t, "t1", "aa", ""), verdictLine(t, "t1", "bb", "duplicate"))
+	reference := nodeWithEvents(t, 1, verdictLine(t, "t1", "aa", "", "entrusted"), verdictLine(t, "t1", "bb", "duplicate", ""))
 
 	for name, tc := range map[string]struct {
 		nodes []*Node // nodes are the cluster's journals
 		want  string  // want is the expected violation, empty for none
 	}{
 		"the same verdicts, one node joining late": {nodes: []*Node{
-			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "bb", "duplicate")), nil,
+			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "bb", "duplicate", "")), nil,
 		}},
 		"only the holders see the pod fail": {nodes: []*Node{
-			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "aa", "execution_error")),
+			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "aa", "execution_error", "entrusted")),
 		}},
 		"a crashed node commits its last round again": {nodes: []*Node{restarted, reference}},
 		"a node missed the first appearance": {nodes: []*Node{
-			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "bb", "")),
-		}, want: `t1 in vertex bb is "duplicate" on node 1 and "accepted" on node 2`},
+			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "bb", "", "entrusted")),
+		}, want: `t1 in vertex bb is "duplicate" on node 1 and "entrusted" on node 2`},
 		"a node refuses what another accepts": {nodes: []*Node{
-			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "aa", "version_conflict")),
-		}, want: `t1 in vertex aa is "accepted" on node 1 and "version_conflict" on node 2`},
+			reference, nodeWithEvents(t, 2, verdictLine(t, "t1", "aa", "version_conflict", "refused")),
+		}, want: `t1 in vertex aa is "entrusted" on node 1 and "refused: version_conflict" on node 2`},
+		"a call every node runs fails on one of them": {nodes: []*Node{
+			nodeWithEvents(t, 1, verdictLine(t, "t2", "aa", "", "succeeded")),
+			nodeWithEvents(t, 2, verdictLine(t, "t2", "aa", "execution_error", "failed")),
+		}, want: `t2 in vertex aa is "succeeded" on node 1 and "failed: execution_error" on node 2`},
+		"two nodes refuse for different reasons": {nodes: []*Node{
+			nodeWithEvents(t, 1, verdictLine(t, "t2", "aa", "ownership", "refused")),
+			nodeWithEvents(t, 2, verdictLine(t, "t2", "aa", "fee_rejected", "refused")),
+		}, want: `t2 in vertex aa is "refused: ownership" on node 1 and "refused: fee_rejected" on node 2`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := checkSameVerdicts(tc.nodes)

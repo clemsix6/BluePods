@@ -239,9 +239,9 @@ unparsable JSON line), convergence (all alive nodes reach the same committed
 round and the same state fingerprint, polled with a bounded wait for
 laggards), zero rollback (anchor rounds strictly increase within a process
 segment; a round committed twice never carries two different anchors), same
-verdicts (every node decides each appearance of a transaction alike: accepted in
-the same vertex, refused elsewhere for the same reason; only a pod's own failure
-may differ, since only holders run it), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
+verdicts (every node gives each appearance of a transaction the same `status`, and
+the same `reason` unless the status is `entrusted`: only the holders then know
+whether the pod failed), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
@@ -314,7 +314,7 @@ must be called out in the commit that does it.
 | `consensus.anchor.committed` | round, anchor, producer, vertices |
 | `consensus.round.skipped` | round |
 | `consensus.anchor.fault` | producer, round, claimed, computed |
-| `tx.committed` | tx, vertex, round, success, reason |
+| `tx.committed` | tx, vertex, round, success, reason, status |
 | `tx.executed` | tx, success, error_code |
 | `state.object.created` | object, tx, version, replication, owner |
 | `state.object.updated` | object, tx, version |
@@ -355,6 +355,15 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
 `bls_pop_invalid`, `stake_rejected`.
 
+`tx.committed`'s `status` attribute is what every node knows of the outcome, and what
+every node stores: `refused` before any execution, `succeeded` or `failed` when every
+node ran the call or applied the operations, `entrusted` when only the holders of its
+objects ran it. It is always present, and empty when this appearance leaves nothing to
+remember: a refusal that does not record the hash, or a `duplicate`, which leaves the
+status of the first appearance alone. **Compare `status` between nodes, never
+`success`**: `success` tells what this one node saw, and for an `entrusted`
+transaction a node that did not run the pod publishes a success whatever became of it.
+
 `stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
 `undelegate` the protocol refused, for want of funds or of a known validator for
 instance. Moving stake is all such a transaction does, so it fails whole: no
@@ -363,8 +372,8 @@ stake event is emitted, no object version advances, and only the fee is taken.
 `expired` and `valid_until_too_far` are the verdicts on the transaction's last
 epoch, checked against the epoch of the committing round: already over, or further
 ahead than the network allows. Nothing is charged and the hash is not remembered.
-Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
-before that boundary and `expired` after it. `expired` is final. A transaction
+A replay reads `duplicate` until the end of the transaction's last epoch and `expired`
+after it. The nodes forget the transaction one epoch later. `expired` is final. A transaction
 refused as `valid_until_too_far` can still commit, once its last epoch is near
 enough, so the two carry distinct failure reasons in a status query as well.
 
@@ -405,9 +414,9 @@ ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
 
-`execution_error` is the only failure honest nodes report differently: a node
-that holds none of a transaction's mutable objects never runs the pod and records
-a success. It is also the only one that consumes a version. Every other reason
+`execution_error` is the only failure honest nodes report differently, and only under
+the status `entrusted`: a node that holds none of a transaction's mutable objects never
+runs the pod and publishes a success. It is also the only one that consumes a version. Every other reason
 leaves the objects the transaction named at the version they had.
 
 `ingress.tx.rejected`'s `reason` attribute is one of a fixed set, applied the
