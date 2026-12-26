@@ -144,7 +144,9 @@ Adding a device takes one gesture and no words: the computer shows the hash of i
 
 1. The phone adds the key, waits for the result, and says that it is done.
 2. The owner confirms it on the computer. Only then does the computer ask for the list of the accounts that hold its key, with its proof, at a round later than the confirmation.
-3. **One answer: it is the right one**, since the account of the phone is in the list. Two answers: the computer throws its key away and starts again with another.
+3. **One answer: it is the right one**, since the account of the phone is in the list. Two answers: the computer throws its key away and starts again with another. Once it has accepted an answer, it ignores those that come later.
+
+**The key must be new, made for this request.** One that has already signed is public, and anybody could write false answers for it in advance.
 
 A thief can get in the way, and take nothing. Comparing a short code on both screens would not do: a thief tries guardians until the code is the same. One million tries for six digits.
 
@@ -167,7 +169,7 @@ Somebody opens a game in a browser and plays, with nothing to install. The page 
 - **The app takes everything back whenever it wants** with `set_key`, coins included, even if the browser has erased the key. That is why the key needs no end date. The app offers to take back what has slept for a month.
 - **The entry is written as soon as the app receives the key**, by a `set_key` that keeps the same one. What the person wins there is then safe, even if the app never gave anything. A new phone, with the words alone, finds the accounts of the pages again: they name the account of the app as their guardian.
 
-**Without an app.** The account has no guardian. The day its owner installs the app, the page signs one `set_key` that keeps its key and names the app as the guardian. The game goes on with the same account, now like any other page with an app. Before that day, three things can lose it, and the page has to say so:
+**Without an app.** The account has no guardian. The day its owner installs the app, the page makes a new key for the request, finds in the answer who the guardian is, and names it with one `set_key` on the account it already has, which keeps its key. The game goes on with the same account, now like any other page with an app. Before that day, three things can lose it, and the page has to say so:
 
 - a browser that erases its data, as Safari does after seven days of use without a visit;
 - a malicious script, which can sign that same `set_key` for a thief;
@@ -298,7 +300,7 @@ Can wait, without touching an account that exists:
 - **Thief in the way:** a stolen phone adds and drops keys in every round: the first `set_key` of the guardian applies, even if the thief created the entry just before.
 - **False guardian:** a `set_key` sent by somebody else, on an account with an entry and on one without: refused, free, and no coin of the account moves.
 - **Devices:** a second key spends like the first. A ninth is refused. A device removes itself and no other, and the last key never goes. The first key, taken from the words, is refused once it has dropped itself. After `set_key`, none of the former ones signs. A key added with a false number signs nothing. `add_key` refuses number 3, and number 4 outside an emergency.
-- **False account:** somebody adds the key of a computer, or of a page, to an account of their own, before the phone and after it: the computer sees two answers and changes its key. A node that hides one of them, or answers with a round before the confirmation, is caught.
+- **False account:** somebody adds the key of a computer, or of a page, to an account of their own, before the phone and after it: the computer sees two answers and changes its key, or has already accepted the right one. The page of somebody who has played for a month links with its app, whatever was written about its old key. A node that hides one of them, or answers with a round before the confirmation, is caught.
 - **Guardian:** it can do nothing but `set_key`, for an account that names it and no other. Two accounts that guard each other. A guardian that changed its own key.
 - **Pages:** each line of the table of section 6, accepted and refused, by a call, by an operation and through a sponsor. A coin named by its domain. The app takes an account back with its coins, while the browser still has the key and after it lost it. An account without a guardian names the app, and goes on under the same key.
 - **Node key:** the change takes effect at the same vertex on every node. A vertex that declares the epoch before is judged by its round. Evidence of double signing is still checked when its committee is forgotten. Holders and seats do not move. Peers find the node again under its new certificate. After a departure, the old key registers nothing. A node leaves by itself with its current key, and its former key cannot make it leave. Evidence with a key the member never had is refused, and evidence with a former one counts, for a node that has left as well, until 21 days have passed. An owner without a guardian registers nothing.
