@@ -457,11 +457,15 @@ func (c *Client) Price(objects ...[32]byte) (Price, error)
 func (c *Client) RaisePrice(signed []byte, maxPrice uint64, signers ...Signer) ([]byte, error) // same transaction, same hash; every one who signed signs again
 ```
 
-- The status "in line" with the rounds of work ahead. "Pending" with its reason, `full` or `price`, from the node that carries it.
+- **What an app needs to say it plainly**, in one answer about a transaction:
+  - `in line`: the rounds of work ahead, hence the round it should run in. Paid, nothing left to do: a higher price no longer moves it.
+  - `pending`, reason `price`: the price of the moment, which lets it in if its sender accepts it, and the rounds of work that must run before the price comes down to what they signed, if nobody else sends.
+  - `pending`, reason `full`: the rounds of work that must run before there is a place. The price does not help.
+- Both waits are estimates: others may send meanwhile. The reasons come from a node that carries the transaction, another one says `pending` alone.
 - The answer about an object gains `busyRounds`, zero when no waiting transaction modifies it.
 - The caller gives the maximum price, and 1,000 stands for it otherwise, the normal price: nobody pays more than they asked for. `Price` tells what to ask for on a busy network. The coin must hold the fee at that maximum, so a library that chose a high one would have small coins refused.
 
-- [ ] **Test:** each status, read on a carrier, on another validator and on an observer. An object with a waiting modification says how many rounds, then gives its new content. `RaisePrice` keeps the hash, refuses a lower price, and refuses a sponsored transaction without the signature of the sponsor.
+- [ ] **Test:** each status and its figures, read on a carrier, on another validator and on an observer. Signed again at the price the answer gave, a transaction enters the line at the next turn. With nobody else sending, each estimate is right to the round. An object with a waiting modification says how many rounds, then gives its new content. `RaisePrice` keeps the hash, refuses a lower price, and refuses a sponsored transaction without the signature of the sponsor.
 - [ ] **Test:** more than 40 objects in a price request, an unknown one, one held by all beside a replicated one. A fuzz target for each decoder.
 - [ ] **Run** `go test ./cmd/node ./internal/network ./pkg/client -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `A client knows the price and its place in line`
