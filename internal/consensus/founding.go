@@ -47,12 +47,7 @@ func (d *DAG) startCommittedMembers(founders *ValidatorSet) {
 // with a founder at zero stake, is what the chain made of it: reading the founders
 // again there would bring back stakes whose coins are already in someone's hands.
 func startingLiveSet(db *storage.Storage, founders *ValidatorSet) *ValidatorSet {
-	infos, persisted := loadLiveValidators(db)
-	if !persisted {
-		return founders
-	}
-
-	return newLiveSet(infos)
+	return founders
 }
 
 // newLiveSet builds a live validator set from the validators a storage or a snapshot

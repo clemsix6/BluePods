@@ -109,7 +109,6 @@ func (d *DAG) restoreEpochState() {
 
 	// The committed members drive every boundary's committee freeze, so a node
 	// restarted at any epoch must hold the same set as the rest of the network.
-	d.committedMembers = decodeMemberSet(d.store.loadMetaBytes(committedMembersKey))
 
 	logger.Info("restored epoch state at boot",
 		"epoch", epoch,
