@@ -355,7 +355,9 @@ func encodeCreateObjectArgs(owner [32]byte, replication uint16, metadata []byte)
 	return buf
 }
 
-// buildSignedTx builds a signed raw Transaction (not ATX).
+// buildSignedTx builds a signed raw Transaction (not ATX) that names no gas coin,
+// as a validator's departure may. It still declares a gas budget: the budget bounds
+// what the pod consumes, whoever pays for it.
 // The client submits it through the daemon, which aggregates attestations for any
 // replicated objects before submission; singleton-only transactions are submitted
 // raw and wrapped by the validator.
@@ -372,14 +374,14 @@ func buildSignedTx(
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesWithRefs(
-		pubKey, pod, funcName, args, createdObjectsReplication, 0, nil, mutableRefs, readRefs,
+		pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, mutableRefs, readRefs,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableWithRefs(
-		builder, pubKey, pod, funcName, args, createdObjectsReplication, 0, nil, hash, sig, mutableRefs, readRefs,
+		builder, pubKey, pod, funcName, args, createdObjectsReplication, clientMaxGas, nil, hash, sig, mutableRefs, readRefs,
 	)
 	builder.Finish(txOffset)
 
