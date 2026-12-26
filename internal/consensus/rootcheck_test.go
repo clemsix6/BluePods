@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	"BluePods/internal/index"
@@ -18,8 +19,17 @@ const receiverFrontier = 3
 // stage 1. Only CommittedFrontier is consulted on the production path; the
 // other methods exist to satisfy the seam.
 type anchorIndexer struct {
-	frontier uint64 // frontier is the round CommittedFrontier reports
-	root     Hash   // root is the index root CommittedFrontier reports
+	mu       sync.Mutex // mu guards the pair against the producer's own loops
+	frontier uint64     // frontier is the round CommittedFrontier reports
+	root     Hash       // root is the index root CommittedFrontier reports
+}
+
+// anchor sets the pair CommittedFrontier reports from now on.
+func (a *anchorIndexer) anchor(frontier uint64, root Hash) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.frontier, a.root = frontier, root
 }
 
 func (a *anchorIndexer) BuildFromState(tracker []index.TrackerEntry, domains []index.DomainLeaf, validators []index.ValidatorLeaf) {
@@ -37,7 +47,12 @@ func (a *anchorIndexer) RebuildValidators(entries []index.ValidatorLeaf) {}
 
 func (a *anchorIndexer) SetFrontier(round uint64) {}
 
-func (a *anchorIndexer) CommittedFrontier() (uint64, [32]byte) { return a.frontier, a.root }
+func (a *anchorIndexer) CommittedFrontier() (uint64, [32]byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.frontier, a.root
+}
 
 func (a *anchorIndexer) RootAt(round uint64) ([32]byte, bool) { return [32]byte{}, false }
 
@@ -52,12 +67,11 @@ func newAnchoredVertices(t *testing.T, producer testValidator) func(round, front
 
 	seam := &anchorIndexer{}
 
-	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, producer.privKey, nil)
+	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, producer.privKey, nil, WithIndexer(seam))
 	t.Cleanup(func() { dag.Close() })
-	dag.SetIndexer(seam)
 
 	return func(round, frontier uint64, root Hash, parents []Hash, txs ...[]byte) ([]byte, Hash) {
-		seam.frontier, seam.root = frontier, root
+		seam.anchor(frontier, root)
 
 		data := dag.buildVertex(round, parents, txs)
 
@@ -89,9 +103,9 @@ func newAnchorReceiver(t *testing.T, vs *ValidatorSet, key testValidator, opts .
 	mgr.ApplyEdge([32]byte{0x11}, index.KeyRootKind, [32]byte{0x01})
 	mgr.SetFrontier(receiverFrontier)
 
+	opts = append(opts, WithIndexer(presetIndexer{mgr}))
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, key.privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
-	dag.SetIndexer(mgr)
 
 	root, ok := mgr.RootAt(receiverFrontier)
 	if !ok {
@@ -174,9 +188,8 @@ func TestValidateIndexAnchor_UnverifiableFrontierPasses(t *testing.T) {
 			t.Fatal("round 1 is still retained after 1200 committed rounds: the test no longer covers eviction")
 		}
 
-		receiver := New(newTestStorage(t), vs, nil, testSystemPod, 0, validators[0].privKey, nil)
+		receiver := New(newTestStorage(t), vs, nil, testSystemPod, 0, validators[0].privKey, nil, WithIndexer(presetIndexer{mgr}))
 		t.Cleanup(func() { receiver.Close() })
-		receiver.SetIndexer(mgr)
 
 		if err := receiver.validateIndexAnchor(produce(1300, 1, garbage)); err != nil {
 			t.Fatalf("a frontier older than the retained window must be unverifiable and pass: %v", err)
