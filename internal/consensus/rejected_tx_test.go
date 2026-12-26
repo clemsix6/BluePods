@@ -241,6 +241,11 @@ func TestOwnershipVerdict_NestedObjectRefused(t *testing.T) {
 
 // replicatedBody builds the stored body of an object replicated on three nodes.
 func replicatedBody(id, owner Hash, version uint64, content []byte) []byte {
+	return objectBody(id, owner, version, 3, content)
+}
+
+// objectBody builds the stored body of an object.
+func objectBody(id, owner Hash, version uint64, replication uint16, content []byte) []byte {
 	builder := flatbuffers.NewBuilder(256)
 	idVec := builder.CreateByteVector(id[:])
 	ownerVec := builder.CreateByteVector(owner[:])
@@ -250,7 +255,7 @@ func replicatedBody(id, owner Hash, version uint64, content []byte) []byte {
 	types.ObjectAddId(builder, idVec)
 	types.ObjectAddVersion(builder, version)
 	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, 3)
+	types.ObjectAddReplication(builder, replication)
 	types.ObjectAddContent(builder, contentVec)
 	builder.Finish(types.ObjectEnd(builder))
 
