@@ -52,12 +52,20 @@ func EncodeRegisterValidatorArgs(quicAddr, blsPubkey, blsPoP []byte, rewardCoin 
 
 // DecodeRegisterValidatorArgs decodes register_validator arguments from Borsh
 // format. Returns the QUIC address, the claimed BLS public key, and the proof of
-// possession behind it. Returns empty/nil values if data is malformed; a field
-// absent from the args decodes as nil, and a nil proof is what makes a claimed
-// key unverifiable, hence refused at commit.
-func DecodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP []byte) {
-	quicAddr, blsPubkey, blsPoP, _ = decodeRegisterValidatorArgs(data)
-	return quicAddr, blsPubkey, blsPoP
+// possession behind it. ok is false unless the args are exactly what
+// EncodeRegisterValidatorArgs writes: the three fields, whole, then nothing or a
+// reward coin. An empty key or proof is well-formed, and claims nothing.
+func DecodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP []byte, ok bool) {
+	quicAddr, blsPubkey, blsPoP, rewardCoin := decodeRegisterValidatorArgs(data)
+
+	fields := 4 + len(quicAddr) + 4 + len(blsPubkey) + 4 + len(blsPoP)
+	if rewardCoin != nil {
+		fields += 4 + len(rewardCoin)
+	}
+
+	coinOK := rewardCoin == nil || len(rewardCoin) == 32
+
+	return quicAddr, blsPubkey, blsPoP, blsPoP != nil && coinOK && len(data) == fields
 }
 
 // DecodeRegisterValidatorRewardCoin decodes the optional reward-coin designation

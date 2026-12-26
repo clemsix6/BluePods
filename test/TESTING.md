@@ -328,7 +328,12 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `malformed_shape`, `bls_pop_invalid`.
+`delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+
+`malformed_args` is the verdict on a `register_validator` transaction whose args
+are not a registration's: a length the bytes do not back, a missing field, or
+anything after the reward coin. It is failed whole, like `bls_pop_invalid` below,
+because a validator nobody can reach would still be elected to hold objects.
 
 `bls_pop_invalid` is the verdict on a `register_validator` transaction that
 claims a BLS public key without a valid proof of possession of it. The claim is

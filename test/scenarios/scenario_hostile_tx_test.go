@@ -58,8 +58,9 @@ func TestScenarioHostileTransactions(t *testing.T) {
 
 // testLyingRegistrationArgs submits free registrations whose length prefixes
 // announce more bytes than a u32 offset can address, one field further each time.
-// Every node decodes them at commit, so every node must survive them, agree they
-// failed, and commit an ordinary payment next.
+// Every node decodes them at commit, so every node must survive them, refuse them
+// without admitting a validator that would be elected to hold objects, and commit an
+// ordinary payment next.
 func testLyingRegistrationArgs(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
 	t.Helper()
 
@@ -74,7 +75,15 @@ func testLyingRegistrationArgs(t *testing.T, c *harness.Cluster, cli *client.Cli
 	} {
 		hash := submitHostile(t, c.Node(i%hostileScenarioSize), hostileTx{key: attacker, pod: cli.SystemPod(),
 			fn: "register_validator", args: args, reps: []uint16{0}})
-		requireVerdictAll(stepCtx(t), t, c, hash, false, "execution_error")
+		requireVerdictAll(stepCtx(t), t, c, hash, false, "malformed_args")
+	}
+
+	for i := 0; i < hostileScenarioSize; i++ {
+		validators, err := c.Client(i).Validators()
+		requireNoErr(t, err)
+		if len(validators) != hostileScenarioSize {
+			t.Fatalf("node %d counts %d validators, want %d", i, len(validators), hostileScenarioSize)
+		}
 	}
 
 	if alive := len(c.Alive()); alive != hostileScenarioSize {
