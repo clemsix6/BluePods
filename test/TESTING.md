@@ -393,9 +393,8 @@ elected to hold objects it can never attest.
 
 `validator_leaving` is the verdict on a `register_validator` transaction whose
 sender asked to leave and is not forgotten yet. It is failed whole: the departure
-goes on, and the validator can register again once `stake.released` ended it. A
-registration identical to an earlier one is the same transaction, so its verdict is
-`duplicate`, whatever the state of the departure.
+goes on, and the validator can register again once `stake.released` ended it, with a
+transaction signed anew, since the refused one is recorded like any other.
 
 `proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
 more copies or proofs than the transaction has references, or attached objects that

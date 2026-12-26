@@ -274,9 +274,7 @@ func requireLeaverRefusals(t *testing.T, c *harness.Cluster, cli *client.Client,
 	requireNoErr(t, err)
 	requireVerdictAll(stepCtx(t), t, c, hash, false, "stake_rejected")
 
-	// Another address than its own: its first registration byte for byte is the same
-	// transaction, which every node skips as a duplicate before reading it.
-	requireNoErr(t, validator.RegisterValidator(cli, c.Node(2).QUICAddr, [32]byte{}))
+	requireNoErr(t, validator.RegisterValidator(cli, c.Node(1).QUICAddr, [32]byte{}))
 	for _, n := range c.Alive() {
 		_, err := n.WaitEvent(stepCtx(t), "tx.committed",
 			harness.Attr("success", false), harness.Attr("reason", "validator_leaving"))
