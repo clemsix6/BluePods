@@ -170,13 +170,13 @@ func TestCheckRollbackDetectsDifferentBatches(t *testing.T) {
 
 // TestCheckRollbackToleratesBatchCutByCrash asserts the first round a node decides
 // again after a restart may apply fewer vertices, since the crash can have cut its
-// batch, while the rounds after it get no such tolerance.
+// batch, but never more, and that the rounds after it get no such tolerance.
 func TestCheckRollbackToleratesBatchCutByCrash(t *testing.T) {
-	restartedWith := func(next int) []*Node {
+	restartedWith := func(redecided, next int) []*Node {
 		peer := nodeWithEvents(t, 0, batchLine(t, 5, "aaaa", 5), batchLine(t, 6, "bbbb", 5))
 		crashed := nodeWithEvents(t, 1, batchLine(t, 4, "9999", 5))
 		crashed.Journal().NewSegment()
-		for _, line := range [][]byte{batchLine(t, 5, "aaaa", 2), batchLine(t, 6, "bbbb", next)} {
+		for _, line := range [][]byte{batchLine(t, 5, "aaaa", redecided), batchLine(t, 6, "bbbb", next)} {
 			if err := crashed.Journal().Append(line); err != nil {
 				t.Fatalf("append: %v", err)
 			}
@@ -185,10 +185,13 @@ func TestCheckRollbackToleratesBatchCutByCrash(t *testing.T) {
 		return []*Node{crashed, peer}
 	}
 
-	if err := checkRollback(restartedWith(5)); err != nil {
+	if err := checkRollback(restartedWith(2, 5)); err != nil {
 		t.Fatalf("batch cut by a crash flagged: %v", err)
 	}
-	if err := checkRollback(restartedWith(4)); err == nil {
+	if err := checkRollback(restartedWith(6, 5)); err == nil {
+		t.Fatal("expected a violation for a batch that grew across a crash")
+	}
+	if err := checkRollback(restartedWith(2, 4)); err == nil {
 		t.Fatal("expected a violation for a different batch on a round the crash did not touch")
 	}
 }

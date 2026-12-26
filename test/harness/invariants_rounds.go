@@ -116,8 +116,8 @@ func parseDecision(e Event) (d roundDecision, ok bool) {
 // confront checks a decision against the first one recorded for its round, then
 // records it if it is the first. The vertex count matters beside the anchor: two
 // nodes that committed the same anchor over different histories apply different
-// batches, which betrays an earlier fork even when both name the same anchor. A
-// decision cut by a crash is not compared on it.
+// batches, which betrays an earlier fork even when both name the same anchor. Only
+// a decision a crash may have cut short is allowed a smaller batch.
 func confront(decided map[uint64]roundDecision, d roundDecision) error {
 	first, seen := decided[d.round]
 	if !seen || (first.partial && !d.partial) {
@@ -132,12 +132,18 @@ func confront(decided map[uint64]roundDecision, d roundDecision) error {
 			d.round, first.anchor, first.node, d.anchor, d.node)
 	}
 
-	if first.vertices != d.vertices && !first.partial && !d.partial {
+	if first.vertices != d.vertices && !cutShort(first, d) && !cutShort(d, first) {
 		return fmt.Errorf("round %d committed the same anchor over different histories: %d vertices on node %d, %d on node %d",
 			d.round, first.vertices, first.node, d.vertices, d.node)
 	}
 
 	return nil
+}
+
+// cutShort reports whether a crash explains d applying fewer vertices than other:
+// the vertices applied before the crash are not applied again.
+func cutShort(d, other roundDecision) bool {
+	return d.partial && d.vertices < other.vertices
 }
 
 // attrUint64 converts an event attribute (a JSON-decoded float64) to uint64.
