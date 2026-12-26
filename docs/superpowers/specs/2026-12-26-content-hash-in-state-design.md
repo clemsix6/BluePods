@@ -121,7 +121,7 @@ Simulated with 100 validators, 100 calls per second and 19 copies. A call is set
 
 If every validator already works at its limit, replacements wait for room, and the slowest call takes about twice as long with 20 stopped, two and a half times with 33 (calculated). At 50 ms per round, half of these times. Only the calls sent in the second or two around the outage are slowed. On a quiet network, dead validators are found out one after the other, and the slowest call took 56 rounds. Thirty-three is the most that consensus itself survives.
 
-**When a third of the validators are stopped, every node runs every call.** The network then holds 134 to 203 calls on objects per second, instead of 580 to 860 in normal times (computed from the gas of a round). That stays above the 100 aimed at.
+**When a third of the validators are stopped, every node runs every call.** At 75 ms per round, the network then holds about 190 calls on objects per second instead of 580 (computed from the gas of a round). That stays above the 100 aimed at.
 
 ### How solid it is
 
@@ -151,7 +151,7 @@ A game needs the next move before the previous one is settled. The next player g
 
 - **It enters only if it names the version the object has now**, the one the change being settled gave it. If that change is itself still in line, the version does not exist yet: a node asked for the object says that it is busy.
 - **The hash of an awaited object is checked in the round that settles it.** If it is not what the sender signed, the transaction leaves the line at once, refused, and the fee is kept, since its sender chose to bet on it. Otherwise it runs once nothing it names is being settled, and there is room for it.
-- **An object it only reads is frozen at the moment it settles**, before the next transaction of the same round, even if the transaction still waits for something else. A later transaction that modifies this object neither waits for it nor makes it fail.
+- **An object it only reads is checked when it settles, and again when the transaction runs.** If it changed in between, the transaction is refused and pays. The owner of that object never waits.
 - **It sees the time of the round that runs it.** An application that sets a deadline must leave a few seconds of margin, since a silent voice can hold the previous change that long.
 
 The gas of a call is counted for its voices, a replacement included.
@@ -206,12 +206,12 @@ What stays: the numbers, the statement in the vertex and its reading before the 
 |---|---|
 | Reference to an object, in a transaction | Gains the content hash, for a replicated object. Signed by the sender |
 | Transaction as carried in a vertex | Loses the proofs and the attestation epoch. Each body is reduced to its kind and its content |
-| Vertex body | The statement: one record per call, in increasing order of number. Number (8 bytes), count (1 byte), then for each object its place in the call (1 byte) and its new hash. Places go up without repeating, or the vertex is refused. A count of zero means that the call failed. At most 4,096 hashes per vertex, a third of its size |
+| Vertex body | The statement: one record per call, in increasing order of number. Number (8 bytes), count (1 byte), then for each object its place in the call (1 byte) and its new hash. Places go up without repeating, or the vertex is refused. A count of zero means that the call failed. At most 4,096 records and 4,096 hashes per vertex, 172 KB at worst, less than half of its size |
 | Leaf of a replicated object | Gains the two dates. The hash is filled again after each change |
 | Tracking entry | Keeps the hash for the whole life of the object, and gains the two dates |
 | Body of a replicated object | Loses the two dates. Those held by all and stake positions keep them |
 | Record of the state | Open calls, validators set aside, known pods |
-| Validator member and registration | Lose the BLS key and its proof of possession |
+| Validator member, its leaf, and registration | Lose the BLS key and its proof of possession |
 | Messages | The requests for object signatures go. One request for the inputs of open calls |
 
 The vertex header does not change. Two other designs touch the same formats, and each one changes only once for all of them: the leaf, the tracking entry and the member with the draw, the transaction with the maximum price of the line.
