@@ -111,13 +111,13 @@ func TestDecodeGetValidatorsResp_CountIsNotBelieved(t *testing.T) {
 	}
 }
 
-// fillBudget opens a request that holds the whole byte budget of the test's IP: the
-// buffer doubles as bytes arrive, so just over half of them are enough.
+// fillBudget opens a request that holds the byte budget of the test's IP but for one byte,
+// the one missing for the request to be whole.
 func fillBudget(t *testing.T, conn *quic.Conn) *quic.Stream {
 	t.Helper()
 
 	holder := openClientStream(t, conn)
-	if _, err := holder.Write(announce(maxClientPendingBytesPerIP, make([]byte, maxClientPendingBytesPerIP/2+1))); err != nil {
+	if _, err := holder.Write(announce(maxClientPendingBytesPerIP, make([]byte, maxClientPendingBytesPerIP-1))); err != nil {
 		t.Fatalf("fill the budget: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -162,9 +162,9 @@ func TestClientStream_OverBudget(t *testing.T) {
 		t.Fatalf("the sender learned of the refusal after %v", waited)
 	}
 
-	for range clientRateBurst / 2 {
+	for range int(testClientLimits.rateBurst) / 2 {
 		refused := openClientStream(t, conn)
-		refused.Write(announce(2, nil))
+		refused.Write(announce(3, []byte("xx")))
 		if _, err := io.ReadAll(refused); err != nil {
 			t.Fatalf("over-budget request was left waiting for its body: %v", err)
 		}
@@ -194,35 +194,50 @@ func TestClientStream_RefusalsKeepTheConnectionUsable(t *testing.T) {
 	}
 }
 
-// TestClientConn_CutUploadLeavesNothing checks a client that disconnects in the middle
-// of an upload leaves nothing counted against its IP.
-func TestClientConn_CutUploadLeavesNothing(t *testing.T) {
-	n, conn := serveClient(t, func(data []byte) []byte { return data })
+// openIn returns how many things a gate counts as open, all IPs together.
+func openIn(g *clientGate) (total int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 
-	held := func() (total int) {
-		n.clientGate.mu.Lock()
-		defer n.clientGate.mu.Unlock()
-
-		for _, s := range n.clientGate.scopes {
-			total += s.conns + s.streams + s.pendingBytes
-		}
-
-		return total
+	for _, s := range g.scopes {
+		total += s.conns + s.streams + s.arrivals + s.pendingBytes
 	}
 
-	if _, err := openClientStream(t, conn).Write(announce(100, []byte("half"))); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if held() == 0 {
-		t.Fatal("the upload never reached the gate")
-	}
+	return total
+}
 
-	conn.CloseWithError(0, "")
-	for deadline := time.Now().Add(framingTestTimeout); held() != 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("something is still counted against an IP nothing is open from")
-		}
+// TestCutUpload_LeavesNothing checks a request cut in the middle leaves nothing counted
+// against its IP, whether it is abandoned or its connection ends.
+func TestCutUpload_LeavesNothing(t *testing.T) {
+	n, client := serveClient(t, func(data []byte) []byte { return data })
+	_, guest := join(t, n)
+
+	for name, tc := range map[string]struct {
+		gate *clientGate // gate is the one that counts the sender
+		conn *quic.Conn  // conn is the connection of the sender
+	}{
+		"client": {n.clientGate, client},
+		"guest":  {n.guestGate, guest.conn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := openIn(tc.gate)
+			cut := func() *quic.Stream {
+				stream := openClientStream(t, tc.conn)
+				if _, err := stream.Write(announce(100, []byte("half"))); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				waitFor(t, "the request is counted", func() bool { return openIn(tc.gate) > before })
+
+				return stream
+			}
+
+			cut().CancelWrite(streamAbortCode)
+			waitFor(t, "nothing is left of an abandoned request", func() bool { return openIn(tc.gate) == before })
+
+			cut()
+			tc.conn.CloseWithError(0, "")
+			waitFor(t, "nothing is left of a closed connection", func() bool { return openIn(tc.gate) == 0 })
+		})
 	}
 }
 
@@ -268,6 +283,13 @@ func serveClient(t *testing.T, handler func([]byte) []byte) (*Node, *quic.Conn) 
 	}
 	t.Cleanup(func() { n.Close() })
 
+	return n, connectClient(t, n)
+}
+
+// connectClient connects to a node without a certificate, as an anonymous client does.
+func connectClient(t *testing.T, n *Node) *quic.Conn {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(context.Background(), framingTestTimeout)
 	defer cancel()
 
@@ -277,7 +299,7 @@ func serveClient(t *testing.T, handler func([]byte) []byte) (*Node, *quic.Conn) 
 	}
 	t.Cleanup(func() { conn.CloseWithError(0, "") })
 
-	return n, conn
+	return conn
 }
 
 // openClientStream opens a request stream bounded by the test timeout.

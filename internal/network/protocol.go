@@ -2,6 +2,7 @@ package network
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -14,8 +15,9 @@ const (
 	lengthPrefixSize = 4
 
 	// firstReadSize is the memory reserved for a message before any of its body has
-	// arrived. It holds an ordinary vertex or request, which is then read in one pass.
-	firstReadSize = 16 << 10
+	// arrived, about what one packet carries. Nothing counts it, and whoever opens many
+	// streams gets it for each.
+	firstReadSize = 1 << 10
 )
 
 // writeMessage writes a length-prefixed message to the writer.
@@ -69,30 +71,37 @@ func readLength(r io.Reader) (int, error) {
 
 // readPayload reads the length bytes a message announced. The announcement alone
 // reserves almost nothing: the buffer at most doubles what has already arrived, so
-// a sender holds this node's memory only by sending as much itself. reserve is told
-// each time how many more bytes the buffer is about to occupy, and may refuse them.
+// a sender holds this node's memory only by sending as much itself. count is told each
+// time how many more bytes have arrived, and may refuse them.
 //
 // The result has no spare capacity. Go bounds a slice expression by capacity, not
 // by length, so a decoder following a bad offset could otherwise read the bytes
 // left behind the message instead of failing.
-func readPayload(r io.Reader, length int, reserve func(size int) error) ([]byte, error) {
+func readPayload(r io.Reader, length int, count func(size int) error) ([]byte, error) {
 	data := []byte{}
 
 	for len(data) < length {
-		received := len(data)
-		room := min(max(received, firstReadSize), length-received)
+		if len(data) == cap(data) {
+			room := min(max(len(data), firstReadSize), length-len(data))
+			data = append(make([]byte, 0, len(data)+room), data...)
+		}
 
-		if err := reserve(room); err != nil {
+		arrived, readErr := r.Read(data[len(data):cap(data)])
+		data = data[:len(data)+arrived]
+
+		if err := count(arrived); err != nil {
 			return nil, err
 		}
 
-		data = append(data, make([]byte, room)...)
-		if _, err := io.ReadFull(r, data[received:]); err != nil {
-			return nil, fmt.Errorf("read payload:\n%w", err)
+		if errors.Is(readErr, io.EOF) {
+			readErr = io.ErrUnexpectedEOF
+		}
+		if readErr != nil && len(data) < length {
+			return nil, fmt.Errorf("read payload:\n%w", readErr)
 		}
 	}
 
-	return data[:length:length], nil
+	return data, nil
 }
 
 // unmetered accepts every byte: the answer to a request of this node is one it waits for.

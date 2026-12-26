@@ -1,11 +1,13 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/rand"
 	"net"
 	"sync"
@@ -53,6 +55,7 @@ type Config struct {
 	PrivateKey     ed25519.PrivateKey // PrivateKey is the node's ed25519 private key
 	ListenAddr     string             // ListenAddr is the address to listen on (e.g., ":9000")
 	ReconnectDelay time.Duration      // ReconnectDelay is the initial delay between reconnection attempts
+	ClientsPerIP   int                // ClientsPerIP is how many clients without a certificate one IP may have connected, 0 for the default
 }
 
 // Node represents a network node that can accept and initiate connections.
@@ -69,8 +72,8 @@ type Node struct {
 	peers   map[string][]*Peer // peers maps public key hex to the live connections with that peer, oldest first
 	peersMu sync.RWMutex       // peersMu protects peers map
 
-	knownAddrs   map[string]string // knownAddrs maps public key hex to address (for reconnection)
-	knownAddrsMu sync.RWMutex      // knownAddrsMu protects knownAddrs map
+	knownAddrs   map[string]*knownAddr // knownAddrs maps public key hex to where the peer is dialed when it is lost
+	knownAddrsMu sync.Mutex            // knownAddrsMu protects knownAddrs map
 
 	reconnectDelay time.Duration // reconnectDelay is the initial reconnection delay
 
@@ -89,9 +92,11 @@ type Node struct {
 
 	clientGate *clientGate // clientGate enforces the limits of the clients without a certificate
 	guestGate  *clientGate // guestGate enforces the limits of the guests
-	admitMu    sync.Mutex  // admitMu lets one incoming peer in at a time, so that each is counted
+	maxGuests  int         // maxGuests caps the guests connected at once
+	admitMu    sync.Mutex  // admitMu lets one peer in at a time, so that each is counted
 
-	messageTimeout time.Duration // messageTimeout bounds how long a message may take to arrive
+	messageTimeout  time.Duration // messageTimeout bounds how long a message may take to arrive
+	responseTimeout time.Duration // responseTimeout bounds how long a peer may take to read a response
 
 	ctx    context.Context    // ctx is the node's context
 	cancel context.CancelFunc // cancel cancels the node's context
@@ -166,22 +171,24 @@ func NewNode(cfg Config) (*Node, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Node{
-		privateKey:     cfg.PrivateKey,
-		publicKey:      cfg.PrivateKey.Public().(ed25519.PublicKey),
-		listenAddr:     cfg.ListenAddr,
-		tlsConfig:      tlsConfig,
-		quicConfig:     quicConfig,
-		transport:      transport,
-		peers:          make(map[string][]*Peer),
-		knownAddrs:     make(map[string]string),
-		reconnectDelay: reconnectDelay,
-		dedup:          NewDedup(),
-		blocklist:      newBlocklist(),
-		clientGate:     newClientGate(clientLimits),
-		guestGate:      newClientGate(guestLimits),
-		messageTimeout: defaultMessageTimeout,
-		ctx:            ctx,
-		cancel:         cancel,
+		privateKey:      cfg.PrivateKey,
+		publicKey:       cfg.PrivateKey.Public().(ed25519.PublicKey),
+		listenAddr:      cfg.ListenAddr,
+		tlsConfig:       tlsConfig,
+		quicConfig:      quicConfig,
+		transport:       transport,
+		peers:           make(map[string][]*Peer),
+		knownAddrs:      make(map[string]*knownAddr),
+		reconnectDelay:  reconnectDelay,
+		dedup:           NewDedup(),
+		blocklist:       newBlocklist(),
+		clientGate:      newClientGate(clientLimits(cmp.Or(cfg.ClientsPerIP, defaultClientsPerIP))),
+		guestGate:       newClientGate(guestLimits),
+		maxGuests:       maxGuests,
+		messageTimeout:  defaultMessageTimeout,
+		responseTimeout: defaultResponseTimeout,
+		ctx:             ctx,
+		cancel:          cancel,
 	}, nil
 }
 
@@ -234,18 +241,25 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 
-	peer, err := n.setupPeer(conn, addr, true)
+	pubKey, err := extractPublicKey(conn.ConnectionState().TLS)
 	if err != nil {
 		conn.CloseWithError(1, "setup failed")
+		return nil, fmt.Errorf("extract public key: %w", err)
+	}
+
+	peer, err := n.admitPeer(conn, pubKey, addr, true)
+	if err != nil {
+		conn.CloseWithError(refusedCode, err.Error())
 		return nil, err
 	}
 
 	return peer, nil
 }
 
-// Broadcast sends a message to all connected peers, without waiting for any of them.
+// Broadcast sends a message to every connected validator, and to as many guests as Gossip
+// does, without waiting for any of them.
 func (n *Node) Broadcast(data []byte) {
-	n.fanOut(n.Peers(), data)
+	n.Gossip(data, math.MaxInt)
 }
 
 // fanOut starts sending data to every peer and returns without waiting for any of them.
@@ -261,7 +275,7 @@ func (n *Node) fanOut(peers []*Peer, data []byte) {
 	}
 }
 
-// Gossip starts sending data to fanout validators and fanout guests, drawn at random among
+// Gossip starts sending data to fanout validators and to a few guests, drawn at random among
 // those connected, and returns without waiting. Drawn together, guests would take the place
 // of validators, and enough of them would cut this node off from the network. The error is
 // always nil: a peer that cannot be reached is not one for the caller.
@@ -269,7 +283,7 @@ func (n *Node) Gossip(data []byte, fanout int) error {
 	validators, guests := n.rankedPeers()
 
 	n.fanOut(selectRandomPeers(validators, fanout), data)
-	n.fanOut(selectRandomPeers(guests, fanout), data)
+	n.fanOut(selectRandomPeers(guests, min(fanout, maxGuestsPerMessage)), data)
 
 	return nil
 }
@@ -388,9 +402,9 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 		return
 	}
 
-	peer, err := n.admitPeer(conn, pubKey)
+	peer, err := n.admitPeer(conn, pubKey, conn.RemoteAddr().String(), false)
 	if err != nil {
-		conn.CloseWithError(2, err.Error())
+		conn.CloseWithError(refusedCode, err.Error())
 		return
 	}
 
@@ -399,14 +413,7 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 
 // setupPeer creates a Peer from a QUIC connection. dialed says whether this node opened
 // it.
-func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, error) {
-	tlsState := conn.ConnectionState().TLS
-
-	pubKey, err := extractPublicKey(tlsState)
-	if err != nil {
-		return nil, fmt.Errorf("extract public key: %w", err)
-	}
-
+func (n *Node) setupPeer(conn *quic.Conn, pubKey ed25519.PublicKey, addr string, dialed bool) *Peer {
 	keyHex := hex.EncodeToString(pubKey)
 
 	peer := &Peer{
@@ -416,6 +423,7 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, erro
 		dialed:    dialed,
 		node:      n,
 		sendSlot:  make(chan struct{}, 1),
+		since:     time.Now(),
 	}
 
 	if found, peerCount := n.addLink(keyHex, peer); found {
@@ -433,7 +441,7 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, erro
 		peer.receiveLoop()
 	}()
 
-	return peer, nil
+	return peer
 }
 
 // handlePeerDisconnect handles the end of a connection with a peer. The peer itself is
@@ -451,65 +459,15 @@ func (n *Node) handlePeerDisconnect(p *Peer) {
 
 	n.callOnDisconnect(p)
 
-	if !n.isWorthDialing(p) {
+	if !n.beginSearch(p) {
 		return
 	}
 
-	// Schedule reconnection
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
 		n.reconnectPeer(p.publicKey)
 	}()
-}
-
-// reconnectPeer attempts to reconnect to a peer with exponential backoff. A validator is
-// looked for until it returns, any other peer a limited number of times.
-func (n *Node) reconnectPeer(pubKey ed25519.PublicKey) {
-	keyHex := hex.EncodeToString(pubKey)
-	delay := n.reconnectDelay
-
-	for attempt := 0; ; attempt++ {
-		if attempt >= maxGuestRedials && !n.isValidator(pubKey) {
-			n.forgetAddr(keyHex)
-			return
-		}
-
-		select {
-		case <-n.ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-
-		n.knownAddrsMu.RLock()
-		addr, ok := n.knownAddrs[keyHex]
-		n.knownAddrsMu.RUnlock()
-
-		if !ok {
-			return // Peer removed from known addresses
-		}
-
-		// Check if already reconnected
-		n.peersMu.RLock()
-		_, exists := n.peers[keyHex]
-		n.peersMu.RUnlock()
-
-		if exists {
-			return // Already reconnected
-		}
-
-		peer, err := n.Connect(addr)
-		if err == nil {
-			n.callOnConnect(peer)
-			return
-		}
-
-		// Exponential backoff
-		delay = delay * 2
-		if delay > maxReconnectDelay {
-			delay = maxReconnectDelay
-		}
-	}
 }
 
 // callOnConnect calls the onConnect handler if set.

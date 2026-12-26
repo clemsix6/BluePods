@@ -67,8 +67,9 @@ func (n *Node) initState() error {
 // initNetwork initializes the P2P network node.
 func (n *Node) initNetwork() error {
 	netCfg := network.Config{
-		PrivateKey: n.cfg.PrivateKey,
-		ListenAddr: n.cfg.QUICAddress,
+		PrivateKey:   n.cfg.PrivateKey,
+		ListenAddr:   n.cfg.QUICAddress,
+		ClientsPerIP: n.cfg.ClientsPerIP,
 	}
 
 	node, err := network.NewNode(netCfg)

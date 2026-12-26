@@ -636,13 +636,18 @@ Any connection that presents a certificate joins the mesh, because a node must h
 | | Validator | Guest |
 |---|---|---|
 | Who | has a stake, and is registered or holds objects in the current epoch | any other certificate |
-| Gossip and catch-up | served first | served after the validators, never in their place |
-| Connections | never refused | capped in total and per IP |
+| Gossip and catch-up | served first | a few guests per message, never in the place of a validator |
+| Connections | never refused | capped per IP, and for all guests together |
 | Requests | not counted | capped and rate-limited per IP |
+| Messages still arriving | not counted | capped per IP, and for all guests together |
 | Memory held by its messages | capped per connection | capped per IP, and for all guests together |
 | Messages waiting to be sent to it | capped | capped much lower |
 
-A registered validator without stake is a guest: registration is free, so stake is what keeps the rank out of reach of an attacker who makes identities. A message or a request that never finishes arriving is given up after a delay, whoever sends it. A node that loses a peer looks for it again when it is a validator, and gives up on any other after a while.
+A registered validator without stake is a guest: registration is free, so stake is what keeps the rank out of reach of an attacker who makes identities. A message or a request that never finishes arriving is given up after a delay, whoever sends it, and a guest whose messages do not end is disconnected.
+
+What all guests share cannot be taken by a few of them. When every place is held, a new guest takes the one of a guest from the IP that holds the most, so a node stays open to whoever wants to join. The part of the shared memory one IP may use shrinks as the others use theirs, so there is always some left for one more. The guests a node dialed itself are counted like the others, because registering a validator is enough to be dialed.
+
+A node that loses a peer looks for it again when it is a validator, and gives up on any other after a while.
 
 ### QUIC client surface
 

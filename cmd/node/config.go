@@ -62,6 +62,10 @@ type Config struct {
 	// 0 means use default (40).
 	GossipFanout int
 
+	// ClientsPerIP is how many clients one IP may have connected at once; the requests it
+	// may send follow. 0 means use default (16).
+	ClientsPerIP int
+
 	// TransitionGrace is the number of grace rounds after minValidators is reached.
 	// 0 means use default (20).
 	TransitionGrace int
@@ -114,6 +118,7 @@ func parseFlags() (*Config, error) {
 	flag.Uint64Var(&cfg.EpochLength, "epoch-length", 1000, "Rounds per epoch (0 = disabled)")
 	flag.IntVar(&cfg.MaxChurnPerEpoch, "max-churn", 0, "Max validator changes per epoch (0 = unlimited)")
 	flag.IntVar(&cfg.GossipFanout, "gossip-fanout", 0, "Gossip fanout (peers per vertex, 0 = default 40)")
+	flag.IntVar(&cfg.ClientsPerIP, "clients-per-ip", 0, "Clients one IP may have connected at once, its requests counted in proportion (0 = default 16)")
 	flag.IntVar(&cfg.TransitionGrace, "transition-grace", 0, "Grace rounds after minValidators reached (0 = default 20)")
 	flag.IntVar(&cfg.TransitionBuffer, "transition-buffer", 0, "Buffer rounds after grace period (0 = default 10)")
 	flag.BoolVar(&cfg.LogMode, "log", false, "Force line logs instead of the dashboard, even on a terminal")

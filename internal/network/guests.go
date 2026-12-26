@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"slices"
 
 	"github.com/quic-go/quic-go"
 )
@@ -24,16 +25,29 @@ const (
 	// maxGuestStreamsPerIP caps the requests of the guests of one IP served at once.
 	maxGuestStreamsPerIP = 256
 
-	// maxGuestPendingBytesPerIP caps the memory the messages of the guests of one IP may
-	// hold. It takes several messages of the largest size.
+	// maxGuestArrivalsPerIP caps the messages of the guests of one IP still arriving. An
+	// honest guest has few: each message is short, and takes the time of its journey.
+	maxGuestArrivalsPerIP = 2 << 10
+
+	// maxGuestArrivals caps the messages of all guests still arriving. Each holds a
+	// goroutine and an open stream, whatever its size.
+	maxGuestArrivals = 32 << 10
+
+	// maxGuestPendingBytesPerIP caps what the messages in flight of the guests of one IP
+	// may weigh. It takes several messages of the largest size.
 	maxGuestPendingBytesPerIP = 4 * maxMessageSize
 
-	// maxGuestPendingBytes caps the memory the messages of all guests may hold.
+	// maxGuestPendingBytes caps what the messages in flight of all guests may weigh.
 	maxGuestPendingBytes = 1 << 30
 
 	// maxGuestPendingSends caps the messages waiting for one guest. It is far below what a
 	// validator is given: each holds a goroutine, and all guests may stop reading at once.
 	maxGuestPendingSends = 64
+
+	// maxGuestsPerMessage caps the guests a gossiped message is sent to. They share the
+	// line of this node with the validators, for whom the message matters most. A guest
+	// receives what this node skips it for from its other peers, or asks for it.
+	maxGuestsPerMessage = 8
 
 	// guestRateBurst is how many requests the guests of one IP may send at once.
 	guestRateBurst = 512
@@ -41,15 +55,13 @@ const (
 	// guestRatePerSecond is how many requests per second they may keep sending: well above
 	// a client, since a node that joins asks for the vertices it misses.
 	guestRatePerSecond = 256
-
-	// maxGuestRedials is how many times in a row a lost peer that is not a validator is
-	// dialed before it is forgotten.
-	maxGuestRedials = 10
 )
 
 // guestLimits is what the guests are allowed.
 var guestLimits = gateLimits{
 	streamsPerIP:      maxGuestStreamsPerIP,
+	arrivals:          maxGuestArrivals,
+	arrivalsPerIP:     maxGuestArrivalsPerIP,
 	pendingBytes:      maxGuestPendingBytes,
 	pendingBytesPerIP: maxGuestPendingBytesPerIP,
 	rateBurst:         guestRateBurst,
@@ -74,56 +86,102 @@ func (n *Node) isValidator(pubKey ed25519.PublicKey) bool {
 	return fn != nil && fn(pubKey)
 }
 
-// admitPeer makes a peer of an incoming connection. Only a guest can be refused: a
-// validator finds its place however many guests are there.
-func (n *Node) admitPeer(conn *quic.Conn, pubKey ed25519.PublicKey) (*Peer, error) {
+// admitPeer makes a peer of a new connection, whichever side dialed. Only a guest can be
+// refused: a validator finds its place however many guests are there.
+func (n *Node) admitPeer(conn *quic.Conn, pubKey ed25519.PublicKey, addr string, dialed bool) (*Peer, error) {
 	n.admitMu.Lock()
 	defer n.admitMu.Unlock()
 
 	if !n.isValidator(pubKey) {
-		if err := n.checkGuestRoom(clientIP(conn.RemoteAddr()), pubKey); err != nil {
+		if err := n.makeGuestRoom(clientIP(conn.RemoteAddr()), pubKey); err != nil {
 			return nil, err
 		}
 	}
 
-	return n.setupPeer(conn, conn.RemoteAddr().String(), false)
+	return n.setupPeer(conn, pubKey, addr, dialed), nil
 }
 
-// checkGuestRoom reports whether one more guest may come from an IP. The guests are
-// counted among the peers when it matters rather than kept in a counter: one that becomes a
-// validator gives its place back without having to reconnect.
-func (n *Node) checkGuestRoom(ip string, pubKey ed25519.PublicKey) error {
+// makeGuestRoom finds a place for one more guest from an IP, taking it from another guest
+// when none is free. The guests are counted among the peers when it matters rather than
+// kept in a counter: one that becomes a validator gives its place back without having to
+// reconnect. Those this node dialed count too, since registering a validator, which costs
+// little, is enough to be dialed.
+func (n *Node) makeGuestRoom(ip string, pubKey ed25519.PublicKey) error {
 	_, guests := n.rankedPeers()
 
-	var others []string
-	for _, g := range guests {
-		// A new connection takes the place of the previous one with the same peer.
-		if !bytes.Equal(g.publicKey, pubKey) {
-			others = append(others, clientIP(g.conn.RemoteAddr()))
-		}
+	// A new connection takes the place of the previous one with the same peer.
+	guests = slices.DeleteFunc(guests, func(g *Peer) bool { return bytes.Equal(g.publicKey, pubKey) })
+
+	places := make([]guestPlace, len(guests))
+	for i, g := range guests {
+		places[i] = guestPlace{ip: clientIP(g.conn.RemoteAddr()), dialed: g.dialed}
 	}
 
-	return guestRoom(others, ip)
-}
-
-// guestRoom reports whether a guest may come from ip when others, given by IP, are there.
-func guestRoom(others []string, ip string) error {
-	if len(others) >= maxGuests {
-		return &ResourceLimitError{Resource: "guests"}
+	taken, err := placeFor(ip, places, n.maxGuests)
+	if err != nil {
+		return err
 	}
 
-	sameIP := 0
-	for _, other := range others {
-		if other == ip {
-			sameIP++
-		}
-	}
-
-	if sameIP >= maxGuestsPerIP {
-		return &ResourceLimitError{Resource: "guests-per-ip"}
+	if taken >= 0 {
+		n.dropPeer(guests[taken])
 	}
 
 	return nil
+}
+
+// guestPlace is a place held by a guest.
+type guestPlace struct {
+	ip     string // ip is what the guest is counted by
+	dialed bool   // dialed is whether this node opened the connection
+}
+
+// placeFor returns which of the places held a new guest from ip takes, or -1 when one of the
+// total is free. It is one of the IP that holds the most: were a new guest refused instead, a few
+// IPs could take every place once and keep this node closed to whoever wants to join.
+// Among equals, a guest that came by itself goes before one this node dialed, or others
+// could cut this node off from those it chose.
+func placeFor(ip string, held []guestPlace, total int) (taken int, err error) {
+	perIP := make(map[string]int)
+	for _, place := range held {
+		perIP[place.ip]++
+	}
+
+	if perIP[ip] >= maxGuestsPerIP {
+		return 0, &ResourceLimitError{Resource: "guests-per-ip"}
+	}
+
+	if len(held) < total {
+		return -1, nil
+	}
+
+	taken = 0
+	for i, place := range held {
+		more := perIP[place.ip] - perIP[held[taken].ip]
+		if more > 0 || more == 0 && held[taken].dialed && !place.dialed {
+			taken = i
+		}
+	}
+
+	if perIP[held[taken].ip] <= perIP[ip] {
+		return 0, &ResourceLimitError{Resource: "guests"}
+	}
+
+	return taken, nil
+}
+
+// dropPeer closes every connection with a peer and forgets it at once, so that its place is
+// free on return.
+func (n *Node) dropPeer(p *Peer) {
+	n.peersMu.RLock()
+	links := slices.Clone(n.peers[hex.EncodeToString(p.publicKey)])
+	n.peersMu.RUnlock()
+
+	for _, link := range links {
+		// Forgotten before it is closed: the end of the connection is noticed by the
+		// goroutine that reads it, which would then do it in its own time.
+		link.handleDisconnect()
+		link.conn.CloseWithError(refusedCode, "place given to another guest")
+	}
 }
 
 // rankedPeers returns the connected peers, the validators apart from the guests.
@@ -144,37 +202,4 @@ func (n *Node) rankedPeers() (validators, guests []*Peer) {
 	}
 
 	return validators, guests
-}
-
-// rememberAddr keeps the address a peer is dialed at when it is lost.
-func (n *Node) rememberAddr(keyHex, addr string) {
-	n.knownAddrsMu.Lock()
-	n.knownAddrs[keyHex] = addr
-	n.knownAddrsMu.Unlock()
-}
-
-// forgetAddr drops the address of a peer that is no longer dialed.
-func (n *Node) forgetAddr(keyHex string) {
-	n.knownAddrsMu.Lock()
-	delete(n.knownAddrs, keyHex)
-	n.knownAddrsMu.Unlock()
-}
-
-// isWorthDialing reports whether a lost peer is one to look for: a validator, or a peer
-// this node had dialed itself. Looking for every guest would leave one task running for
-// each identity that ever came by.
-func (n *Node) isWorthDialing(p *Peer) bool {
-	keyHex := hex.EncodeToString(p.publicKey)
-
-	n.knownAddrsMu.RLock()
-	_, known := n.knownAddrs[keyHex]
-	n.knownAddrsMu.RUnlock()
-
-	// A guest may have become a validator since it connected.
-	if !known && n.isValidator(p.publicKey) {
-		n.rememberAddr(keyHex, p.address)
-		return true
-	}
-
-	return known
 }

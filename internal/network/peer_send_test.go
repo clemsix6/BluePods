@@ -38,6 +38,9 @@ func TestPeerSendDoesNotBlockOnStalledReceiver(t *testing.T) {
 		t.Fatalf("create receiver: %v", err)
 	}
 
+	// A guest that leaves this many messages unfinished would be turned away.
+	receiver.SetValidatorPredicate(func(ed25519.PublicKey) bool { return true })
+
 	if err := receiver.Start(); err != nil {
 		t.Fatalf("start receiver: %v", err)
 	}

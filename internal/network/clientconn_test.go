@@ -9,10 +9,10 @@ import (
 )
 
 func TestClientGateConnCapRejectsExcess(t *testing.T) {
-	g := newClientGate(clientLimits)
+	g := newClientGate(testClientLimits)
 	ip := "10.0.0.1"
 
-	for i := 0; i < maxClientConnsPerIP; i++ {
+	for i := 0; i < testClientLimits.connsPerIP; i++ {
 		if err := g.admitConn(ip); err != nil {
 			t.Fatalf("admit %d: unexpected error: %v", i, err)
 		}
@@ -44,6 +44,9 @@ func TestClientGateConnCapRejectsExcess(t *testing.T) {
 	}
 }
 
+// testClientLimits is what clients are allowed by default.
+var testClientLimits = clientLimits(defaultClientsPerIP)
+
 // TestClientGateRateLimiterThrottles checks an IP is slowed down once its burst is
 // spent, whether it keeps one connection or opens a new one for each request.
 func TestClientGateRateLimiterThrottles(t *testing.T) {
@@ -51,7 +54,7 @@ func TestClientGateRateLimiterThrottles(t *testing.T) {
 
 	for name, reconnects := range map[string]bool{"one connection": false, "a connection per request": true} {
 		t.Run(name, func(t *testing.T) {
-			g := newClientGate(clientLimits)
+			g := newClientGate(testClientLimits)
 			if !reconnects {
 				if err := g.admitConn(ip); err != nil {
 					t.Fatalf("admit connection: %v", err)
@@ -74,7 +77,7 @@ func TestClientGateRateLimiterThrottles(t *testing.T) {
 				return err
 			}
 
-			for i := range clientRateBurst {
+			for i := range int(testClientLimits.rateBurst) {
 				if err := request(); err != nil {
 					t.Fatalf("burst request %d throttled early: %v", i, err)
 				}
@@ -94,7 +97,7 @@ func TestClientGateRateLimiterThrottles(t *testing.T) {
 }
 
 func TestClientGatePendingBytesCap(t *testing.T) {
-	g := newClientGate(clientLimits)
+	g := newClientGate(testClientLimits)
 	ip := "10.0.0.4"
 
 	if err := g.admitStream(ip, maxClientPendingBytesPerIP); err != nil {
@@ -121,54 +124,99 @@ func TestClientGatePendingBytesCap(t *testing.T) {
 	}
 }
 
-// TestClientGateTotalPendingBytesCap checks the memory all IPs hold together is bounded,
-// and that what one gives back serves the others.
-func TestClientGateTotalPendingBytesCap(t *testing.T) {
-	g := newClientGate(clientLimits)
+// TestGate_SharesItsTotals checks, for the clients and for the guests, that the total is
+// never exceeded, and that as many IPs as would use it up with a fixed cap, each taking all
+// it can, leave room to one more. What is given back serves again.
+func TestGate_SharesItsTotals(t *testing.T) {
+	const piece = 64 << 10
 
-	full := maxClientPendingBytes / maxClientPendingBytesPerIP
-	for i := range full {
-		if err := g.reserveBytes(fmt.Sprint(i), maxClientPendingBytesPerIP); err != nil {
-			t.Fatalf("IP %d: %v", i, err)
-		}
-	}
+	for name, limits := range map[string]gateLimits{"clients": testClientLimits, "guests": guestLimits} {
+		g := newClientGate(limits)
 
-	var limitErr *ResourceLimitError
-	if err := g.reserveBytes("one more", 1); !errors.As(err, &limitErr) || limitErr.Resource != "pending-bytes" {
-		t.Fatalf("one byte above the total: expected pending-bytes error, got %v", err)
-	}
-
-	g.releaseBytes("0", 1)
-	if err := g.reserveBytes("one more", 1); err != nil {
-		t.Fatalf("reserve what another gave back: %v", err)
+		t.Run(name+" bytes", func(t *testing.T) {
+			requireShared(t, limits.pendingBytesPerIP/piece, limits.pendingBytes/piece,
+				func(ip string) bool { return g.reserveBytes(ip, piece) == nil },
+				func(ip string) { g.releaseBytes(ip, piece) })
+		})
+		t.Run(name+" arrivals", func(t *testing.T) {
+			requireShared(t, limits.arrivalsPerIP, limits.arrivals,
+				func(ip string) bool { return g.admitArrival(ip) == nil }, g.endArrival)
+		})
 	}
 }
 
-// TestClientGateForgetsAnIdleIP checks nothing is kept for an IP once its connection
-// and its last request have both ended, whichever ends first, and its allowance is whole
-// again. The arrival of another IP is what clears the ones to forget.
+// requireShared checks a resource of a gate is shared: perIP is what an IP alone may take,
+// total what all may, and take and giveBack move one unit.
+func requireShared(t *testing.T, perIP, total int, take func(ip string) bool, giveBack func(ip string)) {
+	t.Helper()
+
+	takeAll := func(ip string) (held int) {
+		for held <= total && take(ip) {
+			held++
+		}
+
+		return held
+	}
+
+	held := map[string]int{"0": takeAll("0")}
+	if held["0"] != perIP {
+		t.Fatalf("alone, an IP takes %d, want %d", held["0"], perIP)
+	}
+
+	sum := perIP
+	for i := 1; i < total/perIP; i++ {
+		ip := fmt.Sprint(i)
+		held[ip] = takeAll(ip)
+		sum += held[ip]
+	}
+
+	late := takeAll("late")
+	if sum+late > total {
+		t.Fatalf("%d taken in all, more than %d", sum+late, total)
+	}
+	if late == 0 {
+		t.Fatalf("%d IPs leave nothing to one more", len(held))
+	}
+
+	for ip, count := range held {
+		for range count {
+			giveBack(ip)
+		}
+	}
+	if got := late + takeAll("late"); got != perIP {
+		t.Fatalf("alone again, an IP takes %d, want %d", got, perIP)
+	}
+}
+
+// TestClientGateForgetsAnIdleIP checks nothing is kept for an IP once whatever it had open
+// has ended and its allowance is whole again, and not before. The arrival of another IP is
+// what clears the ones to forget.
 func TestClientGateForgetsAnIdleIP(t *testing.T) {
 	const ip = "10.0.0.6"
 
-	endConn := func(g *clientGate) { g.releaseConn(ip) }
-	endStream := func(g *clientGate) { g.releaseBytes(ip, 100); g.releaseStream(ip) }
-
-	for name, ends := range map[string][]func(*clientGate){
-		"request first":    {endStream, endConn},
-		"connection first": {endConn, endStream},
+	for name, open := range map[string]struct {
+		begin func(*clientGate) error // begin opens something from the IP
+		end   func(*clientGate)       // end closes it
+	}{
+		"a connection": {
+			func(g *clientGate) error { return g.admitConn(ip) }, func(g *clientGate) { g.releaseConn(ip) }},
+		"a request": {
+			func(g *clientGate) error { return g.admitStream(ip, 100) }, func(g *clientGate) { g.releaseStream(ip) }},
+		"a message that arrives": {
+			func(g *clientGate) error { return g.admitArrival(ip) }, func(g *clientGate) { g.endArrival(ip) }},
+		"bytes": {
+			func(g *clientGate) error { return g.reserveBytes(ip, 100) }, func(g *clientGate) { g.releaseBytes(ip, 100) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newClientGate(clientLimits)
-			for _, err := range []error{g.admitConn(ip), g.admitStream(ip, 100), g.reserveBytes(ip, 100)} {
-				if err != nil {
-					t.Fatalf("admit: %v", err)
-				}
+			g := newClientGate(testClientLimits)
+			if err := open.begin(g); err != nil {
+				t.Fatalf("open: %v", err)
 			}
 
 			// remembered reports whether the IP is still known that long after
 			// its allowance ran out, once another IP has arrived.
 			remembered := func(since time.Duration) bool {
-				g.sweptAt = time.Now().Add(-clientLimits.refillTime())
+				g.sweptAt = time.Now().Add(-testClientLimits.refillTime())
 				if s := g.scopes[ip]; s != nil {
 					s.tokens, s.lastRefill = 0, time.Now().Add(-since)
 				}
@@ -178,16 +226,15 @@ func TestClientGateForgetsAnIdleIP(t *testing.T) {
 				return g.scopes[ip] != nil
 			}
 
-			ends[0](g)
-			if !remembered(clientLimits.refillTime()) {
+			if !remembered(testClientLimits.refillTime()) {
 				t.Fatal("forgotten while something is still open")
 			}
 
-			ends[1](g)
+			open.end(g)
 			if !remembered(0) {
 				t.Fatal("forgotten with a request still counted against its allowance")
 			}
-			if remembered(clientLimits.refillTime()) {
+			if remembered(testClientLimits.refillTime()) {
 				t.Fatal("still remembered with nothing open and its allowance whole")
 			}
 		})
@@ -218,12 +265,12 @@ func TestClientIP_CountsAnIPv6PrefixAsOne(t *testing.T) {
 }
 
 func TestClientGateStreamCap(t *testing.T) {
-	g := newClientGate(clientLimits)
+	g := newClientGate(testClientLimits)
 	ip := "10.0.0.5"
 
 	// Raise the rate burst out of the way by admitting up to the stream cap;
 	// each admit consumes one token, and the stream cap is below the burst.
-	for i := 0; i < maxClientStreamsPerIP; i++ {
+	for i := 0; i < testClientLimits.streamsPerIP; i++ {
 		if err := g.admitStream(ip, 0); err != nil {
 			t.Fatalf("admit stream %d: %v", i, err)
 		}
@@ -237,5 +284,23 @@ func TestClientGateStreamCap(t *testing.T) {
 	var limitErr *ResourceLimitError
 	if !errors.As(err, &limitErr) || limitErr.Resource != "streams-per-ip" {
 		t.Fatalf("expected streams-per-ip error, got %v", err)
+	}
+}
+
+// TestClientLimits_FollowTheClientsExpected checks an IP may send requests in proportion to
+// the clients it may have connected, and that no setting gives one IP more than all share.
+func TestClientLimits_FollowTheClientsExpected(t *testing.T) {
+	one := clientLimits(1)
+
+	for _, clients := range []int{defaultClientsPerIP, 500, 1 << 20} {
+		limits := clientLimits(clients)
+		if limits.connsPerIP != clients || limits.streamsPerIP != clients*one.streamsPerIP ||
+			limits.rateBurst != float64(clients)*one.rateBurst || limits.ratePerSecond != float64(clients)*one.ratePerSecond {
+			t.Errorf("%d clients per IP: %+v is not %d times %+v", clients, limits, clients, one)
+		}
+
+		if limits.arrivalsPerIP > limits.arrivals || limits.pendingBytesPerIP > limits.pendingBytes {
+			t.Errorf("%d clients per IP: one IP may take more than all share: %+v", clients, limits)
+		}
 	}
 }

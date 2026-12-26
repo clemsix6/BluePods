@@ -35,9 +35,9 @@ const (
 	// and the memory are freed rather than parked on it forever.
 	defaultMessageTimeout = 30 * time.Second
 
-	// responseTimeout bounds how long a peer may take to read a response. It covers
+	// defaultResponseTimeout bounds how long a peer may take to read a response. It covers
 	// the longest one a node asks for, a whole snapshot.
-	responseTimeout = 2 * time.Minute
+	defaultResponseTimeout = 2 * time.Minute
 
 	// streamAbortCode is the QUIC application error code used to abandon one
 	// direction of a stream: CancelWrite (RESET_STREAM) on a send that timed out,
@@ -60,7 +60,8 @@ type Peer struct {
 	closed    atomic.Bool       // closed indicates if the peer is closed
 	sendSlot  chan struct{}     // sendSlot serialises Send, one holder at a time, acquired under the send deadline
 	pending   atomic.Int64      // pending counts the messages sendLater has not finished with
-	held      atomic.Int64      // held is the memory the messages of a validator hold while they arrive and are handled
+	held      atomic.Int64      // held is what the messages in flight of a validator weigh
+	since     time.Time         // since is when the connection was established
 }
 
 // PublicKey returns the remote node's ed25519 public key.
@@ -265,7 +266,14 @@ func (p *Peer) receiveLoop() {
 		}
 
 		uniCount++
-		go p.handleUniStream(stream)
+
+		arrived, err := p.admitArrival()
+		if err != nil {
+			p.turnAway(err)
+			break
+		}
+
+		go p.handleUniStream(stream, arrived)
 	}
 
 	p.handleDisconnect()
@@ -279,23 +287,38 @@ func (p *Peer) acceptBidiStreams(ctx context.Context) {
 			return
 		}
 
-		go p.handleBidiStream(stream)
+		arrived, err := p.admitArrival()
+		if err != nil {
+			p.turnAway(err)
+			return
+		}
+
+		go p.handleBidiStream(stream, arrived)
 	}
 }
 
-// handleBidiStream handles a bidirectional request/response stream. A blocked
+// turnAway closes the connection of a peer that goes past what it is allowed.
+func (p *Peer) turnAway(reason error) {
+	logger.Debug("peer turned away", "peer", p.address, "reason", reason)
+	p.conn.CloseWithError(refusedCode, reason.Error())
+}
+
+// handleBidiStream handles a bidirectional request/response stream. arrived is called
+// once the request is read, or given up. A blocked
 // peer is dropped without reading or responding: the requester simply sees no
 // response and times out, matching how an unreachable peer behaves.
-func (p *Peer) handleBidiStream(stream *quic.Stream) {
+func (p *Peer) handleBidiStream(stream *quic.Stream, arrived func()) {
 	defer releaseStream(stream)
 
 	if p.node.isBlocked(p.publicKey) {
+		arrived()
 		return
 	}
 
 	stream.SetReadDeadline(time.Now().Add(p.node.messageTimeout))
 
 	data, release, err := p.readRequest(stream)
+	arrived()
 	if err != nil {
 		logger.Debug("request abandoned", "peer", p.address, "reason", err)
 		return
@@ -307,11 +330,12 @@ func (p *Peer) handleBidiStream(stream *quic.Stream) {
 		return
 	}
 
-	stream.SetWriteDeadline(time.Now().Add(responseTimeout))
+	stream.SetWriteDeadline(time.Now().Add(p.node.responseTimeout))
 	writeMessage(stream, response)
 }
 
-// handleUniStream reads a message from a unidirectional stream.
+// handleUniStream reads a message from a unidirectional stream, then handles it. arrived
+// is called once nothing more is expected on the stream.
 //
 // The read is bounded by the message timeout: without a deadline, a peer that
 // opens a stream and then never finishes writing parks this goroutine and its
@@ -321,11 +345,11 @@ func (p *Peer) handleBidiStream(stream *quic.Stream) {
 // a stream's slot once its end has been read, and the message is length-prefixed,
 // so nothing here ever reads that end when it arrives after the last byte. Left
 // open, such streams use up the connection's budget and its gossip stops.
-func (p *Peer) handleUniStream(stream *quic.ReceiveStream) {
+func (p *Peer) handleUniStream(stream *quic.ReceiveStream, arrived func()) {
 	stream.SetReadDeadline(time.Now().Add(p.node.messageTimeout))
 
 	data, release, err := p.readGossip(stream)
-	stream.CancelRead(streamAbortCode)
+	p.endGossip(stream, arrived)
 	if err != nil {
 		logger.Debug("stream read error", "peer", p.address, "error", err)
 		return

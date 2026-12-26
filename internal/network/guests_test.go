@@ -54,9 +54,9 @@ func join(t *testing.T, host *Node) (*Node, *Peer) {
 }
 
 // TestGossip_GuestsTakeNoValidatorPlace checks every validator receives every message
-// however many guests are connected, and that guests receive some too.
+// however many guests are connected, and that only a few guests receive each.
 func TestGossip_GuestsTakeNoValidatorPlace(t *testing.T) {
-	const fanout, validators, guests, messages = 3, 3, 30, 50
+	const fanout, validators, guests, messages = 3 * maxGuestsPerMessage, 3, 4 * maxGuestsPerMessage, 50
 
 	source := startTestNode(t)
 	list := knowValidators(source)
@@ -77,7 +77,11 @@ func TestGossip_GuestsTakeNoValidatorPlace(t *testing.T) {
 	}
 
 	waitFor(t, "every validator has every message", func() bool { return toValidators.Load() == validators*messages })
-	waitFor(t, "guests have their own share", func() bool { return toGuests.Load() == fanout*messages })
+	waitFor(t, "guests have their own share", func() bool { return toGuests.Load() == maxGuestsPerMessage*messages })
+	time.Sleep(settleTime)
+	if got := toGuests.Load(); got != maxGuestsPerMessage*messages {
+		t.Fatalf("guests received %d messages, want %d of each", got, maxGuestsPerMessage)
+	}
 }
 
 // TestPeers_ValidatorsComeFirst checks whoever goes through the peers in order asks the
@@ -135,21 +139,64 @@ func TestGuests_AreRefusedPastTheirPlacesValidatorsNever(t *testing.T) {
 	join(t, host)
 }
 
-// TestGuestRoom_CountsAllIPsTogether checks the guests are bounded as a whole too: IPs are
-// cheap.
-func TestGuestRoom_CountsAllIPsTogether(t *testing.T) {
-	others := make([]string, maxGuests)
-	for i := range others {
-		others[i] = fmt.Sprint(i)
+// places returns count places held by guests from each IP.
+func places(count int, dialed bool, ips ...string) (held []guestPlace) {
+	for _, ip := range ips {
+		held = append(held, slices.Repeat([]guestPlace{{ip: ip, dialed: dialed}}, count)...)
 	}
 
-	if err := guestRoom(others[1:], "new"); err != nil {
-		t.Fatalf("the last place is refused: %v", err)
-	}
+	return held
+}
 
-	var limit *ResourceLimitError
-	if err := guestRoom(others, "new"); !errors.As(err, &limit) || limit.Resource != "guests" {
-		t.Fatalf("one guest above the total: %v", err)
+// TestPlaceFor_TheHeaviestIPGivesWay checks who gives its place to a new guest once every
+// place is held.
+func TestPlaceFor_TheHeaviestIPGivesWay(t *testing.T) {
+	var few, many []string
+	for i := range maxGuests {
+		many = append(many, fmt.Sprint(i))
+	}
+	few = many[:maxGuests/maxGuestsPerIP]
+
+	dialedLast := append(places(1, true, many[1:]...), guestPlace{ip: "alone"})
+
+	for name, tc := range map[string]struct {
+		held   []guestPlace // held are the places held
+		from   string       // from is the IP of the new guest
+		taken  string       // taken is the IP that gives a place, empty when none does
+		refuse string       // refuse names the cap that refuses the new guest, empty when it enters
+	}{
+		"a place is free":                    {held: places(1, false, many[1:]...), from: "new"},
+		"a few IPs hold every place":         {held: places(maxGuestsPerIP, false, few...), from: "new", taken: "any"},
+		"every guest has its own IP":         {held: places(1, false, many...), from: "new", taken: "any"},
+		"one that came by itself goes first": {held: dialedLast, from: "new", taken: "alone"},
+		"dialed guests give way too":         {held: places(1, true, many...), from: "new", taken: "any"},
+		"the IP holds as much as any":        {held: places(1, false, many...), from: many[0], refuse: "guests"},
+		"the IP holds all it may":            {held: places(maxGuestsPerIP, false, "full"), from: "full", refuse: "guests-per-ip"},
+		"one IP more than the others": {
+			held: append(places(1, false, many[2:]...), places(2, false, "heavy")...), from: "new", taken: "heavy",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			taken, err := placeFor(tc.from, tc.held, maxGuests)
+
+			var limit *ResourceLimitError
+			if tc.refuse != "" {
+				if !errors.As(err, &limit) || limit.Resource != tc.refuse {
+					t.Fatalf("refused by %v, want %q", err, tc.refuse)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+
+			switch {
+			case (taken < 0) != (tc.taken == ""):
+				t.Fatalf("place taken: %d, want one: %v", taken, tc.taken != "")
+			case taken >= 0 && tc.taken != "any" && tc.held[taken].ip != tc.taken:
+				t.Fatalf("the place is taken from %s, want %s", tc.held[taken].ip, tc.taken)
+			}
+		})
 	}
 }
 
@@ -297,10 +344,10 @@ func TestLostPeer_IsForgottenAfterAWhile(t *testing.T) {
 	list.add(validator)
 
 	known := func(n *Node) bool {
-		host.knownAddrsMu.RLock()
-		defer host.knownAddrsMu.RUnlock()
+		host.knownAddrsMu.Lock()
+		defer host.knownAddrsMu.Unlock()
 
-		return host.knownAddrs[hex.EncodeToString(n.PublicKey())] != ""
+		return host.knownAddrs[hex.EncodeToString(n.PublicKey())] != nil
 	}
 
 	for _, n := range []*Node{guest, validator} {
