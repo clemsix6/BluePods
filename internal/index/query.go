@@ -6,6 +6,11 @@ package index
 // consensus-side cascade walk's own guard.
 const ancestorWalkLimit = 256
 
+// longEnumeration is the number of children from which an enumeration waits its
+// turn. Below it, an answer costs too little for turns to protect anything, and a
+// wallet is never held up by strangers listing large parents.
+const longEnumeration = 1024
+
 // Roots are the four component roots the combined index root commits to,
 // together with that combination. A proved answer carries all four because a
 // proof folds to ONE of them: without the other three a verifier cannot
@@ -24,7 +29,9 @@ type Roots struct {
 // always folds to one of them. Round names the committed frontier that state
 // is anchored at and is meaningful only when Anchored: a client verifies by
 // matching Roots.Combined against a quorum bundle, which exists only for a
-// root some committed frontier recorded.
+// root some committed frontier recorded. Queries answer at the last recorded
+// frontier, so an answer is unanchored only on a node that has recorded none
+// since its trees were built.
 type Anchor struct {
 	Roots    Roots  // Roots are the component roots the answer's proofs fold to
 	Round    uint64 // Round is the committed frontier Roots.Combined is anchored at, when Anchored
@@ -52,7 +59,7 @@ type ChildrenAnswer struct {
 	SubtreeRoot [32]byte   // SubtreeRoot is the proven root of the parent's children subtree, zero when Found is false
 	Found       bool       // Found reports whether the parent currently has any children
 	Proof       Proof      // Proof authenticates SubtreeRoot, or the parent's absence, against Anchor.Roots.Children
-	Children    [][32]byte // Children are the raw child IDs, in no particular order
+	Children    [][32]byte // Children are the raw child IDs, in an order the client must not rely on
 }
 
 // AncestorEdge is one proved hop of an ancestry walk: the raw parent-tree leaf
@@ -88,69 +95,77 @@ type ValidatorAnswer struct {
 }
 
 // ValidatorSet answers with the validator tree's whole leaf set, read
-// atomically with the anchor: a set read apart from its anchor could pair
-// one epoch's members with another epoch's root and authenticate neither.
+// from the same version as the anchor: a set read apart from its anchor could
+// pair one epoch's members with another epoch's root and authenticate neither.
 func (m *Manager) ValidatorSet() ValidatorAnswer {
-	m.treeMu.Lock()
-	defer m.treeMu.Unlock()
+	v := m.published.Load()
 
-	return ValidatorAnswer{Anchor: m.anchor(), Values: m.validator.Values()}
+	return ValidatorAnswer{Anchor: v.anchor, Values: v.validator.Values()}
 }
 
 // ResolveDomain answers a domain lookup with the leaf and its inclusion or
-// absence proof, anchored as one atomic read of the trees and the frontier.
+// absence proof, both from one version.
 func (m *Manager) ResolveDomain(name string) DomainAnswer {
-	m.treeMu.Lock()
-	defer m.treeMu.Unlock()
-
-	value, _ := m.domain.value(name)
+	v := m.published.Load()
+	value, _ := v.domain.value(name)
 
 	return DomainAnswer{
-		Anchor: m.anchor(),
+		Anchor: v.anchor,
 		Value:  value,
-		Proof:  m.domain.Prove(name),
+		Proof:  v.domain.Prove(name),
 	}
 }
 
 // ListChildren answers an enumeration with the parent's proven subtree root
-// and the raw leaves under it, anchored as one atomic read.
+// and the raw leaves under it, both from one version. The commit path never waits
+// for it. A long one waits its turn among the long ones (see Manager.listMu), and
+// reads the version published by then rather than keep an older one alive.
 func (m *Manager) ListChildren(parent [32]byte) ChildrenAnswer {
-	m.treeMu.Lock()
-	defer m.treeMu.Unlock()
+	v := m.published.Load()
+	if v.hierarchy.Children.childrenOf(parent).count < longEnumeration {
+		return v.listChildren(parent)
+	}
 
-	subtreeRoot, found := m.hierarchy.Children.TopLeaf(parent)
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+
+	return m.published.Load().listChildren(parent)
+}
+
+// listChildren enumerates parent's children in this version.
+func (v *version) listChildren(parent [32]byte) ChildrenAnswer {
+	subtreeRoot, found := v.hierarchy.Children.TopLeaf(parent)
 
 	return ChildrenAnswer{
-		Anchor:      m.anchor(),
+		Anchor:      v.anchor,
 		SubtreeRoot: subtreeRoot,
 		Found:       found,
-		Proof:       m.hierarchy.Children.Prove(parent),
-		Children:    m.hierarchy.Children.Children(parent),
+		Proof:       v.hierarchy.Children.Prove(parent),
+		Children:    v.hierarchy.Children.Children(parent),
 	}
 }
 
 // Ancestors answers an ancestry walk from objectID upward, one proof per edge,
-// every edge anchored at the same atomically read frontier — a walk assembled
-// from separate reads could mix two tree states and prove nothing coherent.
+// every edge from one version — a walk assembled from several could mix two
+// tree states and prove nothing coherent.
 func (m *Manager) Ancestors(objectID [32]byte) AncestorAnswer {
-	m.treeMu.Lock()
-	defer m.treeMu.Unlock()
+	v := m.published.Load()
 
-	return AncestorAnswer{Anchor: m.anchor(), Edges: m.walkEdges(objectID)}
+	return AncestorAnswer{Anchor: v.anchor, Edges: walkEdges(&v.hierarchy.Parent, objectID)}
 }
 
-// walkEdges collects the proved edges from child upward, stopping at the first
-// terminal or absent one. Caller holds treeMu.
-func (m *Manager) walkEdges(child [32]byte) []AncestorEdge {
+// walkEdges collects the proved edges of tree from child upward, stopping at the
+// first terminal or absent one.
+func walkEdges(tree *ParentTree, child [32]byte) []AncestorEdge {
 	edges := make([]AncestorEdge, 0, 1)
 
 	current := child
 	for hop := 0; hop < ancestorWalkLimit; hop++ {
-		value, found := m.hierarchy.Parent.value(current)
+		value, found := tree.value(current)
 		edges = append(edges, AncestorEdge{
 			ChildID: current,
 			Value:   value,
-			Proof:   m.hierarchy.Parent.Prove(current),
+			Proof:   tree.Prove(current),
 		})
 
 		if !found {
@@ -166,25 +181,6 @@ func (m *Manager) walkEdges(child [32]byte) []AncestorEdge {
 	}
 
 	return edges
-}
-
-// anchor reads the current component roots and reports whether their
-// combination is the one recorded at the last committed frontier. It is false
-// while the commit path sits between a tree mutation and the SetFrontier call
-// that closes its batch: the trees are then ahead of every committed round, so
-// no vertex header attests the root these proofs fold to and a client must
-// retry rather than hunt for a bundle that cannot exist. Caller holds treeMu.
-func (m *Manager) anchor() Anchor {
-	roots := m.roots()
-
-	m.frontierMu.RLock()
-	defer m.frontierMu.RUnlock()
-
-	if roots.Combined != m.frontierRoot {
-		return Anchor{Roots: roots}
-	}
-
-	return Anchor{Roots: roots, Round: m.frontierRound, Anchored: true}
 }
 
 // ChildrenSubtreeRoot rebuilds a children subtree from a raw leaf stream and

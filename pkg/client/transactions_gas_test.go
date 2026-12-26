@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"testing"
 
+	"BluePods/internal/consensus"
 	"BluePods/internal/types"
 )
 
@@ -98,4 +99,21 @@ func testPod() [32]byte {
 	var pod [32]byte
 	copy(pod[:], []byte("system_pod_id_for_gas_testing_99"))
 	return pod
+}
+
+// TestClientBudgetIsAccepted checks what the client declares against the bounds the
+// network enforces, for a paid call and for a validator's free departure: a budget out
+// of bounds is refused at commit whoever pays.
+func TestClientBudgetIsAccepted(t *testing.T) {
+	w := newGasTestWallet([32]byte{0x11})
+	params := consensus.DefaultFeeParams()
+
+	paid, _ := w.buildCoinTx([32]byte{1}, "split", nil, []uint16{0}, [32]byte{0x11}, 3)
+	departure, _ := buildSignedTx(w.privKey, [32]byte{1}, "deregister_validator", nil, nil, nil, nil)
+
+	for name, txBytes := range map[string][]byte{"split": paid, "departure": departure} {
+		if budget := types.GetRootAsTransaction(txBytes, 0).MaxGas(); budget < params.MinGas || budget > params.MaxGas {
+			t.Errorf("%s declares max_gas %d, the network accepts %d to %d", name, budget, params.MinGas, params.MaxGas)
+		}
+	}
 }

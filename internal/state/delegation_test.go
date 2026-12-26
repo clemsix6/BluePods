@@ -26,6 +26,7 @@ func buildPositionObject(id, delegator, validator [32]byte, amount uint64) []byt
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindDelegation)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 
@@ -48,6 +49,7 @@ func buildPlainCoin(id, owner [32]byte, balance uint64) []byte {
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindCoin)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 

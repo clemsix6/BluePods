@@ -5,8 +5,8 @@ A scenario is an ordinary Go test in `test/scenarios/`, driving one or more
 real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
-every scenario ends with an automatic check of the three cardinal
-invariants (convergence, zero rollback, supply conservation) before the
+every scenario ends with an automatic check of the cardinal invariants
+(convergence, zero rollback, same verdicts, supply conservation) before the
 cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
@@ -71,6 +71,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
@@ -78,6 +79,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioFullDisk` | 5 |
+| adversarial | `TestScenarioLostHolder` | 8 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -152,6 +154,10 @@ Node verbs, used on `c.Node(i)` or through the cluster:
   nothing. This is the node's real recovery path, and what the harness tests.
 - `cluster.Spawn()`: starts a brand-new node that must register and sync,
   returning once it reports `sync.completed`.
+- `cluster.SpawnListener()`: starts a brand-new node with `--listener`, returning
+  once it reports `node.ready`. It joins and resumes like any other node, commits
+  the same log and answers the same requests, but never registers and never
+  produces a vertex. It counts among the nodes the teardown invariants compare.
 
 A node **syncs only when it holds nothing of its own**, and that is the join
 the **verified path** governs. The node binary refuses to sync without a trust
@@ -232,8 +238,10 @@ it runs before the nodes stop, over the still-alive set: schema drift (an
 unparsable JSON line), convergence (all alive nodes reach the same committed
 round and the same state fingerprint, polled with a bounded wait for
 laggards), zero rollback (anchor rounds strictly increase within a process
-segment; a round committed twice never carries two different anchors), and
-supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
+segment; a round committed twice never carries two different anchors), same
+verdicts (every node decides each appearance of a transaction alike: accepted in
+the same vertex, refused elsewhere for the same reason; only a pod's own failure
+may differ, since only holders run it), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
@@ -250,7 +258,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Node(i) *Node` / `Nodes() []*Node` / `Alive() []*Node` | Access started nodes |
 | `(*Cluster) Client(i) *client.Client` | Client connected to node `i`, the same code a real client runs |
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
-| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
+| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnListener() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
@@ -344,7 +352,13 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
+`bls_pop_invalid`, `stake_rejected`.
+
+`stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
+`undelegate` the protocol refused, for want of funds or of a known validator for
+instance. Moving stake is all such a transaction does, so it fails whole: no
+stake event is emitted, no object version advances, and only the fee is taken.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,

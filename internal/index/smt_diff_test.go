@@ -25,29 +25,51 @@ func churnPool(t *testing.T, shared, spread int) [][]byte {
 	return pool
 }
 
+// entryModel is the entry set a tree must hold, keyed by the raw key.
+type entryModel map[string][]byte
+
+// insert records value under key.
+func (m entryModel) insert(key, value []byte) { m[string(key)] = value }
+
+// delete forgets key.
+func (m entryModel) delete(key []byte) { delete(m, string(key)) }
+
+// entries returns the set in the form the oracle reads.
+func (m entryModel) entries() []entry {
+	out := make([]entry, 0, len(m))
+	for key, value := range m {
+		out = append(out, entry{keyHash: blake3.Sum256([]byte(key)), valueHash: blake3.Sum256(value), value: value})
+	}
+	return out
+}
+
 // TestIncrementalMatchesOracle drives a long seeded insert/overwrite/delete
 // sequence and, after EVERY step, asserts the incremental root equals a
-// from-scratch functional recompute over the live entry set. This is the core
+// from-scratch functional recompute over a model of the entry set, which never goes
+// through the tree. This is the core
 // guarantee: the dirty-path rehash is bit-identical to the O(n) oracle for every
 // reachable entry set, including the spill and collapse edge cases the pool forces.
 func TestIncrementalMatchesOracle(t *testing.T) {
 	rng := rand.New(rand.NewSource(20260720))
 	pool := churnPool(t, 64, 160)
-	tr := New()
+	tr, model := New(), entryModel{}
 
 	for step := 0; step < 6000; step++ {
 		k := pool[rng.Intn(len(pool))]
 		if rng.Intn(10) < 6 {
-			tr.Insert(k, randBytes(rng, 16))
+			v := randBytes(rng, 16)
+			tr.Insert(k, v)
+			model.insert(k, v)
 		} else {
 			tr.Delete(k)
+			model.delete(k)
 		}
 
-		if got, want := tr.Root(), functionalRoot(tr.entriesSnapshot()); got != want {
+		if got, want := tr.Root(), functionalRoot(model.entries()); got != want {
 			t.Fatalf("step %d: incremental root %x != oracle %x", step, got, want)
 		}
 		if step%400 == 0 {
-			assertProofParity(t, tr, pool, rng)
+			assertProofParity(t, tr, model, pool, rng)
 		}
 	}
 }
@@ -59,22 +81,27 @@ func TestIncrementalMatchesOracle(t *testing.T) {
 func TestProofParityWithOracle(t *testing.T) {
 	rng := rand.New(rand.NewSource(99))
 	pool := churnPool(t, 48, 120)
-	tr := New()
+	tr, model := New(), entryModel{}
 	for _, k := range pool {
 		if rng.Intn(3) != 0 {
-			tr.Insert(k, randBytes(rng, 20))
+			v := randBytes(rng, 20)
+			tr.Insert(k, v)
+			model.insert(k, v)
 		}
 	}
-	assertProofParity(t, tr, pool, rng)
+	assertProofParity(t, tr, model, pool, rng)
 }
 
 // assertProofParity checks that tr.Prove serializes identically to the oracle's
 // proof for every pool key (present or absent) plus a batch of never-inserted
 // absent keys, exercising all three proof shapes.
-func assertProofParity(t *testing.T, tr *SMT, pool [][]byte, rng *rand.Rand) {
+func assertProofParity(t *testing.T, tr *SMT, model entryModel, pool [][]byte, rng *rand.Rand) {
 	t.Helper()
-	snap := tr.entriesSnapshot()
+	snap := model.entries()
 	check := func(k []byte) {
+		if got, ok := tr.Get(k); ok != (model[string(k)] != nil) || !bytes.Equal(got, model[string(k)]) {
+			t.Fatalf("Get(%q) = %x, want %x", k, got, model[string(k)])
+		}
 		got := tr.Prove(k).Serialize()
 		want := functionalProve(snap, blake3.Sum256(k)).Serialize()
 		if !bytes.Equal(got, want) {

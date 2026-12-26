@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"BluePods/pkg/client"
 	"BluePods/test/harness"
 )
 
@@ -39,6 +38,7 @@ func TestScenarioFullDisk(t *testing.T) {
 	cli := c.Client(0)
 
 	w, coin := fundedWallet(stepCtx(t), t, cli, node0, 5_000_000)
+	payer, payerCoin := fundedWallet(stepCtx(t), t, cli, node0, 100_000)
 
 	trafficCtx, stopTraffic := context.WithCancel(context.Background())
 	defer stopTraffic()
@@ -51,13 +51,13 @@ func TestScenarioFullDisk(t *testing.T) {
 
 	t.Run("the_others_go_on", func(t *testing.T) {
 		waitProgress(stepCtx(t), t, progress, progress.Load()+2)
-		requireSplitEverywhere(t, c, cli)
+		requireSplitEverywhere(t, c, cli, payer, payerCoin)
 	})
 
 	t.Run("it_resumes_with_room_again", func(t *testing.T) {
 		victim.LimitFiles(0)
 		c.Restart(fullDiskVictim)
-		requireSplitEverywhere(t, c, cli)
+		requireSplitEverywhere(t, c, cli, payer, payerCoin)
 	})
 
 	stopTraffic()
@@ -89,14 +89,4 @@ func testStopsOnFullDisk(t *testing.T, c *harness.Cluster, victim *harness.Node)
 	if code != 1 {
 		t.Fatalf("node %d exited with code %d on a full disk, want 1", victim.Index, code)
 	}
-}
-
-// requireSplitEverywhere commits a payment and waits for it on every running node.
-func requireSplitEverywhere(t *testing.T, c *harness.Cluster, cli *client.Client) {
-	t.Helper()
-
-	w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 100_000)
-	_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
-	requireNoErr(t, err)
-	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
 }
