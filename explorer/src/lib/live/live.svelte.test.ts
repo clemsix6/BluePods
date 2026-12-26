@@ -1,76 +1,15 @@
 // @vitest-environment jsdom
 import { flushSync } from 'svelte';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { News } from '../chain/types.ts';
-import { SampleNetwork, type SampleOptions } from '../sample/network.ts';
+import { SampleNetwork } from '../sample/network.ts';
 import { silent } from '../words/node.ts';
-import { Live } from './live.svelte.ts';
 import { pause } from './pause.ts';
+import { counting, follow, nothing, open, pass, setHidden, start, through, useFakePage } from './testing.svelte.ts';
 
 const HOUR = 60 * 60_000;
-const start = Date.parse('2026-12-26T12:00:00.300Z');
 
-let hidden = false;
-let stops: (() => void)[] = [];
-
-beforeEach(() => {
-  vi.useFakeTimers({ now: start });
-  hidden = false;
-  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
-});
-afterEach(() => {
-  for (const stop of stops) stop();
-  stops = [];
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
-
-/** A page open on the sample network. */
-async function open(options: SampleOptions = {}) {
-  const network = new SampleNetwork(options);
-  const live = new Live(network);
-  stops.push(live.start());
-  await vi.advanceTimersByTimeAsync(0);
-
-  return { network, live };
-}
-
-/** Lets time pass by small steps, with the effects of each. */
-async function pass(ms: number): Promise<void> {
-  for (let done = 0; done < ms; done += 125) {
-    await vi.advanceTimersByTimeAsync(Math.min(125, ms - done));
-    flushSync();
-  }
-}
-
-/** Counts how many times something changes on the screen. */
-function counting(read: () => unknown): () => number {
-  let count = -1;
-  stops.push(
-    $effect.root(() => {
-      $effect(() => {
-        read();
-        count++;
-      });
-    }),
-  );
-  flushSync();
-
-  return () => count;
-}
-
-function setHidden(value: boolean): void {
-  hidden = value;
-  document.dispatchEvent(new Event('visibilitychange'));
-}
-
-/** Makes the feed of a network go through a function, which can change or stop the news. */
-function through(network: SampleNetwork, change: (news: News) => News | Promise<News>): void {
-  const live = network.live.bind(network);
-  network.live = async function* () {
-    for await (const news of live()) yield await change(news);
-  };
-}
+useFakePage();
 
 test.each([undefined, 'idle', 'busy'] as const)('the screen has its own pace (%s)', async (situation) => {
   const { live } = await open({ situation });
@@ -119,8 +58,7 @@ test('after a snapshot, the seconds that miss are asked, and none is shown empty
 test('seconds that nobody answered for are unknown, not empty', async () => {
   const network = new SampleNetwork({ situation: 'busy' });
   network.rounds = () => Promise.reject(new Error('no answer'));
-  const live = new Live(network);
-  stops.push(live.start());
+  const { live } = await follow(network);
   await pass(1_000);
 
   expect(live.seconds[0].state).toBe('unknown');
@@ -152,6 +90,28 @@ test('two parts hold the screen until both let go', async () => {
 
   live.release();
   expect(live.shown).not.toBe(shown);
+});
+
+test('what is held before anything was shown shows once, then rests', async () => {
+  const network = new SampleNetwork();
+  let come = () => {};
+  through(network, (news) => new Promise((resolve) => (come = () => resolve(news))));
+  const { live } = await follow(network);
+  // Firefox says that the pointer is there as soon as the page is, without waiting for it to move.
+  live.hold();
+  expect(live.shown).toBeNull();
+
+  come();
+  await pass(125);
+  expect(live.shown).not.toBeNull();
+  const { shown, seconds } = live;
+  come();
+  await pass(3_000, come);
+  expect(live.shown).toBe(shown);
+  expect(live.seconds).toBe(seconds);
+
+  live.release();
+  expect(live.shown!.at - shown!.at).toBeGreaterThan(2_000);
 });
 
 test('a held element that is removed from the page lets it move again', async () => {
@@ -235,8 +195,7 @@ test('rounds asked for a former snapshot do not enter the new one', async () => 
     await new Promise<void>((resolve) => (answer = resolve));
     return page;
   };
-  const live = new Live(network);
-  stops.push(live.start());
+  const { live } = await follow(network);
   await pass(1_000);
   const former = live.shown!.rounds.at(-1)!.number;
   const answerFormer = answer;
@@ -298,9 +257,8 @@ test('retry does not wait', async () => {
 test('ten seconds without news is a cut', async () => {
   const network = new SampleNetwork();
   let silent = false;
-  through(network, (news) => (silent ? new Promise(() => {}) : news));
-  const live = new Live(network);
-  stops.push(live.start());
+  through(network, (news) => (silent ? nothing : news));
+  const { live } = await follow(network);
   await pass(1_000);
 
   silent = true;
@@ -342,9 +300,7 @@ test.each([
   through(network, (news) => delayed(news, behind * 1_000));
   // A day off: only the clock of the node counts.
   vi.spyOn(Date, 'now').mockReturnValue(start - 24 * HOUR);
-  const live = new Live(network);
-  stops.push(live.start());
-  await vi.advanceTimersByTimeAsync(0);
+  const { live } = await follow(network);
 
   expect(live.shown!.late).toBe(late);
 });
@@ -353,13 +309,12 @@ test('a silence of a few seconds does not make the network late', async () => {
   const network = new SampleNetwork();
   let silent = false;
   through(network, (news) => {
-    if (silent) return new Promise(() => {});
+    if (silent) return nothing;
     silent = true;
     return delayed(news, 55_000);
   });
   network.status = () => Promise.reject(new Error('no answer'));
-  const live = new Live(network);
-  stops.push(live.start());
+  const { live } = await follow(network);
   await pass(8_000);
 
   expect(live.state).toBe('live');
@@ -400,10 +355,41 @@ test('the figures are asked every five seconds, the nodes every thirty', async (
   expect(validators).toHaveBeenCalledTimes(1);
 });
 
+test.each(['idle', undefined, 'busy'] as const)('the position and the rounds agree (%s)', async (situation) => {
+  const { live } = await open({ situation });
+
+  await pass(12_000, () => {
+    const { status, rounds } = live.shown!;
+    const final = rounds.find((round) => round.finalWith !== null)!;
+    expect(status.signing).toBe(rounds[0].number);
+    expect(status.decided).toBe(final.number);
+    expect(status.decidedAt).toEqual(final.decidedAt);
+  });
+});
+
+test('nodes asked before a snapshot and answered after it are dropped', async () => {
+  const { live, network } = await open();
+  const ask = network.validators.bind(network);
+  let answer = () => {};
+  network.validators = async () => {
+    const answered = await ask();
+    await new Promise<void>((resolve) => (answer = resolve));
+    return answered;
+  };
+  await pass(30_500);
+  vi.setSystemTime(Date.now() + HOUR);
+  await pass(1_500);
+  const before = live.shown!.validators[0].signed;
+
+  answer();
+  await pass(1_500);
+  expect(live.shown!.validators[0].signed).toBe(before);
+});
+
 test('stopped, it leaves nothing running', async () => {
-  const { live } = await open();
+  const { live, stop } = await open();
   await pass(1_000);
-  stops.pop()!();
+  stop();
   await vi.advanceTimersByTimeAsync(200);
   const { shown } = live;
   await vi.advanceTimersByTimeAsync(20_000);

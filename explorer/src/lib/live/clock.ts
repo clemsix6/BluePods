@@ -1,5 +1,5 @@
-/** Below this, in milliseconds, an arrival that seems to go back only means that the network was quiet. */
-const QUIET = 2_000;
+/** How long the clock goes on without an arrival, in milliseconds: longer than a quiet network rests. */
+const ALONE = 2_000;
 
 /**
  * The clock of the node, told by what it received and by the time passed since. The clock of the visitor may be
@@ -8,6 +8,8 @@ const QUIET = 2_000;
 export class NodeClock {
   /** What to add to the stopwatch to get the clock of the node, `null` before anything arrived. */
   #offset: number | null = null;
+  /** The latest arrival, in milliseconds. */
+  #arrivedAt = -Infinity;
   #stoppedAt: number | null = null;
 
   /**
@@ -15,21 +17,31 @@ export class NodeClock {
    * long, so the one that travelled least is right.
    */
   observe(receivedAt: number): void {
-    const offset = receivedAt - performance.now();
-    const back = this.#offset === null ? 0 : this.#offset - offset;
-    if (this.#offset === null || back < 0 || back > QUIET) this.#offset = offset;
+    this.#offset = Math.max(this.#offset ?? -Infinity, receivedAt - performance.now());
+    this.#arrivedAt = Math.max(this.#arrivedAt, receivedAt);
   }
 
+  /** Without an arrival it soon stands still: nothing is dated much later than what is known. */
   now(): number {
-    return this.#stoppedAt ?? this.#running();
+    if (this.#stoppedAt !== null) return this.#stoppedAt;
+
+    return this.#offset === null ? this.#running() : Math.min(this.#running(), this.#arrivedAt + ALONE);
+  }
+
+  /** The time left before the next multiple of a step, in milliseconds. It goes on while the clock stands still. */
+  until(step: number): number {
+    return step - (this.#running() % step);
   }
 
   /** While nothing arrives, the time of the node is the one it had. */
   stop(): void {
-    this.#stoppedAt ??= this.#running();
+    this.#stoppedAt = this.now();
   }
 
-  resume(): void {
+  /** Runs again from nothing: another node, with another clock, may be the one that answers. */
+  restart(): void {
+    this.#offset = null;
+    this.#arrivedAt = -Infinity;
     this.#stoppedAt = null;
   }
 

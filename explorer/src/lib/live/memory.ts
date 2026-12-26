@@ -1,6 +1,6 @@
 import type { News, Round, Status, Tx, Validator, Vertex } from '../chain/types.ts';
 import { merge, mergeTransactions, oldestOf } from './merge.ts';
-import { startOf } from './seconds.ts';
+import { type Known, startOf } from './seconds.ts';
 
 /** How many of the latest rounds are always kept. */
 const ROUNDS = 40;
@@ -21,8 +21,18 @@ export class Memory {
   /** The moment from which all rounds are known, on the same clock. */
   #since = Infinity;
 
-  get status(): Status | null {
-    return this.#status;
+  /** The figures, with the position of the rounds, which say it sooner. */
+  status(): Status | null {
+    if (this.#status === null) return null;
+    const rounds = this.rounds();
+    const final = rounds.find((round) => round.finalWith !== null);
+
+    return {
+      ...this.#status,
+      signing: rounds[0]?.number ?? this.#status.signing,
+      decided: final?.number ?? this.#status.decided,
+      decidedAt: final?.decidedAt ?? this.#status.decidedAt,
+    };
   }
 
   get arrivedAt(): number | null {
@@ -33,8 +43,14 @@ export class Memory {
     return this.#since;
   }
 
-  get oldest(): bigint | null {
-    return oldestOf(this.#rounds);
+  /** All the rounds of this stretch are known. */
+  get known(): Known {
+    return { since: this.#since, until: this.#arrivedAt ?? -Infinity };
+  }
+
+  /** Where older rounds go on, `null` when the node has none it can date: it started since, or knows no round. */
+  get askBefore(): bigint | null {
+    return this.#firstStart() === Infinity ? null : oldestOf(this.#rounds);
   }
 
   get transactions(): Tx[] {
@@ -73,7 +89,7 @@ export class Memory {
   }
 
   setStatus(status: Status): void {
-    // An answer can be overtaken by a snapshot asked after it.
+    // Another node may answer, late on what is known.
     if (this.#status === null || status.decided >= this.#status.decided) this.#status = status;
   }
 
@@ -90,7 +106,7 @@ export class Memory {
 
   /** Whether the network, stopped for a while, is still deciding what happened long ago. */
   isLate(): boolean {
-    const decidedAt = this.#decidedAt();
+    const decidedAt = this.status()?.decidedAt?.getTime() ?? null;
 
     return decidedAt !== null && this.#arrivedAt !== null && this.#arrivedAt - decidedAt > LATE_AFTER;
   }
@@ -106,6 +122,8 @@ export class Memory {
 
   #follow(vertices: Vertex[], validators: Validator[]): void {
     this.#arrive(vertices);
+    // A node that has just started remembers nothing it can date. From its first arrival on, it misses nothing.
+    if (this.#since === Infinity) this.#since = firstArrival(vertices);
 
     const known = new Set(this.#validators.map((validator) => validator.key));
     const added = validators.filter((validator) => !known.has(validator.key));
@@ -121,19 +139,14 @@ export class Memory {
 
   /** When the oldest round known started. */
   #firstStart(): number {
-    const oldest = this.oldest;
+    const oldest = oldestOf(this.#rounds);
     const round = oldest === null ? undefined : this.#rounds.get(oldest);
 
     return (round && startOf(round)) ?? Infinity;
   }
+}
 
-  /** The time of the last decided round: the rounds tell it sooner than the status. */
-  #decidedAt(): number | null {
-    let latest = this.#status?.decidedAt?.getTime() ?? null;
-    for (const { decidedAt } of this.#rounds.values()) {
-      if (decidedAt !== null) latest = Math.max(latest ?? 0, decidedAt.getTime());
-    }
-
-    return latest;
-  }
+/** The first moment at which some vertices arrived, `Infinity` when the node does not know. */
+function firstArrival(vertices: Vertex[]): number {
+  return Math.min(...vertices.map(({ receivedAt }) => receivedAt?.getTime() ?? Infinity));
 }

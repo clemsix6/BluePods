@@ -1,14 +1,23 @@
 import { untrack } from 'svelte';
-import { ChainError, codeOf, type ErrorCode } from '../chain/errors.ts';
+import { codeOf, type ErrorCode } from '../chain/errors.ts';
 import type { Chain, News, Round, Status, Tx, Validator } from '../chain/types.ts';
 import { NodeClock } from './clock.ts';
 import { Memory } from './memory.ts';
+import { nextOf } from './next.ts';
+import { Pace } from './pace.ts';
 import { Retry } from './retry.ts';
 import { bySecond, type Second } from './seconds.ts';
 import { sleep } from './sleep.ts';
 
-/** What a page shows of the network. It is replaced whole, so its parts never contradict each other. */
+/**
+ * What a page shows of the network. It is replaced whole, so its parts never contradict each other.
+ *
+ * An age is counted from `at` for what a node received (`receivedAt`), and from `status.decidedAt` for all that
+ * has a date in network time: rounds, transactions, objects, the points of the curve, the ends of names. The two
+ * are never mixed.
+ */
 export interface Shown {
+  /** `signing`, `decided` and `decidedAt` are those of `rounds`, which know them sooner. */
   status: Status;
   /** `lastSigned` moves on with the vertices that arrive. */
   validators: Validator[];
@@ -29,9 +38,6 @@ const SECONDS = 14;
 
 // All the times below are in milliseconds.
 
-/** The pace of the strip. `shown` moves on one step out of four, when the clock of the node changes second. */
-const STEP = 250;
-
 /** What updates do not carry is asked for, at this pace. */
 const STATUS_EVERY = 5_000;
 const VALIDATORS_EVERY = 30_000;
@@ -49,7 +55,19 @@ const PAGES = 5;
 export class Live {
   readonly #chain: Chain;
   readonly #clock = new NodeClock();
+  /** `seconds` moves on every step, and `shown` on one step out of four, when the clock of the node changes second. */
+  readonly #pace = new Pace(
+    this.#clock,
+    () => this.#move(),
+    () => this.#wakeUp(),
+  );
+  readonly #retry = new Retry();
+
   #memory = new Memory();
+  /** What the last snapshot started, until something shows that the network moves. */
+  #coming: Memory | null = null;
+  /** The last decided round that was news. */
+  #newest: bigint | null = null;
 
   #shown = $state.raw<Shown | null>(null);
   #seconds = $state.raw<Second[]>([]);
@@ -60,9 +78,8 @@ export class Live {
   #holders = 0;
   /** Stops the work in progress, `null` when there is none. */
   #work: AbortController | null = null;
-  /** The next step of the screen. */
-  #step: ReturnType<typeof setTimeout> | undefined;
-  readonly #retry = new Retry();
+  /** Leaves the feed that is being followed. */
+  #feed: AbortController | null = null;
 
   constructor(chain: Chain) {
     this.#chain = chain;
@@ -99,7 +116,7 @@ export class Live {
     };
   }
 
-  /** Keeps the screen still until as many calls to `release`. */
+  /** Keeps the screen still until as many calls to `release`, once something is there to keep. */
   hold(): void {
     this.#holders++;
   }
@@ -124,7 +141,7 @@ export class Live {
   #rest(): void {
     this.#work?.abort();
     this.#work = null;
-    clearTimeout(this.#step);
+    this.#pace.stop();
   }
 
   /** Follows the feed, and starts again each time it is lost. */
@@ -140,32 +157,42 @@ export class Live {
     }
   }
 
-  /** Records what the feed says until it is lost. */
+  /** Records what the feed says until it is lost, or left. */
   async #follow(work: AbortSignal): Promise<void> {
     const feed = this.#chain.live()[Symbol.asyncIterator]();
-    const ended = new AbortController();
-    const signal = AbortSignal.any([work, ended.signal]);
+    const left = new AbortController();
+    const signal = AbortSignal.any([work, left.signal]);
     signal.addEventListener('abort', () => void feed.return?.().catch(() => {}));
-
-    void this.#every(STATUS_EVERY, signal, async () => {
-      const { value } = await this.#chain.status();
-      if (!signal.aborted) this.#memory.setStatus(value);
-    });
-    void this.#every(VALIDATORS_EVERY, signal, async () => {
-      const { value } = await this.#chain.validators();
-      if (!signal.aborted) this.#memory.setValidators(value);
-    });
+    this.#feed = left;
+    this.#askTheRest(signal);
 
     try {
+      let heardAt = performance.now();
       while (true) {
-        const news = await nextOf(feed);
-        if (signal.aborted) return;
+        const news = await nextOf(feed, SILENCE - (performance.now() - heardAt), signal);
+        if (news === null) return;
+        if (!this.#take(news, signal)) continue;
+
+        heardAt = performance.now();
         this.#retry.succeeded();
-        this.#take(news, signal);
       }
     } finally {
-      ended.abort();
+      left.abort();
     }
+  }
+
+  /** Asks for what updates do not carry. An answer goes to the memory it was asked for, replaced since or not. */
+  #askTheRest(signal: AbortSignal): void {
+    void this.#every(STATUS_EVERY, signal, async () => {
+      const memory = this.#memory;
+      const { value } = await this.#chain.status();
+      if (!signal.aborted) memory.setStatus(value);
+    });
+    void this.#every(VALIDATORS_EVERY, signal, async () => {
+      const memory = this.#memory;
+      const { value } = await this.#chain.validators();
+      if (!signal.aborted) memory.setValidators(value);
+    });
   }
 
   async #every(delay: number, signal: AbortSignal, ask: () => Promise<void>): Promise<void> {
@@ -178,37 +205,54 @@ export class Live {
     }
   }
 
-  #take(news: News, signal: AbortSignal): void {
-    // The former memory may still be filled by an answer that comes late: a snapshot starts another one.
-    if (news.kind === 'snapshot') this.#memory = new Memory();
-    this.#memory.take(news);
-    if (this.#memory.arrivedAt !== null) this.#clock.observe(this.#memory.arrivedAt);
-    this.#clock.resume();
-    this.#memory.drop(this.#firstSecond() * 1_000);
+  /** Records the news. Returns whether it is some: a network that stopped only repeats what is known. */
+  #take(news: News, signal: AbortSignal): boolean {
+    if (news.kind === 'snapshot') this.#coming = new Memory();
+    const memory = this.#coming ?? this.#memory;
+    memory.take(news);
+    if (news.kind === 'snapshot' && this.#newest !== null && news.round <= this.#newest) return false;
 
+    const opens = this.#coming !== null;
+    if (opens) this.#clock.restart();
+    this.#coming = null;
+    this.#memory = memory;
+    this.#newest = news.round;
+    if (memory.arrivedAt !== null) this.#clock.observe(memory.arrivedAt);
+    memory.drop(this.#firstSecond() * 1_000);
     this.#state = 'live';
     this.#error = null;
+    if (opens) this.#open(signal);
 
-    if (news.kind === 'snapshot') {
-      this.#show();
-      this.#scheduleStep();
-      void this.#complete(this.#memory, signal);
-    }
+    return true;
+  }
+
+  /** Shows what a snapshot started. */
+  #open(signal: AbortSignal): void {
+    this.#show();
+    this.#pace.start();
+    void this.#complete(this.#memory, signal);
   }
 
   #lose(code: ErrorCode): void {
-    clearTimeout(this.#step);
+    this.#pace.stop();
     this.#clock.stop();
     this.#error = code;
     this.#state = this.#shown === null ? 'unreachable' : 'cut';
   }
 
+  /** After the computer slept, the connection may be dead without saying so. Another one is opened at once. */
+  #wakeUp(): void {
+    this.#lose('unreachable');
+    this.#feed?.abort();
+  }
+
   /** Asks for the rounds that a snapshot leaves out and that the strip needs. */
   async #complete(memory: Memory, signal: AbortSignal): Promise<void> {
     for (let page = 0; page < PAGES && memory.since > this.#firstSecond() * 1_000; page++) {
-      if (memory.oldest === null) return;
+      const before = memory.askBefore;
+      if (before === null) return;
 
-      const answer = await this.#chain.rounds(memory.oldest).catch(() => null);
+      const answer = await this.#chain.rounds(before).catch(() => null);
       if (answer === null || signal.aborted || memory !== this.#memory) return;
 
       memory.addOlder(answer.value.items);
@@ -221,18 +265,6 @@ export class Live {
     return Math.floor(this.#clock.now() / 1_000) - SECONDS + 1;
   }
 
-  /** The steps follow the clock of the node, so that all that moves on a second moves together. */
-  #scheduleStep(): void {
-    clearTimeout(this.#step);
-    this.#step = setTimeout(
-      () => {
-        this.#move();
-        this.#scheduleStep();
-      },
-      STEP - (this.#clock.now() % STEP),
-    );
-  }
-
   #move(): void {
     const second = Math.floor(this.#clock.now() / 1_000);
     const shown = this.#shown === null ? null : Math.floor(this.#shown.at / 1_000);
@@ -241,10 +273,10 @@ export class Live {
     else if (this.#holders === 0) this.#seconds = this.#latestSeconds();
   }
 
-  /** Shows the latest state, unless something holds the screen. */
+  /** Shows the latest state, unless something holds the screen. What was never shown cannot be held. */
   #show(): void {
-    const { status } = this.#memory;
-    if (this.#holders > 0 || status === null) return;
+    const status = this.#memory.status();
+    if (status === null || (this.#holders > 0 && this.#shown !== null)) return;
 
     this.#seconds = this.#latestSeconds();
     this.#shown = {
@@ -258,19 +290,6 @@ export class Live {
   }
 
   #latestSeconds(): Second[] {
-    return bySecond(this.#memory.rounds(), this.#memory.since, this.#clock.now(), SECONDS);
+    return bySecond(this.#memory.rounds(), this.#memory.known, this.#clock.now(), SECONDS);
   }
-}
-
-/** The next news of a feed. One that says nothing for too long, or that ends, is lost. */
-function nextOf(feed: AsyncIterator<News>): Promise<News> {
-  return new Promise((resolve, reject) => {
-    const lost = () => reject(new ChainError('unreachable'));
-    const timer = setTimeout(lost, SILENCE);
-
-    feed
-      .next()
-      .then(({ done, value }) => (done ? lost() : resolve(value)), reject)
-      .finally(() => clearTimeout(timer));
-  });
 }

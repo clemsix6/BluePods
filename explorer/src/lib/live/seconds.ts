@@ -11,8 +11,15 @@ export interface Second {
   share: number;
   /** Transactions applied by those that are final, `null` until one of them is. */
   applied: number | null;
-  /** `unknown` is not the same as empty: the rounds of that second have not been asked yet. */
+  /** `unknown` is not the same as empty: nothing says yet what that second held. */
   state: 'unknown' | 'now' | 'confirming' | 'final';
+}
+
+/** The stretch of time whose rounds are all known, in milliseconds on the clock of the node. */
+export interface Known {
+  since: number;
+  /** The last arrival: what comes after it is only silence, which says nothing. */
+  until: number;
 }
 
 /** What the second in progress never exceeds: it is not over, so it is never shown full. */
@@ -23,21 +30,20 @@ export function startOf(round: Round): number | null {
   return round.vertices[0]?.receivedAt?.getTime() ?? null;
 }
 
-/**
- * The last `count` seconds, oldest first. `at` is the clock of the node, and `since` the moment from which all
- * rounds are known, both in milliseconds.
- */
-export function bySecond(rounds: Round[], since: number, at: number, count: number): Second[] {
+/** The last `count` seconds, oldest first. `at` is the clock of the node, in milliseconds. */
+export function bySecond(rounds: Round[], known: Known, at: number, count: number): Second[] {
   const current = Math.floor(at / 1_000);
   const groups = groupBySecond(rounds);
 
   return Array.from({ length: count }, (_, index) => {
     const second = current - count + 1 + index;
-    if (second * 1_000 < since) return unknown(second);
+    if (second * 1_000 < known.since) return unknown(second);
 
     const group = groups.get(second) ?? [];
+    if (second === current) return inProgress(second, group, groups.get(second - 1) ?? []);
+    if (group.length === 0 && known.until < (second + 1) * 1_000) return unknown(second);
 
-    return second === current ? inProgress(second, group, groups.get(second - 1) ?? []) : over(second, group);
+    return over(second, group);
   });
 }
 

@@ -18,6 +18,38 @@ test('it stops under the pointer, and jumps ahead when the pointer leaves', asyn
   expect(await finalRound(page)).toBeGreaterThan(held + 5);
 });
 
+test('a page that opens under the pointer shows what it follows', async ({ page }) => {
+  await page.goto('/');
+  await page.getByText('Time to final').hover();
+  await page.reload();
+  expect(await finalRound(page)).toBeGreaterThan(0);
+
+  await page.mouse.move(5, 5);
+  const before = await finalRound(page);
+  await expect.poll(() => finalRound(page)).toBeGreaterThan(before);
+});
+
+test('news that comes once the pointer is there still shows', async ({ page }) => {
+  // The page believes it is hidden, so it waits before it asks for anything, as it would for a slow network.
+  await page.addInitScript(() => {
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    document.addEventListener('appear', () => {
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  });
+  await page.goto('/', { waitUntil: 'networkidle' });
+  const card = page.getByText('Time to final');
+  await card.hover();
+  await expect(page.getByRole('main').getByRole('link', { name: /^[\d,]+$/ })).toHaveCount(0);
+
+  await page.evaluate(() => document.dispatchEvent(new Event('appear')));
+  const held = await finalRound(page);
+  await page.waitForTimeout(1_500);
+  expect(await finalRound(page)).toBe(held);
+});
+
 test('a page opened by a click on what was held moves', async ({ page }) => {
   await page.goto('/');
   await page.getByText('Nodes', { exact: true }).last().hover();
