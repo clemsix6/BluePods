@@ -38,7 +38,7 @@ jobs:
           path: pods/pod-system/build
 
       - name: Unit tests
-        run: go test ./internal/... ./pkg/... ./cmd/... -race -count=1 -timeout 15m
+        run: .github/scripts/unit-tests.sh
 
   pods:
     runs-on: ubuntu-latest
