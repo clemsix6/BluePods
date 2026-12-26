@@ -54,7 +54,7 @@ const (
 	FailOwner   FailReason = 3 // FailOwner is a mutable-ref ownership mismatch
 	FailAuth    FailReason = 4 // FailAuth is a failed proof, signature, or hash check, or a refused validator registration
 	FailRevert  FailReason = 5 // FailRevert is a pod execution error
-	FailExpired FailReason = 6 // FailExpired is an expired or unbounded sponsored transaction
+	FailExpired FailReason = 6 // FailExpired is a transaction past its last epoch, or whose last epoch is too far ahead
 	FailOps     FailReason = 7 // FailOps is a rejected declared-operation list, a declared deletion of a parented object or outside global execution, or a transaction the commit-path shape gate refuses before any state touch
 )
 

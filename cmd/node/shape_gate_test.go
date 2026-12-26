@@ -131,14 +131,14 @@ func buildHybridShapeTx(t *testing.T) []byte {
 	reps := []uint16{0, 0}
 
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(
-		pub, zeroPod, "", nil, reps, 1000, nil, nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, zeroPod, "", nil, reps, 1000, nil, nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsigned)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, zeroPod, "", nil, reps, 1000, nil, hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, zeroPod, "", nil, reps, 1000, nil, hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 

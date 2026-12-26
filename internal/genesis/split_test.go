@@ -27,7 +27,7 @@ func TestBuildSplitTx(t *testing.T) {
 	var toOwner [32]byte
 	toOwner[0] = 0x33
 
-	atxBytes := BuildSplitTx(privKey, systemPod, reserveCoinID, 3, toOwner, 500)
+	atxBytes := BuildSplitTx(privKey, systemPod, reserveCoinID, 3, toOwner, 500, NewTerms(0))
 
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)

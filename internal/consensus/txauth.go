@@ -55,7 +55,7 @@ func verifyTxAuthenticity(tx *types.Transaction) error {
 }
 
 // rebuildUnsignedTxBody reconstructs the unsigned transaction bytes via the same
-// shared primitive client ingress uses (genesis.BuildUnsignedTxBytesWithRefs), so
+// shared primitive client ingress uses (genesis.BuildUnsignedTxBytesSponsored), so
 // the builder, ingress validation, and commit-time check cannot drift.
 func rebuildUnsignedTxBody(tx *types.Transaction) []byte {
 	mutableRefs := extractTxRefData(tx, true)
@@ -77,7 +77,7 @@ func rebuildUnsignedTxBody(tx *types.Transaction) []byte {
 		tx.GasCoinBytes(),
 		mutableRefs,
 		readRefs,
-		genesis.Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		genesis.ExtractTerms(tx),
 		tx.DeletedObjectsBytes(),
 		genesis.ExtractOperations(tx),
 	)

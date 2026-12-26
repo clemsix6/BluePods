@@ -438,30 +438,33 @@ func TestIncrementPreservesReplication(t *testing.T) {
 	}
 }
 
-// TestCommittedTxDedup verifies the commit-once guard records and recognizes
-// transaction hashes so a duplicated transaction is processed only once.
-func TestCommittedTxDedup(t *testing.T) {
-	db := newTrackerTestStorage(t)
-	ot := newObjectTracker(db)
+// TestCommittedTxs verifies the tracker recognizes the transactions it recorded, and
+// forgets those of an epoch without touching its neighbours'.
+func TestCommittedTxs(t *testing.T) {
+	ot := newObjectTracker(newTrackerTestStorage(t))
+	hash := Hash{0xAA, 31: 0xBB}
 
-	var h1 Hash
-	h1[0], h1[31] = 0xAA, 0xBB
-
-	var h2 Hash
-	h2[0] = 0xCC
-
-	if ot.wasCommitted(h1) {
-		t.Fatal("hash should not be committed before marking")
+	if ot.wasCommitted(3, hash) {
+		t.Fatal("a transaction is recognized before it was recorded")
 	}
 
-	ot.markCommitted(h1)
-
-	if !ot.wasCommitted(h1) {
-		t.Fatal("hash should be committed after marking")
+	// 255 and 256 differ on two bytes: the epochs must keep their numeric order.
+	epochs := []uint64{0, 3, 4, 255, 256}
+	for _, epoch := range epochs {
+		ot.markCommitted(epoch, hash)
 	}
 
-	if ot.wasCommitted(h2) {
-		t.Fatal("a different hash must not be reported as committed")
+	if ot.wasCommitted(3, Hash{0xCC}) || ot.wasCommitted(5, hash) {
+		t.Fatal("a transaction nobody recorded is recognized")
+	}
+
+	ot.forgetCommitted(3)
+	ot.forgetCommitted(255)
+
+	for _, epoch := range epochs {
+		if got, want := ot.wasCommitted(epoch, hash), epoch != 3 && epoch != 255; got != want {
+			t.Errorf("epoch %d: recognized=%v, want %v", epoch, got, want)
+		}
 	}
 }
 

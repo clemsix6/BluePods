@@ -12,11 +12,10 @@ import (
 	"BluePods/internal/types"
 )
 
-// TestNonSponsoredTxByteIdentical confirms that a transaction with no sponsorship
-// fields serializes byte-identically to the pre-sponsorship encoding: the new
-// fee_payer / sponsor_signature / valid_until fields are absent (not zero-filled),
-// the canonical unsigned body matches a frozen reference hash, and the resulting
-// transaction's hash and sender signature still verify.
+// TestNonSponsoredTxByteIdentical confirms that empty terms leave no trace in the
+// encoding: the sponsor's fields are absent (not zero-filled), the wrapped
+// transaction hashes to its standalone unsigned body, and the sender signature
+// verifies against that hash.
 func TestNonSponsoredTxByteIdentical(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -32,8 +31,6 @@ func TestNonSponsoredTxByteIdentical(t *testing.T) {
 	args := []byte{1, 2, 3, 4}
 	reps := []uint16{0}
 
-	// The unsigned body of a non-sponsored tx must be exactly what the builder
-	// produced before the schema change: the new fields contribute nothing.
 	body := BuildUnsignedTxBytesWithRefs(pub, pod, "split", args, reps, 1000, gasCoin[:], nil, nil)
 	hash := blake3.Sum256(body)
 	sig := ed25519.Sign(priv, hash[:])
@@ -92,7 +89,7 @@ func TestUnsignedBodyBindsSponsorship(t *testing.T) {
 	args := []byte{9, 8, 7}
 
 	legacy := BuildUnsignedTxBytesWithRefs(pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil)
-	empty := BuildUnsignedTxBytesSponsored(pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil, Sponsorship{}, nil, nil)
+	empty := BuildUnsignedTxBytesSponsored(pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil, Terms{}, nil, nil)
 
 	// An empty Sponsorship must reproduce the legacy (self-paid) bytes exactly.
 	if !bytes.Equal(legacy, empty) {
@@ -132,7 +129,7 @@ func TestUnsignedBodyBindsSponsorship(t *testing.T) {
 	rebuilt := BuildUnsignedTxBytesSponsored(
 		tx.SenderBytes(), pod, string(tx.FunctionName()), tx.ArgsBytes(),
 		nil, tx.MaxGas(), tx.GasCoinBytes(), nil, nil,
-		Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		ExtractTerms(tx),
 		tx.DeletedObjectsBytes(), ExtractOperations(tx),
 	)
 	rebuiltHash := blake3.Sum256(rebuilt)
@@ -160,7 +157,7 @@ func TestUnsignedBodyBindsDeletedObjects(t *testing.T) {
 	del1 := bytes.Repeat([]byte{0xA1}, 32)
 	del2 := bytes.Repeat([]byte{0xB2}, 32)
 
-	none := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Sponsorship{}, nil, nil)
+	none := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Terms{}, nil, nil)
 	legacy := BuildUnsignedTxBytesWithRefs(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil)
 
 	// No declared deletions must reproduce the legacy (pre-field) bytes exactly.
@@ -168,8 +165,8 @@ func TestUnsignedBodyBindsDeletedObjects(t *testing.T) {
 		t.Error("empty deleted_objects body differs from the legacy body")
 	}
 
-	withDel1 := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Sponsorship{}, del1, nil)
-	withDel2 := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Sponsorship{}, del2, nil)
+	withDel1 := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Terms{}, del1, nil)
+	withDel2 := BuildUnsignedTxBytesSponsored(pub, pod, "delete", nil, nil, 1000, gasCoin[:], nil, nil, Terms{}, del2, nil)
 
 	// A declared deletion must change the body, and two different declarations must differ.
 	if bytes.Equal(none, withDel1) {
@@ -233,7 +230,7 @@ func TestBuildSponsoredTx(t *testing.T) {
 	rebuilt := BuildUnsignedTxBytesSponsored(
 		tx.SenderBytes(), pod, string(tx.FunctionName()), tx.ArgsBytes(),
 		[]uint16{1}, tx.MaxGas(), tx.GasCoinBytes(), nil, nil,
-		Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		ExtractTerms(tx),
 		tx.DeletedObjectsBytes(), ExtractOperations(tx),
 	)
 	rebuiltHash := blake3.Sum256(rebuilt)
@@ -247,7 +244,7 @@ func TestBuildSponsoredTx(t *testing.T) {
 func sponsoredBody(pub ed25519.PublicKey, pod [32]byte, args []byte, gasCoin [32]byte, feePayer []byte, validUntil uint64) []byte {
 	return BuildUnsignedTxBytesSponsored(
 		pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil,
-		Sponsorship{FeePayer: feePayer, ValidUntil: validUntil}, nil, nil,
+		Terms{FeePayer: feePayer, ValidUntil: validUntil}, nil, nil,
 	)
 }
 
@@ -260,8 +257,56 @@ func buildSponsoredATX(t *testing.T, pub ed25519.PublicKey, pod [32]byte, args [
 	dummySig := make([]byte, ed25519.SignatureSize)
 	txOff := BuildTxTableSponsored(
 		builder, pub, pod, "transfer", args, nil, 1000, gasCoin[:], hash, dummySig, nil, nil,
-		Sponsorship{FeePayer: feePayer, ValidUntil: validUntil}, dummySig, nil, nil,
+		Terms{FeePayer: feePayer, ValidUntil: validUntil}, dummySig, nil, nil,
 	)
 
 	return finishAttestedTx(builder, txOff)
+}
+
+// TestUnsignedBodyBindsTerms changes each term in turn: every one must change the
+// body both parties sign, or whoever relays the transaction could rewrite it. The
+// terms must also survive the rebuilds a transaction goes through before it commits.
+func TestUnsignedBodyBindsTerms(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	body := func(terms Terms) [32]byte {
+		return blake3.Sum256(BuildUnsignedTxBytesSponsored(pub, [32]byte{1}, "split", nil, nil, 1000, nil, nil, nil, terms, nil, nil))
+	}
+
+	terms := Terms{ValidUntil: 7, Nonce: 11}
+	for name, other := range map[string]Terms{
+		"last epoch": {ValidUntil: 8, Nonce: 11},
+		"nonce":      {ValidUntil: 7, Nonce: 12},
+		"payer":      {FeePayer: pub, ValidUntil: 7, Nonce: 11},
+	} {
+		if body(other) == body(terms) {
+			t.Errorf("the signed body does not cover the %s", name)
+		}
+	}
+
+	hash := body(terms)
+	builder := flatbuffers.NewBuilder(512)
+	builder.Finish(BuildTxTableSponsored(builder, pub, [32]byte{1}, "split", nil, nil, 1000, nil, hash, ed25519.Sign(priv, hash[:]), nil, nil, terms, nil, nil, nil))
+
+	wrapped := types.GetRootAsAttestedTransaction(WrapInATX(builder.FinishedBytes()), 0).Transaction(nil)
+	if got := ExtractTerms(wrapped); body(got) != hash {
+		t.Errorf("wrapping the transaction changed its terms: got %+v, want %+v", got, terms)
+	}
+}
+
+// TestNewTerms checks what a builder signs under by default: inside the window the
+// network accepts, and never twice the same transaction.
+func TestNewTerms(t *testing.T) {
+	const epoch = 40
+
+	first, second := NewTerms(epoch), NewTerms(epoch)
+	if first.ValidUntil < epoch || first.ValidUntil > epoch+MaxTxLifetime {
+		t.Errorf("a transaction built in epoch %d stands until %d, out of the accepted window", epoch, first.ValidUntil)
+	}
+	if first.Nonce == second.Nonce {
+		t.Error("two transactions drew the same nonce")
+	}
 }

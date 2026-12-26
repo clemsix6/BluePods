@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1126,11 +1127,17 @@ func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
 	source, cleanupSource := createTestStorage(t)
 	defer cleanupSource()
 
-	for _, hash := range lookalikeIDs() {
-		record := consensus.CommittedTxRecord(hash)
-		if err := source.Set(record.Key, record.Value); err != nil {
-			t.Fatalf("record transaction: %v", err)
-		}
+	var entries []byte
+	for i, hash := range lookalikeIDs() {
+		entries = append(binary.BigEndian.AppendUint64(entries, uint64(i)), hash[:]...)
+	}
+
+	records, err := consensus.CommittedTxRecords(entries)
+	if err != nil {
+		t.Fatalf("build records: %v", err)
+	}
+	if err := source.SetBatch(records); err != nil {
+		t.Fatalf("record transactions: %v", err)
 	}
 
 	data, err := CreateSnapshot(source, 5, nil, nil, nil, nil, 0, 0, 0, nil)

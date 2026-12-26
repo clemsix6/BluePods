@@ -180,14 +180,14 @@ func TestValidateTx_WithOperations(t *testing.T) {
 	}}
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pub, zeroPod, "", nil, nil, 1000, gasCoin[:], nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, zeroPod, "", nil, nil, 1000, gasCoin[:], nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, zeroPod, "", nil, nil, 1000, gasCoin[:], hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, zeroPod, "", nil, nil, 1000, gasCoin[:], hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 
@@ -220,14 +220,14 @@ func TestValidateTx_OpsWithFunctionNameRejected(t *testing.T) {
 	}}
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pub, pod, "noop", nil, nil, 1000, nil, nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, pod, "noop", nil, nil, 1000, nil, nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, pod, "noop", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, pod, "noop", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 
@@ -259,14 +259,14 @@ func TestValidateTx_OpsWithNonZeroPodRejected(t *testing.T) {
 	}}
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pub, pod, "", nil, nil, 1000, nil, nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, pod, "", nil, nil, 1000, nil, nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, pod, "", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, pod, "", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 
@@ -355,14 +355,14 @@ func buildShapeTx(t *testing.T, funcName string, ops []genesis.DeclaredOp, reps 
 	var zeroPod [32]byte
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pub, zeroPod, funcName, nil, reps, 1000, nil, nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, zeroPod, funcName, nil, reps, 1000, nil, nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, zeroPod, funcName, nil, reps, 1000, nil, hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, zeroPod, funcName, nil, reps, 1000, nil, hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 
@@ -776,14 +776,14 @@ func buildOpsTxWithNOperations(t *testing.T, n int) []byte {
 	}
 
 	unsignedBytes := genesis.BuildUnsignedTxBytesSponsored(
-		pub, zeroPod, "", nil, nil, 1000, nil, nil, nil, genesis.Sponsorship{}, nil, ops,
+		pub, zeroPod, "", nil, nil, 1000, nil, nil, nil, genesis.Terms{}, nil, ops,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(priv, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOffset := genesis.BuildTxTableSponsored(
-		builder, pub, zeroPod, "", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Sponsorship{}, nil, nil, ops,
+		builder, pub, zeroPod, "", nil, nil, 1000, nil, hash, sig, nil, nil, genesis.Terms{}, nil, nil, ops,
 	)
 	builder.Finish(txOffset)
 

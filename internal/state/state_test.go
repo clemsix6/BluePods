@@ -512,7 +512,7 @@ func TestRegisterValidatorCommitPreservesSupplyIdentity(t *testing.T) {
 	// Commit the registration through the real commit-path entry. The
 	// transaction carries no gas coin (fee-exempt) and permits one created
 	// object; the output creates one replication-0 Validator singleton.
-	regTx := buildTxWithLimits(1, 0)
+	regTx := buildTxWithLimits(1)
 	if err := s.processOutput(buildCreatedOutputBytes(1, 0), Hash{0xAA}, regTx, nil); err != nil {
 		t.Fatalf("processOutput: %v", err)
 	}
@@ -531,7 +531,7 @@ func TestRegisterValidatorCommitPreservesSupplyIdentity(t *testing.T) {
 // its created objects must still lock a deposit, while a transaction with no gas
 // coin (the fee-exempt registration path) must lock none.
 func TestTxLocksDepositsFollowsGasCoin(t *testing.T) {
-	if txLocksDeposits(buildTxWithLimits(1, 0)) {
+	if txLocksDeposits(buildTxWithLimits(1)) {
 		t.Error("a transaction with no gas coin (fee-exempt) must lock no deposit")
 	}
 
@@ -839,7 +839,7 @@ func TestValidateOutput_MaxCreateObjectsExceeded(t *testing.T) {
 	db := newTestStorage(t)
 	s := New(db, nil)
 
-	tx := buildTxWithLimits(2, 0)
+	tx := buildTxWithLimits(2)
 	output := buildPodOutputWithDomainsRaw(3, 10, nil)
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 
@@ -853,7 +853,7 @@ func TestValidateOutput_MaxCreateObjectsExact(t *testing.T) {
 	db := newTestStorage(t)
 	s := New(db, nil)
 
-	tx := buildTxWithLimits(2, 0)
+	tx := buildTxWithLimits(2)
 	output := buildPodOutputWithDomainsRaw(2, 10, nil)
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 
@@ -883,7 +883,7 @@ func TestValidateOutput_RegisteredDomainsRejected(t *testing.T) {
 			db := newTestStorage(t)
 			s := New(db, nil)
 
-			tx := buildTxWithLimits(5, uint16(len(c.domains)))
+			tx := buildTxWithLimits(5)
 			output := buildPodOutputWithDomainsRaw(0, 10, c.domains)
 			out := types.GetRootAsPodExecuteOutput(output, 0)
 
@@ -902,7 +902,7 @@ func TestProcessOutput_RollbackOnLimitExceeded(t *testing.T) {
 	s := New(db, nil)
 	s.SetIsHolder(func(objectID [32]byte, replication uint16) bool { return true })
 
-	tx := buildTxWithLimits(1, 0)
+	tx := buildTxWithLimits(1)
 	txHash := Hash{0xDE, 0xAD}
 
 	// 2 created objects but max=1 → should fail
@@ -931,7 +931,7 @@ func TestProcessOutput_RollbackOnRegisteredDomains(t *testing.T) {
 	s := New(db, nil)
 	s.SetIsHolder(func(objectID [32]byte, replication uint16) bool { return true })
 
-	tx := buildTxWithLimits(5, 1)
+	tx := buildTxWithLimits(5)
 	txHash := Hash{0xBE, 0xEF}
 	domains := []testDomain{{name: "taken.pod"}}
 	output := buildPodOutputWithDomainsRaw(1, 10, domains)
@@ -1090,8 +1090,8 @@ type testDomain struct {
 	objectID    Hash   // objectID is a direct 32-byte object identifier
 }
 
-// buildTxWithLimits creates a Transaction with created_objects_replication and max_create_domains.
-func buildTxWithLimits(maxCreateObjects, maxCreateDomains uint16) *types.Transaction {
+// buildTxWithLimits creates a Transaction declaring that many created objects.
+func buildTxWithLimits(maxCreateObjects uint16) *types.Transaction {
 	builder := flatbuffers.NewBuilder(256)
 
 	senderVec := builder.CreateByteVector(make([]byte, 32))
@@ -1114,7 +1114,6 @@ func buildTxWithLimits(maxCreateObjects, maxCreateDomains uint16) *types.Transac
 	if corVec != 0 {
 		types.TransactionAddCreatedObjectsReplication(builder, corVec)
 	}
-	types.TransactionAddMaxCreateDomains(builder, maxCreateDomains)
 	txOffset := types.TransactionEnd(builder)
 
 	builder.Finish(txOffset)

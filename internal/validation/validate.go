@@ -276,7 +276,7 @@ func validateHash(tx *types.Transaction) error {
 }
 
 // rebuildUnsignedTx reconstructs the unsigned transaction bytes for hash verification.
-// Must match the client's BuildUnsignedTxBytesWithRefs construction order exactly.
+// Must match the client's BuildUnsignedTxBytesSponsored construction order exactly.
 func rebuildUnsignedTx(tx *types.Transaction) []byte {
 	mutableRefs := extractRefData(tx, true)
 	readRefs := extractRefData(tx, false)
@@ -292,7 +292,7 @@ func rebuildUnsignedTx(tx *types.Transaction) []byte {
 		tx.GasCoinBytes(),
 		mutableRefs,
 		readRefs,
-		genesis.Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		genesis.ExtractTerms(tx),
 		tx.DeletedObjectsBytes(),
 		genesis.ExtractOperations(tx),
 	)

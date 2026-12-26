@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 	"BluePods/pkg/daemon"
@@ -277,6 +278,31 @@ func (c *Client) submit(rawTx []byte) error {
 	}
 
 	return nil
+}
+
+// submitSigned has a transaction signed under fresh terms, submits it, and returns
+// its hash.
+func (c *Client) submitSigned(sign func(terms genesis.Terms) ([]byte, [32]byte)) ([32]byte, error) {
+	terms, err := c.newTerms()
+	if err != nil {
+		return [32]byte{}, err
+	}
+
+	rawTx, hash := sign(terms)
+
+	return hash, c.submit(rawTx)
+}
+
+// newTerms draws the terms of a transaction to sign now. The epoch its lifetime starts
+// from is the node's, and a wrong one is harmless: the transaction is refused, or
+// stands for no longer than the network allows any other to.
+func (c *Client) newTerms() (genesis.Terms, error) {
+	status, err := c.Status()
+	if err != nil {
+		return genesis.Terms{}, fmt.Errorf("read the current epoch:\n%w", err)
+	}
+
+	return genesis.NewTerms(status.Epoch), nil
 }
 
 // RefreshCoin updates a coin's version and balance from the network.

@@ -360,6 +360,7 @@ type hostileTx struct {
 	refs    []genesis.ObjectRefData // refs are the mutable references
 	deleted []byte                  // deleted is the declared deletion set
 	ops     []genesis.DeclaredOp    // ops are the declared operations
+	terms   *genesis.Terms          // terms are the last epoch and the nonce, nil for farTerms
 }
 
 // buildHostileTx signs a hostile transaction. Returns the tx bytes and hash.
@@ -369,14 +370,19 @@ func buildHostileTx(tx hostileTx) ([]byte, [32]byte) {
 		maxGas = 1000
 	}
 
+	terms := farTerms()
+	if tx.terms != nil {
+		terms = *tx.terms
+	}
+
 	pub := tx.key.Public().(ed25519.PublicKey)
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,
-		tx.gasCoin, tx.refs, nil, genesis.Sponsorship{}, tx.deleted, tx.ops)
+		tx.gasCoin, tx.refs, nil, terms, tx.deleted, tx.ops)
 	hash := blake3.Sum256(unsigned)
 
 	builder := flatbuffers.NewBuilder(1024)
 	builder.Finish(genesis.BuildTxTableSponsored(builder, pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,
-		tx.gasCoin, hash, ed25519.Sign(tx.key, hash[:]), tx.refs, nil, genesis.Sponsorship{}, nil, tx.deleted, tx.ops))
+		tx.gasCoin, hash, ed25519.Sign(tx.key, hash[:]), tx.refs, nil, terms, nil, tx.deleted, tx.ops))
 
 	return builder.FinishedBytes(), hash
 }

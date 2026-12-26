@@ -526,7 +526,7 @@ func (n *Node) buildFaucetTx(req *network.FaucetRequest) []byte {
 	reserveCoinID := genesis.GenesisCoinID(owner)
 	version := n.pickReserveVersion(n.reserveCoinVersion(reserveCoinID))
 
-	return genesis.BuildSplitTx(n.cfg.PrivateKey, n.systemPod, reserveCoinID, version, req.Pubkey, req.Amount)
+	return genesis.BuildSplitTx(n.cfg.PrivateKey, n.systemPod, reserveCoinID, version, req.Pubkey, req.Amount, genesis.NewTerms(n.dag.Epoch()))
 }
 
 // pickReserveVersion returns the reserve-coin version the next faucet split must
