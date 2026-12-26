@@ -263,7 +263,7 @@ A payment pays 24 gas for the leaves it changes, 36 for its bytes, and 65 to run
 |---|---|
 | Transaction | Loses its two signatures, gains the list of authenticators. Sender and sponsor become identities, same size |
 | Declared operations | `set_key`, `add_key`, `drop_key` |
-| Vertex | Its signature takes the size of its algorithm. The producer becomes an identity, same size |
+| Vertex | Its signature takes the size of its algorithm, and the vertex carries its length (written by #16). The producer becomes an identity, same size |
 | Signed headers given to pages and to returning nodes | The same signature, in place of 64 bytes |
 | Entry of a node, founders in the network file | The hash of its first key, its current key with its number, in place of 32 bytes. The hash of its connection certificate, empty in ordinary times |
 | Member, frozen committee, validator leaf of the index, list of validators given to clients | Identity, number, key in full |

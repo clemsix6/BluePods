@@ -18,7 +18,7 @@
 
 | Needed before | What must be in `main` |
 |---|---|
-| Batch 1 | batches 1 to 6 of the provable state plan (#58), so that a node joins through a cut; the three-round commit (#16), with `vertex_form.go` and the pace rule; the structural checks of outside bytes (#27); the network time (`m:time`, #79) |
+| Batch 1 | batches 1 to 6 of the provable state plan (#58), so that a node joins through a cut; the three-round commit (#16), with the pace rule and the last form of the vertex: header, signature with its length, then the body as received; the structural checks of outside bytes (#27); the network time (`m:time`, #79) |
 | Batch 4 | nothing more. If the authenticators of the signature algorithms are approved and ready, the transaction changes once for both |
 | Batch 5 | the staked entry and exit, which writes the registration again |
 
@@ -149,7 +149,7 @@ Until batch 3, a call with a silent voice stays open. Transactions still carry t
 
 ### Task 4: The statement in a vertex
 
-**Files:** Create `internal/consensus/statement.go`, `internal/consensus/statement_produce.go`, their tests. Modify `types/vertex.fbs` and the generated files in `internal/types`, `internal/consensus/vertex_form.go`, `internal/consensus/build.go`, `internal/validation/shapes.go`, the fuzz targets of outside bytes.
+**Files:** Create `internal/consensus/statement.go`, `internal/consensus/statement_produce.go`, their tests. Modify `types/vertex.fbs` and the generated files in `internal/types`, `internal/consensus/build.go`, `internal/validation/shapes.go`, the fuzz targets of outside bytes.
 
 **Interfaces produced:**
 
@@ -162,14 +162,14 @@ func (d *DAG) publishOwed()                                 // end of each decid
 func (d *DAG) owedStatement(vertexRound uint64) []byte      // read by production from that copy, without commitMu; nil when there is nothing to say
 ```
 
-- `statement:[ubyte]` is a field of the vertex body, covered by the body hash, absent when there is nothing to say. An empty vector is refused.
+- `statement:[ubyte]` is a field of the table of the vertex body, covered by the body hash, absent when there is nothing to say. An empty vector is refused.
 - `publishOwed` lists the results in `own/` whose call is still open, with the objects this node is a voice of and that the call does not show as stated by it yet. `owedStatement` leaves out calls applied at `vertexRound` or later, and what this node already put in a vertex signed less than 5 rounds ago. Lowest number first, up to the limits.
 - The statement takes its room before the transactions of the vertex.
 
 - [ ] **Test** `TestStatementForm`: numbers equal or going down, places equal or going down, 41 objects, 4,097 records, 4,097 hashes, one byte short, one byte long, an empty vector: refused at reception by the bytes alone. The largest valid one, 172 KB, is accepted.
 - [ ] **Test** `TestProducerNeverSpeaksTooEarly`: a producer that chose its round, then decides two rounds before it builds: the vertex names none of their calls, the next one does.
 - [ ] **Test** `TestStatementIsRepeated`: a vertex that is never applied: stated again at the fifth round, not before. One that was applied is never repeated, even while the call stays open.
-- [ ] **Test:** the golden vector of the vertex form is written again by hand. A producer refuses its own malformed statement as its peers do.
+- [ ] **Test:** the golden vector of the vertex body is written again by hand. A producer refuses its own malformed statement as its peers do.
 - [ ] **Measure** the time to read the worst statement of a whole round, 100 vertices, and write it in the PR.
 - [ ] **Run** `go test ./internal/consensus ./internal/validation ./internal/types/... -race -timeout 9m`, FAIL, implement, PASS. `cargo check` on `pods/`.
 - [ ] **Commit:** `Validators state the calls they ran in their vertices`. Body calls out the breaking vertex.
