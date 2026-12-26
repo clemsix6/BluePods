@@ -473,6 +473,8 @@ the number of the repetition when there are several.
 - A new scenario joins the nightly corpus by existing: the workflow takes its
   list from the test binary, so every scenario's name starts with
   `TestScenario`. A red night opens an issue, or comments on the open one.
+- A unit test that skips itself fails CI. If it has a good reason to, it goes on
+  the list in `.github/scripts/unit-tests.sh`, with that reason.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.
