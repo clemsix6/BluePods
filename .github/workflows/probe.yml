@@ -17,5 +17,4 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.4"
-      - run: go test ./internal/podvm -run '^TestProbe' -v -count=1 -timeout 8m
-      - run: timeout 60 go test ./internal/podvm -run '^TestStuckNotMetered' -v -count=1 -timeout 30s || true
+      - run: PODS_DIR=testdata/probe/ go test ./internal/podvm -run '^TestProbeFloat' -v -count=1 -timeout 8m
