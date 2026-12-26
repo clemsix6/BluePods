@@ -159,8 +159,13 @@ func TestProofFlood_NoSignatureIsChecked(t *testing.T) {
 	rig.dag.processTransactions(vertex, hash, 1, rig.dag.verifyRoundProofs(1, []Hash{hash}))
 
 	for _, want := range []CommittedTx{{Reason: FailAuth}, {Reason: FailOps}, {Reason: FailAuth}, {Reason: FailAuth}, {Success: true}} {
-		if got := <-rig.dag.Committed(); got.Success != want.Success || got.Reason != want.Reason {
-			t.Errorf("transaction %x: success=%v reason=%v, want success=%v reason=%v", got.Hash[:4], got.Success, got.Reason, want.Success, want.Reason)
+		select {
+		case got := <-rig.dag.Committed():
+			if got.Success != want.Success || got.Reason != want.Reason {
+				t.Errorf("got success=%v reason=%v, want success=%v reason=%v", got.Success, got.Reason, want.Success, want.Reason)
+			}
+		default:
+			t.Error("a transaction is missing its verdict: another one took its place")
 		}
 	}
 
