@@ -36,7 +36,7 @@ The spec's first delivery is batches 1 and 2, its second is batch 3. The consens
 
 Batch 1 fixes a file format and the constructor everything else calls. Batch 2 fixes a persisted record and the rule that keeps a founder from signing twice. In both, a wrong version still compiles and passes its own tests. Nothing builds on batch 3, so the final review is its review.
 
-**Merged into the branch beforehand:** `fix/request-bounds` (a wide range request walks the stored rounds, not the span) and `fix/harness-leftovers`. `fix/atomic-round-write` is merged as well, for its holders fix: holders are read from the frozen committee at each call (`holdersOf`), and `Start` comes last on every path. Keep both. Before Task 2.3: the scenario of a validator the quorum needs.
+**Merged into the branch beforehand:** `main`, `fix/registration-bounds`, and `fix/atomic-round-write`, for its holders fix: holders are read from the frozen committee at each call (`holdersOf`), and `Start` comes last on every path. Keep both. **Before Task 2.1:** `fix/listener-mode`, which carries `fix/snapshot-residue` (the joined state adopted in one write) and gives listeners the validators' own start path.
 
 **Not merged, but near:** `fix/object-kind` rewrites `buildGenesisCoin` (`internal/genesis/state.go`). Keep that function where it is, with its signature and its body, and create every starting coin through it, so that the two changes merge without one losing the other.
 
@@ -59,9 +59,9 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 - `bpctl network founder --key <file> --quic <addr> --stake <n>` prints one JSON entry. `bpctl network new --name <s> --system-pod <wasm> [--epoch-length n] [--max-churn n] --founder <entry.json>... --coin <pubkey-hex>=<amount>...` writes the file on standard output and its fingerprint on standard error. Neither connects to a node.
 - `--network` read by the node into `Config.Network *genesis.Network`. It is optional until Task 2.2, so that the tasks in between have a file to work from; the old flags stay until then.
 
-- [ ] **Test:** a valid file with one founder and with four; each refusal of §1 alone, at the exact limit and one past it (stake, supply, epoch length, address length); an unknown field, trailing data, a truncated hex value, a proof made by another identity, a proof for another BLS key; two files that differ by one space have two identities; every founder of `Validators()` has its starting coin as reward coin, and two calls share nothing; the output of `new` loads; `founder` then `new` gives a file whose founder key matches the node key.
-- [ ] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `cmd/cli`, `cmd/node`).
-- [ ] **Commit:** `A network is described by one file`.
+- [x] **Test:** a valid file with one founder and with four; each refusal of §1 alone, at the exact limit and one past it (stake, supply, epoch length, address length); an unknown field, trailing data, a truncated hex value, a proof made by another identity, a proof for another BLS key; two files that differ by one space have two identities; every founder of `Validators()` has its starting coin as reward coin, and two calls share nothing; the output of `new` loads; `founder` then `new` gives a file whose founder key matches the node key.
+- [x] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `cmd/cli`, `cmd/node`).
+- [x] **Commit:** `A network is described by one file`.
 
 ### Task 1.2: The founding committee is given at construction, and the relaxed regime goes (complex, §3)
 
@@ -75,29 +75,32 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 - The sync state loses the latch bytes: the length guard and every fixed offset of `applyRegimeState` move with them (`regime_sync.go:141`).
 - `decodePerEpochCounters` (`epoch_accumulators.go`), which reads a part of that state sent by a peer, refuses a number of epochs that the remaining bytes cannot hold, before it reserves memory for them.
 - `roundIsRelaxed` returns false. `shouldTriggerProduction` returns false. Both keep their callers. `validate.go` still reads `minValidators`, and production still reads `transitionRound`: both fields stay for the consensus work to remove, `minValidators` at zero and `transitionRound` still initialised to "never", because its zero value would relax the first rounds.
+- `WithSyncedValidators(infos []*ValidatorInfo)` gives the live set a snapshot carries, apart from the founders. It replaces `InitEpochHolders` and the builders the node had for it.
+- `func CheckRegimeState(blob []byte) error` lets the node refuse a sync state before it replaces anything: it decodes, encodes again and compares, so whatever adds a field to that state must write it back byte for byte.
+- An eligible set that is absent stays absent across a boundary. It means "the whole committee is designated", which an empty set does not.
 - The node passes `Config.Network.Validators()` when it has a file. The storage deposit reads the **live** set, `n.dag.ValidatorSet()`, and never the founders or the frozen holders: both compile there, and both give a wrong count after a registration.
 
-- [ ] **Test, epoch 0:** the committee has the same content before and after a registration, a bond, a delegation, a restart in epoch 0 and in epoch 1, a sync whose snapshot claims another epoch 0 committee (the claim is ignored); two nodes given the same registrations at different rounds hold the same committee and the same index root for the same frontier; a registrant enters at the first boundary.
-- [ ] **Test, start:** one founder alone commits rounds from round 0; four equal founders commit once three produce, and never with two; unequal stakes under the voting cap.
-- [ ] **Test, sync state:** a truncated blob and one with the former length are refused; a blob of a few bytes that announces a huge number of epochs is refused without reserving memory for them, and the exact limit is accepted.
-- [ ] **Migrate the tests.** Some 270 constructor calls in 60 files give a validator set to `New`. Stakes, addresses and reward coins are set **before** the call: set after it, they leave a founding committee without stake, and the test passes for the wrong reason. `freezeGenesis` (`dag_test.go`) stays only for a test that changes the committee after construction on purpose. The tests of the relaxed regime follow the rule of the global constraints: `regime_test.go`, `commit_wedge_relaxed_test.go`, `anchor_relaxed_resolve_test.go`, `divergence_test.go` (relaxed case), `regime_committed_persist_test.go`, `commit_registration_test.go`.
-- [ ] **Run, expect FAIL → implement → PASS** (`internal/consensus`, `internal/network`, `internal/sync`, `cmd/node`).
-- [ ] **Commit:** `The founding committee is fixed before the first round`. Body: `[!]` two nodes could freeze two committees for the same epoch and split; `[!]` a hostile peer could exhaust the memory of a joining node with a few bytes; `[-]` relaxed bootstrap regime (breaking: sync state, persisted state, node status).
+- [x] **Test, epoch 0:** the committee has the same content before and after a registration, a bond, a delegation, a restart in epoch 0 and in epoch 1, a sync whose snapshot claims another epoch 0 committee (the claim is ignored); two nodes given the same registrations at different rounds hold the same committee and the same index root for the same frontier; a registrant enters at the first boundary.
+- [x] **Test, start:** one founder alone commits rounds from round 0; four equal founders commit once three produce, and never with two; unequal stakes under the voting cap.
+- [x] **Test, sync state:** a truncated blob and one with the former length are refused; a blob of a few bytes that announces a huge number of epochs is refused without reserving memory for them, and the exact limit is accepted.
+- [x] **Migrate the tests.** Some 270 constructor calls in 60 files give a validator set to `New`. Stakes, addresses and reward coins are set **before** the call: set after it, they leave a founding committee without stake, and the test passes for the wrong reason. `freezeGenesis` (`dag_test.go`) stays only for a test that changes the committee after construction on purpose. The tests of the relaxed regime follow the rule of the global constraints: `regime_test.go`, `commit_wedge_relaxed_test.go`, `anchor_relaxed_resolve_test.go`, `divergence_test.go` (relaxed case), `regime_committed_persist_test.go`, `commit_registration_test.go`.
+- [x] **Run, expect FAIL → implement → PASS** (`internal/consensus`, `internal/network`, `internal/sync`, `cmd/node`).
+- [x] **Commit:** `The founding committee is fixed before the first round`. Body: `[!]` two nodes could freeze two committees for the same epoch and split; `[!]` a hostile peer could exhaust the memory of a joining node with a few bytes; `[-]` relaxed bootstrap regime (breaking: sync state, persisted state, node status).
 
 ### Task 1.3: The live set, and the first vertex (complex, integration, §3)
 
 **Files:** Modify `internal/consensus/founding.go`, `dag.go` (`SeedGenesisValidator` removed, `frontierLeafToRebroadcast`), `live_validators_test.go`, `cmd/node/{init,sync}.go`, `cmd/node/{init,restart,sync}_test.go`.
 
 **Produces:**
-- The live set is the one restored from disk (`LoadLiveValidators`, reward coins included, code moved from `cmd/node/init.go`), or the one given by `WithSyncedValidators(infos []*ValidatorInfo)`, or `founders` itself on a fresh chain. The callers in `cmd/node` stop building it.
-- `SeedGenesisValidator` is gone: the founders' stake is read once.
-- `frontierLeafToRebroadcast` looks up the node's own vertex at its last produced round, round 0 included, instead of treating 0 as "nothing produced".
+- The live set is the one given by `WithSyncedValidators`, or the one on disk (`loadLiveValidators`, now private to the engine, reward coins included), or `founders` itself on a fresh chain. Only the absence of a persisted set means a fresh chain: a set persisted empty is what the chain made of it. The callers in `cmd/node` stop building it.
+- `SeedGenesisValidator` is gone: the founders' stake is read once. `SeedGenesisLedger` is folded into `SeedGenesis`, which writes the coin and the two counters only.
+- `frontierLeafToRebroadcast` announces the node's own vertex at its last round, round 0 included. It reads that round from the store (`lastRoundOf`), which keeps the highest round of each producer and rebuilds it at boot: `lastProducedRound` goes back to zero at each restart.
 
-- [ ] **Test, no stake from nowhere:** a founder unbonds its whole stake, then restarts: its stake stays at zero, and the bonded total and the supply identity are unchanged, over several restarts. This one fails today.
-- [ ] **Test, live set:** a restart keeps the stakes, reward coins and addresses of the last committed round (existing test adapted); a registrant in epoch 0 is in the live set and not in the committee; after a sync the live set is the snapshot's; the storage deposit of an object created after a registration, on a node that restarted and on one that did not, is the same.
-- [ ] **Test, first vertex:** a founder that produced round 0 before any peer existed announces it again; a node that produced nothing announces nothing.
-- [ ] **Run, expect FAIL → implement → PASS**, then the four packages of Task 1.2 again and `go vet ./...`.
-- [ ] **Commit:** `The live validator set is restored, never seeded twice`. Body: `[!]` a founder that had withdrawn its stake got it back at each restart, out of nothing; `[!]` a founder alone at round 0 never announced its vertex again.
+- [x] **Test, no stake from nowhere:** a founder unbonds its whole stake, then restarts: its stake stays at zero, and the bonded total and the supply identity are unchanged, over several restarts. This one fails today.
+- [x] **Test, live set:** a restart keeps the stakes, reward coins and addresses of the last committed round (existing test adapted); a registrant in epoch 0 is in the live set and not in the committee; after a sync the live set is the snapshot's; the storage deposit of an object created after a registration, on a node that restarted and on one that did not, is the same.
+- [x] **Test, first vertex:** a founder that produced round 0 before any peer existed announces it again; a node that produced nothing announces nothing.
+- [x] **Run, expect FAIL → implement → PASS**, then the four packages of Task 1.2 again and `go vet ./...`.
+- [x] **Commit:** `The live validator set is restored, never seeded twice`. Body: `[!]` a founder that had withdrawn its stake got it back at each restart, out of nothing; `[!]` a founder alone at round 0 never announced its vertex again.
 
 ---
 
@@ -109,7 +112,7 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 
 **Produces:**
 - `func (n *Network) InitialState() InitialState`: the coins (one object each through `buildGenesisCoin`, ID from `GenesisCoinID`), the supply, the bonded total. The genesis built from flags is gone; the node seeds from `Config.Network`.
-- `func (d *DAG) SeedGenesis(is genesis.InitialState, network [32]byte)`, called between `New` and `Start`: under `commitMu`, one `Begin` and one `Commit` of `store.ledger` around the coins, both counters, the tracker entries and the adoption record. It emits `genesis.seeded` after the write.
+- `func (d *DAG) SeedGenesis(is genesis.InitialState, network [32]byte)`, the same function with the adoption record added, called between `New` and `Start`: under `commitMu`, one `Begin` and one `Commit` of `store.ledger` around the coins, both counters, the tracker entries and the adoption record. It emits `genesis.seeded` after the write.
 - The adoption record: commit cursor, `epochStateKVs`, live validators, and one key holding the fingerprint. `func (d *DAG) AdoptState(network [32]byte)` writes the same record at the end of a verified sync, under `commitMu`, in one ledger round. `ApplySnapshot` already replaces the whole storage in one write, so nothing written before it survives, a former fingerprint included: do not change that part, and write the record only after it.
 - `func AdoptedNetwork(db *storage.Storage) (id [32]byte, ok bool)` replaces `HasAdoptedState` and `MarkStateAdopted`. The record is complete whenever the key is there, so nothing else is checked.
 - A way to tell an empty database, for Task 2.2.
@@ -128,7 +131,8 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 - Refusals before anything else: the local system pod does not hash to the file's; the adopted fingerprint is another one; the file lists another BLS key for this node's key.
 - `func (n *Node) consensusOptions() []consensus.Option`: the only place that builds options, called by the start, resume, sync and listener paths. A path adds only what describes its own state (snapshot, listener mode).
 - One function decides how the node starts, from the adoption record, the emptiness of the database, the upstream and the founder list, exactly as the table of §2. `NewNode` builds the engine only for a resume: a sync replaces the storage first, and a founder's first start asks its question first.
-- **The listener follows the table too.** Today it dereferences a state that was never created, and a restart over its own directory would sync again, which now erases it. It gets its state, resumes from its own directory, and stays a listener when it does.
+- **The listener follows the table too.** `fix/listener-mode` already makes it join, resume and stay a listener through the validators' code. What is left is its rows of the table, and the flag checks that name removed flags.
+- **The network layer knows the founders before it connects**, so that it can keep room for validators in the mesh: the founders of the file until the engine exists, its live validators afterwards. The network layer owns the interface and every decision about connections; this task only plugs the two sources in.
 - **First start of a founder, in this order:** (1) one handler installed, for vertex range requests, answering that it holds nothing; (2) network up; (3) the question; (4) the engine built, genesis written; (5) the other handlers installed, `Start`, the usual connections to the committee. Before step 4 nothing is signed, accepted or written: a submission makes a node produce, and round 0 is always open.
 - **The question.** One bounded round of connections to the other founders. The key at the address must be the founder's. Each peer reached is read page by page from round 0 to its last vertex, the next page starting at the last round received, since a page can stop in the middle of a round. The node refuses to start, names `--bootstrap-addr`, the peer (key and address) and which of these it met:
   - a vertex signed by its own key, whatever its round: that is proof;
@@ -142,6 +146,7 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 - [ ] **Test, start:** each row of the table, for a node and for a listener; the four paths give the engine the same epoch length, churn cap and fee schedule, read back from the built engine; each refusal.
 - [ ] **Test, question:** a peer that holds this founder's vertex at round 0; one that holds it only past the first page; one running without round 0; one that has nothing yet; two founders asking each other at the same time, who both start; a peer that lies with a wrong signature or a malformed answer; one that accepts the connection and never answers; another key at the address; no peer at all. The error names the right peer among several. A client submission, a faucet request, a gossiped transaction and a gossiped vertex received during the question sign and write nothing, and a node killed during it starts normally afterwards.
 - [ ] **Test, faucet:** without the option, the request is refused with that text, nothing is submitted, and the node's coin keeps its version and balance; with it, the request is served as before.
+- [ ] **Test, validators known to the network layer:** the founders before the engine exists, the live validators after it, a founder that left included.
 - [ ] **Test, join:** without a checkpoint, a snapshot of epoch 0 and of epoch 1 (accepted, a replay that crosses a boundary included) and of epoch 2 (refused); a snapshot that claims another epoch 0 committee is joined with the founders; one that claims another epoch 1 committee is refused.
 - [ ] **Run, expect FAIL → implement → PASS** (`cmd/node`, `test/harness`), then `go test -short ./... -timeout 300s`.
 - [ ] **Commit:** `Nodes start from the network file`. Body: `[!]` two nodes started with different flags split; `[!]` a listener crashed while joining; `[!]` anyone could empty a founder's coin through its own node; `[+]` `--faucet`, off by default (breaking); `[-]` the eight flags (breaking).
