@@ -196,6 +196,17 @@ func (ot *objectTracker) getReplication(objectID Hash) uint16 {
 	return binary.LittleEndian.Uint16(value[8:10])
 }
 
+// getVersionAndReplication returns both from a single read, so they belong to the same
+// moment. tracked is false if the object is not tracked.
+func (ot *objectTracker) getVersionAndReplication(objectID Hash) (version uint64, replication uint16, tracked bool) {
+	value, err := ot.db.Get(ot.makeKey(objectID))
+	if err != nil || len(value) < 10 {
+		return 0, 0, false
+	}
+
+	return binary.LittleEndian.Uint64(value[:8]), binary.LittleEndian.Uint16(value[8:10]), true
+}
+
 // getFees returns the storage deposit of an object.
 // Returns 0 if the object is not tracked.
 func (ot *objectTracker) getFees(objectID Hash) uint64 {

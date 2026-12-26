@@ -774,6 +774,12 @@ func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees 
 	}
 }
 
+// TrackedObject returns the version and the replication every node keeps for an object, held
+// here or not. tracked is false for an object this node knows nothing of.
+func (d *DAG) TrackedObject(id [32]byte) (version uint64, replication uint16, tracked bool) {
+	return d.tracker.getVersionAndReplication(id)
+}
+
 // ControlsParent reports whether sender is authorized to attach a newly created
 // object under the given parent reference. A KeyRoot parent is authorized only
 // when it is the sender's own key; an ObjectParent is authorized when the

@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	// interNodeFetchTimeout bounds an inter-node GetObject round-trip.
+	// interNodeFetchTimeout bounds the search of an object among its holders. It must stay
+	// well under the time a client gives a request.
 	interNodeFetchTimeout = 5 * time.Second
 
-	// objectFetchProbeHolders is the replication used to probe holders for an
-	// object whose true replication is not known to the routing node.
+	// objectFetchProbeHolders is how many nodes are asked for an object at most.
 	objectFetchProbeHolders = 10
 )
 
@@ -362,31 +362,6 @@ func encodeObjectResp(data []byte) []byte {
 	return network.EncodeGetObjectResp(&network.GetObjectResponse{Found: true, Data: data})
 }
 
-// fetchObjectFromHolder fetches an object from one of its computed holders over
-// the persistent QUIC mesh. It asks each holder for the object locally (the
-// remote handler returns not-found rather than re-routing), preventing cascades.
-func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.dag == nil {
-		return nil
-	}
-
-	own := n.myPubkey()
-	req := buildHolderObjectRequest(id)
-	reqBytes := network.EncodeGetObject(&req)
-
-	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
-		if holder == own {
-			continue
-		}
-
-		if obj := n.requestObjectFrom(holder, reqBytes); isObject(obj, id) {
-			return obj
-		}
-	}
-
-	return nil
-}
-
 // isObject reports whether data is a well-formed object with the given ID. A holder's
 // answer is bytes from outside: it may be malformed, or be another object.
 func isObject(data []byte, id [32]byte) bool {
@@ -412,13 +387,13 @@ func buildHolderObjectRequest(id [32]byte) network.GetObjectRequest {
 // requestObjectFrom sends a LocalOnly GetObject request to one holder over the
 // mesh. It returns the object bytes, or nil if the holder is unreachable or
 // its local state lacks the object.
-func (n *Node) requestObjectFrom(holder consensus.Hash, reqBytes []byte) []byte {
+func (n *Node) requestObjectFrom(ctx context.Context, holder consensus.Hash, reqBytes []byte) []byte {
 	peer := n.network.GetPeer(holder[:])
 	if peer == nil {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), interNodeFetchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, interNodeFetchTimeout)
 	defer cancel()
 
 	respBytes, err := peer.Request(ctx, reqBytes)
