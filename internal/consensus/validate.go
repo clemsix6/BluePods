@@ -52,14 +52,25 @@ func classifyRejection(err error) string {
 
 // validateVertex performs full validation of a vertex before accepting it.
 // This is the single entry point for all vertex validation (external and local).
+//
+// Identity and signature come first, because every later check can answer "wait":
+// a vertex set aside on such an answer must already be proven to be the one its
+// producer signed, or a corrupted copy could take the place of the genuine vertex.
 func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
-	// 1. Producer must be a known validator
-	if err := d.validateProducer(v); err != nil {
+	// 1. Identity and signature must be valid
+	if err := d.validateSignature(v); err != nil {
 		return err
 	}
 
-	// 2. Signature must be valid
-	if err := d.validateSignature(v); err != nil {
+	return d.validateSignedVertex(v)
+}
+
+// validateSignedVertex runs every check that follows the signature. It is the whole
+// validation of a vertex whose identity and signature were already proven, which is
+// what a pending vertex is.
+func (d *DAG) validateSignedVertex(v *types.Vertex) error {
+	// 2. Producer must be a known validator
+	if err := d.validateProducer(v); err != nil {
 		return err
 	}
 

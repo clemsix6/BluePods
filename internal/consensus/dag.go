@@ -3,7 +3,6 @@ package consensus
 import (
 	"crypto/ed25519"
 	"encoding/hex"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,7 +91,7 @@ type DAG struct {
 
 	// Pending vertices buffer for out-of-order arrival
 	pendingMu       sync.Mutex
-	pendingVertices map[Hash][]byte // hash -> vertex data waiting for parents
+	pendingVertices map[Hash]pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
 
 	// Mode flags
 	listenerMode   bool   // listenerMode disables vertex production
@@ -419,7 +418,7 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 		privKey:             privKey,
 		pubKey:              pubKey,
 		committed:           make(chan CommittedTx, channelBuffer),
-		pendingVertices:     make(map[Hash][]byte),
+		pendingVertices:     make(map[Hash]pendingEntry),
 		pendingRemovals:     make(map[Hash]bool),
 		epochFees:           make(map[uint64]uint64),
 		epochRoundsProduced: make(map[uint64]map[Hash]uint64),
@@ -1527,242 +1526,6 @@ func (d *DAG) isUnknownProducerError(err error) bool {
 
 	errStr := err.Error()
 	return len(errStr) > 17 && errStr[:17] == "unknown producer:"
-}
-
-// bufferPendingVertex adds a vertex to the pending buffer.
-// Vertices are deduplicated by hash.
-func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	if _, exists := d.pendingVertices[hash]; exists {
-		return
-	}
-
-	// Make a copy of data to avoid holding references
-	dataCopy := make([]byte, len(data))
-	copy(dataCopy, data)
-	d.pendingVertices[hash] = dataCopy
-
-	vertex := types.GetRootAsVertex(data, 0)
-	producer := extractProducer(vertex)
-	logger.Debug("buffered pending vertex",
-		"round", vertex.Round(),
-		"producer", hex.EncodeToString(producer[:8]),
-		"pending", len(d.pendingVertices),
-	)
-}
-
-// pendingMissingParents returns the parent hashes the pending buffer is blocked
-// on: every parent of a buffered vertex that is neither stored nor itself
-// buffered. These are the roots of buffered cascades — a vertex cut mid-broadcast
-// is never re-pushed by gossip, its descendants from the peers that hold it pile
-// up here, and the stored frontier stays causally closed, so no store walk can
-// surface the gap. Only an explicit fetch of these hashes can. Deduplicated;
-// order is not significant (the fetcher deduplicates in flight).
-func (d *DAG) pendingMissingParents() []Hash {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	seen := make(map[Hash]bool)
-	var missing []Hash
-
-	for _, data := range d.pendingVertices {
-		vertex := types.GetRootAsVertex(data, 0)
-
-		for _, parent := range appendParentHashes(nil, vertex) {
-			if seen[parent] {
-				continue
-			}
-			seen[parent] = true
-
-			if _, buffered := d.pendingVertices[parent]; buffered || d.store.has(parent) {
-				continue
-			}
-
-			missing = append(missing, parent)
-		}
-	}
-
-	return missing
-}
-
-// highestPendingRound returns the greatest round among the buffered pending
-// vertices, or 0 when the buffer is empty. It measures how far ahead of the commit
-// cursor the received-but-unpromotable frontier sits, so the wait-stall recovery can
-// tell a deep catch-up gap (a block of rounds never delivered, sitting below a far
-// buffered frontier) from an ordinary one-layer wait.
-func (d *DAG) highestPendingRound() uint64 {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	var highest uint64
-
-	for _, data := range d.pendingVertices {
-		if r := types.GetRootAsVertex(data, 0).Round(); r > highest {
-			highest = r
-		}
-	}
-
-	return highest
-}
-
-// pendingParentSnapshot copies each buffered vertex's parent links into a plain map
-// (hash -> parent hashes) under pendingMu, so a causal walk can consult the pending
-// buffer without holding the pending lock across the store lock. Order is not
-// significant; the walk deduplicates.
-func (d *DAG) pendingParentSnapshot() map[Hash][]Hash {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	snapshot := make(map[Hash][]Hash, len(d.pendingVertices))
-	for hash, data := range d.pendingVertices {
-		vertex := types.GetRootAsVertex(data, 0)
-		snapshot[hash] = appendParentHashes(nil, vertex)
-	}
-
-	return snapshot
-}
-
-// missingCausalAncestry surfaces the anchor's absent causal ancestry across the store
-// and the pending buffer in one pass. It returns the truly-absent roots to fetch and
-// whether the gap sits behind a buffered cascade, composing a pending-parent snapshot
-// with the store walk so a deep gap is requested whole rather than one frontier layer
-// per stalled tick.
-func (d *DAG) missingCausalAncestry(anchor Hash) ([]Hash, bool) {
-	return d.store.missingCausalRoots(anchor, d.pendingParentSnapshot())
-}
-
-// processPendingVertices retries vertices whose parents may now be available.
-// Processes in a loop until no more progress is made.
-func (d *DAG) processPendingVertices() {
-	for {
-		processed := d.tryProcessPending()
-		if processed == 0 {
-			return
-		}
-	}
-}
-
-// pendingEntry holds a pending vertex with its hash for sorted processing.
-type pendingEntry struct {
-	hash  Hash   // hash is the vertex hash
-	data  []byte // data is the serialized vertex
-	round uint64 // round is the vertex round (for sorting)
-}
-
-// tryProcessPending attempts to process all pending vertices once.
-// Vertices are sorted by round so parents are processed before children.
-// Returns the number of vertices successfully processed.
-func (d *DAG) tryProcessPending() int {
-	sorted := d.snapshotPendingSorted()
-	if len(sorted) == 0 {
-		return 0
-	}
-
-	processed := 0
-
-	for _, entry := range sorted {
-		vertex := types.GetRootAsVertex(entry.data, 0)
-
-		err := d.validateVertex(vertex, entry.data)
-		quarantined := isQuarantineVerdict(err)
-
-		if err != nil && !quarantined {
-			// Keep in buffer if parents are missing or producer is unknown.
-			// These conditions resolve when parents arrive or producer registers.
-			if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-				continue
-			}
-
-			// Other validation error, remove from buffer
-			d.removePendingVertex(entry.hash)
-			logger.Debug("pending vertex rejected", "round", vertex.Round(), "error", err)
-			continue
-		}
-
-		// Validation passed (or the anchor was disproved, which quarantines rather
-		// than rejects), add to store.
-		producer := extractProducer(vertex)
-
-		// Same mark-before-vertex ordering as AddVertex, and for the same reason:
-		// both writes are pebble.NoSync, so the vq/ mark must be durable-ordered
-		// ahead of the vertex, not after it. A WAL truncation here can only leave
-		// an orphan mark for a vertex that never made it into the store —
-		// harmless — never a stored proven-liar vertex with its verdict lost.
-		if quarantined {
-			d.store.markQuarantined(entry.hash)
-		}
-
-		if d.store.add(entry.data, entry.hash, entry.round, producer) {
-			if quarantined {
-				d.reportQuarantine(vertex, entry.hash, producer, entry.round)
-			}
-
-			d.onVertexAdded(entry.round)
-			processed++
-			logger.Debug("processed pending vertex", "round", entry.round)
-		}
-
-		d.removePendingVertex(entry.hash)
-	}
-
-	return processed
-}
-
-// snapshotPendingSorted returns a copy of pending vertices sorted by round.
-// Lower rounds are processed first so parents are resolved before children.
-func (d *DAG) snapshotPendingSorted() []pendingEntry {
-	d.pendingMu.Lock()
-	entries := make([]pendingEntry, 0, len(d.pendingVertices))
-
-	for h, data := range d.pendingVertices {
-		v := types.GetRootAsVertex(data, 0)
-		entries = append(entries, pendingEntry{hash: h, data: data, round: v.Round()})
-	}
-
-	d.pendingMu.Unlock()
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].round < entries[j].round
-	})
-
-	return entries
-}
-
-// PurgePendingBeforeRound removes pending vertices whose round is before minRound.
-// These vertices have parents that predate the snapshot and will never resolve.
-// Returns the number of purged vertices.
-func (d *DAG) PurgePendingBeforeRound(minRound uint64) int {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	purged := 0
-	for hash, data := range d.pendingVertices {
-		v := types.GetRootAsVertex(data, 0)
-		if v.Round() < minRound {
-			delete(d.pendingVertices, hash)
-			purged++
-		}
-	}
-
-	if purged > 0 {
-		logger.Info("purged orphan pending vertices",
-			"purged", purged,
-			"remaining", len(d.pendingVertices),
-			"minRound", minRound,
-		)
-	}
-
-	return purged
-}
-
-// removePendingVertex removes a vertex from the pending buffer.
-func (d *DAG) removePendingVertex(hash Hash) {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	delete(d.pendingVertices, hash)
 }
 
 // livenessLoop ensures progress even when idle by periodically trying to produce.
