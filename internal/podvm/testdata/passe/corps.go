@@ -4,6 +4,7 @@ package main
 type cout struct {
 	Instr, Blocs, Vars, Prof, Octets, Appels, Virgules, Charges int
 	Phi                                                         int // Phi compte, pour chaque bloc où plusieurs chemins se rejoignent, les variables écrites dedans
+	Sauts                                                       int // Sauts compte les branches : br, br_if, et chaque entrée de br_table
 	Boucles, Poids                                              int // Boucles est la plus grande profondeur de boucles, Poids la somme sur les blocs des boucles qui les entourent
 	Valeurs                                                     int // Valeurs compte les instructions qui rendent une valeur nouvelle
 }
@@ -146,6 +147,7 @@ func (m *module) lisCorps(l *lecteur, fin int, f *fonction) {
 			}
 		case op == 0x0C || op == 0x0D:
 			etiquette(l.u32())
+			f.c.Sauts++
 			if op == 0x0C {
 				haut.mort = true
 			}
@@ -154,6 +156,7 @@ func (m *module) lisCorps(l *lecteur, fin int, f *fonction) {
 			for i := uint64(0); i <= uint64(n); i++ {
 				etiquette(l.u32())
 			}
+			f.c.Sauts += int(n) + 1
 			f.segs[seg].cout++
 			haut.mort = true
 		case op == 0x0F:
