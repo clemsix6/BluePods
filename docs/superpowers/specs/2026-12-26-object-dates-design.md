@@ -90,7 +90,7 @@ The time will guard leases, stakes and deadlines, so here is what it is worth. A
 
 | Stake with false clocks | At rest | At full load |
 |---|---|---|
-| A third or less | Nothing | Nothing |
+| Less than a third | Nothing | Nothing |
 | A little more than a third | 1.4 hours pass in one | 14 hours pass in one |
 | Half | 4 hours pass in one, or the time stands still | 40 hours pass in one, or the time stands still |
 
