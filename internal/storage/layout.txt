@@ -1,0 +1,142 @@
+# What a node stores: one line per kind of entry, with the sizes in bytes of its keys and
+# values as the history of the crash test writes them, then the schemas of a vertex.
+#
+# A data directory carries the hash of this file, and a node refuses any other. Every
+# change made here, comments included, refuses the directories written before it.
+#
+# After a change of what is stored, write the file again:
+#   UPDATE_LAYOUT=1 go test ./internal/consensus -run TestStoredLayout
+#
+# The test sees neither bytes that change their meaning but not their size, nor a kind of
+# entry its history never writes. Add a line that says so at the end of this header. It
+# also sees a longer name or address in that history, which changes nothing stored: keep
+# the sizes of the history instead of writing the file again.
+#
+# Written outside that history, and checked by the aggregation package:
+# objsig: keys [39] values [104]
+
+c: keys [34] values [1]
+d: keys [6 7] values [72]
+fault/ keys [38] values [216]
+m:coins_total keys [13] values [8]
+m:commitCursor keys [14] values [8]
+m:commitFloor keys [13] values [8]
+m:committedMembers keys [18] values [132 164]
+m:currentEpoch keys [14] values [8]
+m:eligibleHolders keys [17] values [4 132]
+m:epochAdditions keys [16] values [4 36]
+m:epochFees keys [11] values [20 36]
+m:epochHolders keys [14] values [400 510]
+m:epochRoundsProduced keys [21] values [60 180 236 356]
+m:issuanceRate keys [14] values [8]
+m:latestRound keys [13] values [8]
+m:liveValidators keys [16] values [528 670]
+m:nextEligibleHolders keys [21] values [4 132]
+m:nextEpochHolders keys [18] values [4 400 510]
+m:pendingRemovals keys [17] values [4 36]
+m:prevEligibleHolders keys [21] values [4 132]
+m:prevEpochHolders keys [18] values [4 400 510]
+m:producedMembers keys [17] values [36 132]
+m:stateAdopted keys [14] values [1]
+m:strictStartRound keys [18] values [8]
+m:supply keys [8] values [8]
+o: keys [34] values [136 152 172]
+r: keys [42] values [32]
+t: keys [34] values [55]
+v: keys [34] values in vertex.fbs
+vc/ keys [35] values [1]
+vq/ keys [35] values [1]
+
+vertex.fbs
+namespace types;
+table QuorumProof {
+object_id:[ubyte];
+bls_signature:[ubyte];
+signer_bitmap:[ubyte];
+}
+table AttestedTransaction {
+transaction:Transaction;
+objects:[Object];
+proofs:[QuorumProof];
+attestation_epoch:uint64;
+}
+table VertexLink {
+hash:[ubyte];
+producer:[ubyte];
+}
+table FeeSummary {
+total_fees:uint64;
+total_burned:uint64;
+total_epoch:uint64;
+}
+table Vertex {
+hash:[ubyte];
+round:uint64;
+producer:[ubyte];
+signature:[ubyte];
+parents:[VertexLink];
+transactions:[AttestedTransaction];
+epoch:uint64;
+fee_summary:FeeSummary;
+timestamp:uint64;
+frontier_round:uint64;
+index_root:[ubyte];
+body_hash:[ubyte];
+}
+root_type Vertex;
+
+transaction.fbs
+namespace types;
+table ObjectRef {
+id:[ubyte];
+version:uint64;
+domain:string;
+}
+table DeclaredOp {
+kind:ubyte;
+object_id:[ubyte];
+target_kind:ubyte;
+target:[ubyte];
+name:string;
+term_epochs:uint32;
+}
+table Transaction {
+hash:[ubyte];
+read_refs:[ObjectRef];
+mutable_refs:[ObjectRef];
+created_objects_replication:[uint16];
+sender:[ubyte];
+signature:[ubyte];
+pod:[ubyte];
+function_name:string;
+args:[ubyte];
+max_create_domains:uint16;
+max_gas:uint64;
+gas_coin:[ubyte];
+fee_payer:[ubyte];
+sponsor_signature:[ubyte];
+valid_until:uint64;
+deleted_objects:[ubyte];
+operations:[DeclaredOp];
+}
+root_type Transaction;
+
+object.fbs
+namespace types;
+enum ObjectKind : ubyte {
+Object = 0,
+Coin = 1,
+Delegation = 2,
+}
+table Object {
+id:[ubyte];
+version:uint64;
+owner:[ubyte];
+replication:uint16;
+content:[ubyte];
+fees:uint64;
+parent_kind:ubyte;
+kind:ObjectKind;
+}
+root_type Object;
+

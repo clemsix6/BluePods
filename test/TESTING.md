@@ -417,7 +417,7 @@ foreign. It is emitted just before `node.ready`, and never together with
 `sync.completed` in the same journal segment — a start does one or the other.
 
 `node.stopping`'s `reason` attribute is a signal name (`interrupt`,
-`terminated`), `sync_unverified` or `storage_failed`.
+`terminated`), `sync_unverified`, `storage_failed` or `data_format`.
 
 - `sync_unverified`: a joining node aborted rather than go live on a snapshot no
   stake quorum of its checkpointed validator set attested (a wrong or stale
@@ -427,6 +427,9 @@ foreign. It is emitted just before `node.ready`, and never together with
 - `storage_failed`: the disk refused a read or a write, and the process exited
   with an error status, whatever it was doing. Writes reach the disk behind the
   node's back, so a few may still seem to succeed before it stops.
+- `data_format`: the data directory was written by a version of the node that
+  stored things differently. The node refuses it before opening it, changes
+  nothing in it, and exits with an error status (`TestScenarioColdRestart`).
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,

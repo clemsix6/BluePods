@@ -1,6 +1,8 @@
 package scenarios
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"BluePods/internal/network"
@@ -66,7 +68,8 @@ const (
 // triggers (every other adversarial scenario uses Kill). Phase C brings the
 // bootstrap node back first, in bootstrap mode, over its own data directory,
 // then brings the other four back one at a time, each resuming from the
-// committed state it stopped on. Phase D confirms the cardinal
+// committed state it stopped on; the first of them is also started once over
+// a directory in another format, which it must refuse. Phase D confirms the cardinal
 // properties hold across the cold restart, with founder_stake_preserved as
 // the discriminating sub-test for the durable validator-set restore.
 //
@@ -202,6 +205,8 @@ func coldRestartPhaseC(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
 		t.Fatalf("bootstrap node did not become ready after cold restart: %v", err)
 	}
 
+	testRefusesAnotherFormat(t, c.Node(1), node0)
+
 	for i := 1; i < coldRestartScenarioSize; i++ {
 		n := c.Node(i)
 		newSegment := inSegmentAfter(n)
@@ -213,6 +218,33 @@ func coldRestartPhaseC(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
 			t.Fatalf("node %d recorded %d node.resumed events after the cold restart, want 1: it tried to re-adopt its own committed state from a peer, which no quorum is alive to attest", i, len(resumed))
 		}
 	}
+}
+
+// testRefusesAnotherFormat starts a stopped node over a data directory that carries the
+// format of another version. The node must refuse it, say why, and exit with an error.
+// The directory then gets its own format back: the restart that follows this one shows
+// that the refusal touched nothing in it.
+func testRefusesAnotherFormat(t *testing.T, stopped, source *harness.Node) {
+	t.Helper()
+
+	path := filepath.Join(stopped.Dir, "format")
+	own, err := os.ReadFile(path)
+	requireNoErr(t, err)
+	requireNoErr(t, os.WriteFile(path, []byte("another version\n"), 0o644))
+
+	refused := inSegmentAfter(stopped)
+	requireNoErr(t, stopped.Restart(source.QUICAddr))
+
+	code, err := stopped.WaitExit(stepCtx(t))
+	requireNoErr(t, err)
+	if code != 1 {
+		t.Fatalf("node %d exited with code %d over a directory in another format, want 1", stopped.Index, code)
+	}
+	if stops := stopped.Journal().Events("node.stopping", refused, harness.Attr("reason", "data_format")); len(stops) != 1 {
+		t.Fatalf("node %d recorded %d node.stopping(reason=data_format) events over a directory in another format, want 1", stopped.Index, len(stops))
+	}
+
+	requireNoErr(t, os.WriteFile(path, own, 0o644))
 }
 
 // coldRestartPhaseD runs Phase D's five sub-tests: zero rollback across the

@@ -14,8 +14,8 @@ const (
 	// rather than syncing it from a peer.
 	EvNodeResumed = "node.resumed"
 	// EvNodeStopping marks a node beginning shutdown. Its reason is a signal
-	// name, a close cause, or "sync_unverified" when a joining node refused to
-	// go live on state no stake quorum attested.
+	// name, a close cause, or the reason of a node that refused to go on: state
+	// no stake quorum attested, a failing disk, a data directory it cannot read.
 	EvNodeStopping = "node.stopping"
 
 	// EvIngressTxReceived marks a submission accepted into the mempool path.
