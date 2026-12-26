@@ -29,7 +29,7 @@ type namedObject struct {
 //
 // What is replicated is read from the object tracker, which every node holds for
 // every object, never from the copy itself. The caller has already verified the
-// proofs, over the attached copies, and the uniqueness of the references.
+// proofs, over the attached copies, and that no two references carry the same ID.
 func (d *DAG) checkAttachedObjects(atx *types.AttestedTransaction, tx *types.Transaction) error {
 	named := d.namedReplicatedObjects(tx)
 
@@ -59,7 +59,7 @@ func (d *DAG) checkAttachedObjects(atx *types.AttestedTransaction, tx *types.Tra
 }
 
 // namedReplicatedObjects lists the replicated objects a transaction names, mutable
-// references first. A reference by domain name carries no ID and names none.
+// references first. A reference by domain name never carries an ID, so it names none.
 func (d *DAG) namedReplicatedObjects(tx *types.Transaction) []namedObject {
 	var named []namedObject
 

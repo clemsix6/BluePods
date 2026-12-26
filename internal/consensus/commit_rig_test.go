@@ -142,6 +142,7 @@ type rigTx struct {
 	maxGas  uint64                  // maxGas is the declared gas budget, zero for the client library's
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	mutable []genesis.ObjectRefData // mutable lists the mutable references
+	relayed []genesis.ObjectRefData // relayed replaces mutable once the sender has signed, nil to send what was signed
 	read    []genesis.ObjectRefData // read lists the read-only references
 	deleted []byte                  // deleted is the declared deletion set
 	ops     []genesis.DeclaredOp    // ops are the declared operations
@@ -229,9 +230,14 @@ func (r *commitRig) sign(spec rigTx) []byte {
 		spec.gasCoin, spec.mutable, spec.read, genesis.Sponsorship{}, spec.deleted, spec.ops)
 	hash := blake3.Sum256(body)
 
+	mutable := spec.mutable
+	if spec.relayed != nil {
+		mutable = spec.relayed
+	}
+
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(builder, sender, pod, spec.fn, spec.args, spec.reps, maxGas,
-		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), spec.mutable, spec.read, genesis.Sponsorship{}, nil, spec.deleted, spec.ops)
+		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), mutable, spec.read, genesis.Sponsorship{}, nil, spec.deleted, spec.ops)
 
 	proofs := spec.proofs
 	if proofs == nil {
