@@ -23,6 +23,11 @@ const (
 	// peer is to drop the message rather than wait.
 	sendStreamTimeout = 2 * time.Second
 
+	// maxPendingSends bounds the messages sendLater keeps waiting for one peer. A peer
+	// that keeps up has a handful at most, a burst of catch-up included; one that does
+	// not would otherwise gather all that is gossiped until each send times out.
+	maxPendingSends = 1024
+
 	// uniStreamReadTimeout bounds how long handleUniStream waits for a gossip
 	// message to finish arriving. Gossip messages are small, so a peer that
 	// keeps up finishes in microseconds; the bound is only ever reached by a
@@ -50,6 +55,7 @@ type Peer struct {
 	node      *Node             // node is the parent node
 	closed    atomic.Bool       // closed indicates if the peer is closed
 	sendSlot  chan struct{}     // sendSlot serialises Send, one holder at a time, acquired under the send deadline
+	pending   atomic.Int64      // pending counts the messages sendLater has not finished with
 }
 
 // PublicKey returns the remote node's ed25519 public key.
@@ -134,6 +140,23 @@ func (p *Peer) Send(data []byte) error {
 	stream.Close()
 
 	return nil
+}
+
+// sendLater sends a message without making the caller wait. The message is dropped when
+// too many are already waiting for this peer, as it is when a send times out.
+func (p *Peer) sendLater(data []byte) {
+	if p.pending.Add(1) > maxPendingSends {
+		p.pending.Add(-1)
+		return
+	}
+
+	go func() {
+		defer p.pending.Add(-1)
+
+		if err := p.Send(data); err != nil {
+			logger.Debug("send failed", "peer", p.address, "error", err)
+		}
+	}()
 }
 
 // acquireSend takes this peer's single send slot, giving up when ctx ends. It

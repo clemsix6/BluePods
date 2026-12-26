@@ -38,6 +38,9 @@ Global flags:
                       a light client also pins the index root it verifies
                       proofs against.
 
+A command that sends a transaction returns once the network has decided it, and
+fails with the reason if the network refused it.
+
 Commands:
   network founder --key <file> --quic <addr> --stake <n>
                                          Print this node's founder entry
@@ -49,11 +52,13 @@ Commands:
   validators                             List validators (pubkey hex, QUIC addr)
   coin faucet <pubkey-hex> <amount>      Mint a coin to a public key
   coin transfer <coin-id-hex> <to-hex>   Transfer a coin to a public key
-  object create --replication N [--content STRING]
+  object create --replication N [--content STRING] --gas-coin <hex>
                                          Create a replicated object, print its ID hex
   object show <id-hex>                   Show owner, version, replication, content
-  object set <id-hex> <STRING>           Overwrite content via set_object
-  object transfer <id-hex> <to-hex>      Transfer ownership
+  object set <id-hex> <STRING> <gas-coin-hex>
+                                         Overwrite content via set_object
+  object transfer <id-hex> <to-hex> <gas-coin-hex>
+                                         Transfer ownership
   object reparent <id-hex> <new-parent-hex> <gas-coin-hex>
                                          Move an object under a new ObjectParent
   object delete <id-hex> <gas-coin-hex>  Destroy an object (must have no children)

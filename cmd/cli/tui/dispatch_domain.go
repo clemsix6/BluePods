@@ -37,11 +37,10 @@ func dispatchDomain(c *client.Client, w *client.Wallet, lc *client.LightClient, 
 }
 
 // dispatchDomainRegister handles: domain register <name> <objectId> <term> <gasCoin>.
-// It names an object the wallet already owns. The spec §8 two-transaction
-// create-then-register saga (pkg/client's Wallet.RegisterNewObjectDomain) is
-// not exposed here: the console takes only positional arguments, and the
-// saga's replication/content parameters do not fit that shape — use bpctl's
-// `domain register --replication N` for a brand-new object.
+// It names an object the wallet already owns. Naming a brand-new object is not
+// exposed here: the console takes only positional arguments, and the replication
+// and content of the object do not fit that shape — use bpctl's
+// `domain register --replication N` instead.
 func dispatchDomainRegister(c *client.Client, w *client.Wallet, cmd command) (string, [32]byte, error) {
 	name := arg(cmd, 0)
 

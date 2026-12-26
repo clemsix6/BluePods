@@ -67,6 +67,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioSponsored` | 5 |
 | functional | `TestScenarioHierarchy` | 5 |
 | functional | `TestScenarioDomains` | 5 |
+| functional | `TestScenarioCLI` | 5 |
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
@@ -210,6 +211,11 @@ match.
 timeout, so it is bounded, and it returns the instant the matching event
 lands rather than after a fixed guess. A scenario that finds itself reaching
 for a sleep is missing an event to wait on instead.
+
+A wait that has no event to rely on and asks a node instead is paced by
+`networkPollInterval`, never by the period used to re-read a journal: nodes
+hold the harness to the same request limit per IP as any other client, and
+refuse what exceeds it.
 
 ### Partitions
 
@@ -358,8 +364,9 @@ aggregate is forgeable by whoever chose it, and a validator without a key would 
 elected to hold objects it can never attest.
 
 `proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
-or attached objects that are not exactly the replicated objects the transaction
-names, in reference order, each under its own proof. The sender does not sign the
+more copies or proofs than the transaction has references, or attached objects that
+are not exactly the replicated objects the transaction names, in reference order,
+each under its own proof. The sender does not sign the
 wrapper, so nothing is charged and the hash is not recorded: the same transaction
 can commit later under an honest wrapper, and a journal then holds two
 `tx.committed` events for it.
@@ -367,7 +374,8 @@ can commit later under an honest wrapper, and a journal then holds two
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
 `created_objects_replication`, an operation list past its bound, or references
-that are too many, malformed, or repeated. Client
+that are too many, malformed, repeated, or that give both an ID and a domain name.
+It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
@@ -382,8 +390,8 @@ same way at both ingress seams (a client submission and a gossiped body this
 node did not itself receive from a client): `invalid_submission` for a
 structural failure (an unparseable body, a missing nested transaction, a
 malformed hash) and `malformed_shape` for the same shape-gate refusal
-`tx.committed`'s `malformed_shape` names above, caught before the body ever
-reaches consensus.
+`tx.committed`'s `malformed_shape` names above, or for a wrapper with more copies or
+proofs than references, caught before the body ever reaches consensus.
 
 `node.resumed` marks a start that booted from the committed state already in
 its data directory instead of taking state from a peer: no snapshot was
@@ -473,6 +481,8 @@ the number of the repetition when there are several.
 - A new scenario joins the nightly corpus by existing: the workflow takes its
   list from the test binary, so every scenario's name starts with
   `TestScenario`. A red night opens an issue, or comments on the open one.
+- A unit test that skips itself fails CI. If it has a good reason to, it goes on
+  the list in `.github/scripts/unit-tests.sh`, with that reason.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.

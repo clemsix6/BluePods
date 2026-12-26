@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/network"
 	"BluePods/internal/sync"
 )
@@ -82,7 +82,7 @@ func TestHandleStateFingerprint_Success(t *testing.T) {
 func TestHandleTestControl_DisabledRefusal(t *testing.T) {
 	n := &Node{cfg: &Config{TestHooks: false}}
 
-	var buf bytes.Buffer
+	var buf eventstest.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	defer slog.SetDefault(old)
@@ -103,7 +103,7 @@ func TestHandleTestControl_DisabledRefusal(t *testing.T) {
 		t.Fatalf("err = %q, want %q", resp.Err, testHooksDisabledErr)
 	}
 
-	if buf.Len() != 0 {
+	if buf.String() != "" {
 		t.Fatalf("expected no event emitted while disabled, got: %s", buf.String())
 	}
 }
@@ -125,7 +125,7 @@ func TestHandleTestControl_SetAndClearEmitEvents(t *testing.T) {
 
 	n := &Node{cfg: &Config{TestHooks: true}, network: netNode}
 
-	var buf bytes.Buffer
+	var buf eventstest.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	defer slog.SetDefault(old)
@@ -207,7 +207,7 @@ func TestHandleTestControl_UnknownOp(t *testing.T) {
 
 // assertEventEmitted scans buf's newline-delimited JSON records for one whose
 // "event" attribute equals name, failing the test if none matches.
-func assertEventEmitted(t *testing.T, buf *bytes.Buffer, name string) {
+func assertEventEmitted(t *testing.T, buf *eventstest.Buffer, name string) {
 	t.Helper()
 
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {

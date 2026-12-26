@@ -69,7 +69,7 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen storage: %v", err)
 	}
-	defer db2.Close()
+	t.Cleanup(func() { db2.Close() })
 
 	dag2 := New(db2, stakedSet(keysOf(vals[:1])), nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(epochLen), WithListenerMode())
