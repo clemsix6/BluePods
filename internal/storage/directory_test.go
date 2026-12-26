@@ -52,6 +52,31 @@ func TestOpenDirectory_AfterACrashAtCreation(t *testing.T) {
 	}
 }
 
+// TestOpenDirectory_TakesADirectoryThatStoresNothing opens directories that hold no entry
+// yet: a mount point made beforehand, and one whose storage was emptied by an operator.
+func TestOpenDirectory_TakesADirectoryThatStoresNothing(t *testing.T) {
+	cases := map[string]func(dir string) error{
+		"empty storage":           func(dir string) error { return os.Mkdir(filepath.Join(dir, storageName), 0755) },
+		"another format, no data": func(dir string) error { return os.WriteFile(filepath.Join(dir, formatName), []byte("other\n"), 0644) },
+		"a log and nothing else":  func(dir string) error { return os.WriteFile(filepath.Join(dir, "node.log"), []byte("x"), 0644) },
+	}
+
+	for name, prepare := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := prepare(dir); err != nil {
+				t.Fatalf("prepare the directory: %v", err)
+			}
+
+			for _, attempt := range []string{"first start", "second start"} {
+				if err := openAndClose(t, dir); err != nil {
+					t.Fatalf("%s: %v", attempt, err)
+				}
+			}
+		})
+	}
+}
+
 // TestOpenDirectory_RefusesAnotherFormat opens directories written by other versions:
 // one that left no format, and one that left its own. The refusal says where the
 // directory is, and touches nothing.

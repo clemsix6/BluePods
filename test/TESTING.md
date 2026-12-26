@@ -426,7 +426,7 @@ foreign. It is emitted just before `node.ready`, and never together with
   node's back, so a few may still seem to succeed before it stops.
 - `data_format`: the data directory was written by a version of the node that
   stored things differently. The node refuses it before opening it, changes
-  nothing in it, and exits with an error status.
+  nothing in it, and exits with an error status (`TestScenarioColdRestart`).
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,

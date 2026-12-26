@@ -1,0 +1,2 @@
+# This file is hashed into the node, so its bytes must be the same on every machine.
+internal/storage/layout.txt text eol=lf

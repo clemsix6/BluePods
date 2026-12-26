@@ -5,16 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"reflect"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"BluePods/internal/types"
 )
 
-// layoutPath is the description of what a node stores, which names its format.
-const layoutPath = "../storage/layout.txt"
+const (
+	// layoutPath is the description of what a node stores, which names its format.
+	layoutPath = "../storage/layout.txt"
+
+	// schemaDir holds the schemas of what a node encodes.
+	schemaDir = "../../types"
+
+	// vertexSchema is the schema of a stored vertex. It includes that of an object.
+	vertexSchema = "vertex.fbs"
+)
 
 // entrySizes holds the sizes met for one kind of entry.
 type entrySizes struct {
@@ -22,8 +28,8 @@ type entrySizes struct {
 	values []int // values are the distinct value sizes, sorted
 }
 
-// TestStoredLayout replays the crash test history and compares the kinds and sizes of
-// what the node stores with the description its data directories are named after. A
+// TestStoredLayout replays the crash test history and compares what the node stores, and
+// the schema of a vertex, with the description its data directories are named after. A
 // change made without rewriting that description would let a node open a directory it
 // misreads.
 func TestStoredLayout(t *testing.T) {
@@ -36,7 +42,7 @@ func TestStoredLayout(t *testing.T) {
 	if !found {
 		t.Fatal("the layout has no header followed by an empty line")
 	}
-	want := header + "\n\n" + describeLayout(storedSizes(t))
+	want := header + "\n\n" + describeSizes(storedSizes(t)) + "\n" + describeSchema(t, vertexSchema, make(map[string]bool))
 
 	if string(written) == want {
 		return
@@ -72,17 +78,12 @@ func storedSizes(t *testing.T) map[string]*entrySizes {
 	return sizes
 }
 
-// storeRareEntries writes what this history never does: a vertex set aside, the proof of
-// a fault, the marks of a joiner, and the start of the strict regime.
+// storeRareEntries writes what this history never does: a vertex set aside, the marks of a
+// joiner, and the start of the strict regime.
 func (n *crashNode) storeRareEntries(t *testing.T) {
 	t.Helper()
 
-	v := n.world.rounds[1][0]
-	n.dag.store.markQuarantined(v.hash)
-
-	record, _ := verifiableEvidence(types.GetRootAsVertex(v.data, 0), Hash{1})
-	n.dag.store.putFault(v.hash, record.encode())
-
+	n.dag.store.markQuarantined(n.world.rounds[1][0].hash)
 	n.dag.store.saveCommitFloor(1)
 	n.dag.strictLatched = true
 	if err := errors.Join(MarkStateAdopted(n.db), n.db.SetBatch(n.dag.epochStateKVs())); err != nil {
@@ -128,19 +129,51 @@ func addSize(sizes []int, size int) []int {
 	return slices.Insert(sizes, at, size)
 }
 
-// describeLayout writes one line per kind of entry, then the fields of an object, whose
-// encoding leaves out those that hold their default value.
-func describeLayout(sizes map[string]*entrySizes) string {
+// describeSizes writes one line per kind of entry. The size of a vertex says what the
+// history put in it, not how it is stored: its schema does.
+func describeSizes(sizes map[string]*entrySizes) string {
 	var lines []string
 	for kind, s := range sizes {
-		lines = append(lines, fmt.Sprintf("%s keys %v values %v\n", kind, s.keys, s.values))
+		values := fmt.Sprint(s.values)
+		if kind == string(prefixVertex) {
+			values = "in " + vertexSchema
+		}
+		lines = append(lines, fmt.Sprintf("%s keys %v values %s\n", kind, s.keys, values))
 	}
 	slices.Sort(lines)
 
-	object := reflect.TypeOf(types.ObjectT{})
-	for i := range object.NumField() {
-		lines = append(lines, fmt.Sprintf("object field %s %s\n", object.Field(i).Name, object.Field(i).Type))
+	return strings.Join(lines, "")
+}
+
+// describeSchema returns the definitions of a schema and of those it includes, without
+// their comments. A field that the history leaves empty takes no room in what is stored,
+// so the sizes do not show it. Schemas already in seen are left out.
+func describeSchema(t *testing.T, name string, seen map[string]bool) string {
+	t.Helper()
+
+	if seen[name] {
+		return ""
+	}
+	seen[name] = true
+
+	schema, err := os.ReadFile(filepath.Join(schemaDir, name))
+	if err != nil {
+		t.Fatalf("read a schema: %v", err)
 	}
 
-	return strings.Join(lines, "")
+	var included, own strings.Builder
+	own.WriteString(name + "\n")
+	for line := range strings.Lines(string(schema)) {
+		code, _, _ := strings.Cut(line, "//")
+		words := strings.Fields(code)
+		switch {
+		case len(words) == 0:
+		case words[0] == "include":
+			included.WriteString(describeSchema(t, strings.Trim(words[1], `";`), seen))
+		default:
+			own.WriteString(strings.Join(words, " ") + "\n")
+		}
+	}
+
+	return own.String() + "\n" + included.String()
 }

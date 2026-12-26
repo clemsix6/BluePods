@@ -28,7 +28,7 @@ A node that syncs never goes live on state nobody attested, so it refuses to sta
 
 Only a node holding nothing syncs. Restart one of the commands above over a data directory it has already been running on and it resumes from the committed state it owns, catching up through ordinary gossip: it fetches no snapshot and proves nothing to anyone, because none of that state is foreign to it. Keep passing the same flags either way — the node decides which it is from its data directory, and the anchor is what it needs if that directory turns out to be empty. This is also what lets a cluster come back from being fully stopped, where the first node back has no live quorum to be attested by.
 
-A data directory only opens with the version of the node that wrote it, or one that stores things the same way. Any other refuses to start and leaves the directory untouched. The way out is an empty directory, from which the node joins again.
+A data directory only opens with the version of the node that wrote it, or one that stores things the same way. Any other refuses to start and leaves the directory untouched. The way out is an empty directory, from which the node joins the network again. That holds for the node that founded it too: over an empty directory it needs `-bootstrap-addr` and an anchor, since `-bootstrap` would found another network.
 
 Run on a terminal, a node draws a live dashboard: round, transactions per second, connected peers, committed transactions. Add `--log` if you would rather have plain logs, which is also what you get automatically when the output is not a terminal.
 
