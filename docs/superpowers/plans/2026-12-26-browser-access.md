@@ -4,7 +4,7 @@
 
 **Goal:** A web page talks to a node directly, checks by itself what it is told, and signs with a key that never leaves it.
 
-**Architecture:** The node gains an optional WebTransport entry (`internal/web`) that shares the request handlers and the per-address allowance of the client port. The Go client (`pkg/client`) becomes able to run without QUIC and without C, is compiled to WebAssembly, and runs in a worker behind a small JavaScript module (`web/`). The page starts from a committee the site ships, and labels each answer `proved`, `signed` or `told`.
+**Architecture:** The node gains an optional WebTransport entry (`internal/web`) that shares the request handlers and the per-address allowance of the client port. The Go client (`pkg/client`) becomes able to run without QUIC and without C, is compiled to WebAssembly, and runs in a worker behind a small JavaScript module (`web/`). The page starts from a committee the site ships, and labels each answer `proved` or `told`.
 
 **Tech stack:** Go 1.27, `webtransport-go` 0.10.0, WebAssembly, plain JavaScript modules, WebCrypto, IndexedDB.
 
@@ -47,16 +47,17 @@ The inputs the spec implies and that no obvious test covers, each pinned in the 
 | 2 | Certificates, entry records, the module, its worker, keys, tests in browsers | batch 1 |
 | 3 `review` | The entry in the node | #55, #33 |
 | 4 `review` | A committee believed by its age, on both clients | #33, which also brings the birth date of a network (`Network.BornAt`, milliseconds), and the trust file of the forgetting history work |
-| 5 | Replicated objects through one node, and the general call | the decision on #95, then #19, #35, batch 3 |
-| 6 | The library a site uses, against a real cluster | batches 2 to 5, #84 |
+| 5 | Withdrawn, see below | |
+| 6 | The library a site uses, against a real cluster | batches 2 to 4, #84 |
 | 7 | Recent rounds, transactions and the live feed | #69 |
 | 8 | Documents, weight, a real phone: end of the first delivery | batches 1 to 7 |
 | 9 | Proofs of the state, in the node | #58 |
-| 10 | Proofs in the library: end of the second delivery | batch 9, object dates |
+| 10 | Proofs in the library | batch 9, object dates |
+| 11 | Calls, and writing the objects some validators keep: end of the second delivery | batch 10, #95 as code, the limits of a page's key |
 
-Batches 3 to 10 stand on work that is not merged. Before each is dispatched, the orchestrator merges `main`, reads what landed, and corrects names and signatures here in a commit of its own. What a batch promises does not change that way.
+Batches 3 to 11 stand on work that is not merged. Before each is dispatched, the orchestrator merges `main`, reads what landed, and corrects names and signatures here in a commit of its own. What a batch promises does not change that way.
 
-**Batch 5 may go.** #95 puts the hash of every object's content in the state. If it is accepted, no client collects attestations any more, a page reads an object from any node and compares it with its proven hash, and `purebls` leaves with the gathering. The general call then moves to batch 6. Nothing of batch 5 is written before that decision.
+**Batch 5 is withdrawn.** It gathered the signatures of the holders of an object through one node. #95, approved on 2026-12-26, puts the hash of every object's content in the state: a copy from any node is checked against it, and nobody gathers anything. What remained of the batch goes elsewhere: the shared search for a copy to task 3.3, the general call and the writes to batch 11, once the form of a transaction has changed.
 
 **`review` marks.** Batch 3 lands messages that everything after it speaks, and shared limits whose error would pass its own tests. Batch 4 decides what every later answer is allowed to claim.
 
@@ -173,9 +174,9 @@ var ErrNeedsAttestations = errors.New("the transaction needs attestations")
 func NewClientOver(t *Transport, systemPod [32]byte) *Client
 ```
 
-`Client` holds a `submitter` in place of `*daemon.Daemon`, and loses `nodeAddr`, which nothing reads. `Client.Validators` asks the transport, in both builds. `NewClient` keeps the daemon. The submitter of `NewClientOver`, in `direct.go`, sends as is what touches only objects everyone holds, and returns `ErrNeedsAttestations` for the rest until task 5.2 gives it the attestations. It has no build tag, so it is tested on both sides.
+`Client` holds a `submitter` in place of `*daemon.Daemon`, and loses `nodeAddr`, which nothing reads. `Client.Validators` asks the transport, in both builds. `NewClient` keeps the daemon. The submitter of `NewClientOver`, in `direct.go`, sends as is what touches only objects everyone holds, and returns `ErrNeedsAttestations` for the rest until batch 11. It has no build tag, so it is tested on both sides.
 
-`browsers.yml` runs on a pull request that touches what the page is made of, and nowhere else: the runners are shared. The paths are the packages `go list -deps ./pkg/client` names under `internal/` and `pkg/` today (`attest`, `events`, `genesis`, `index`, `logger`, `network`, `types`, `validators`, `client`, `daemon`), then `internal/web/**`, `web/**`, `cmd/web/**`, `test/browser/**`, `Justfile`, `go.mod` and the workflow itself. In this batch it holds one job, the tests below. Task 2.4 adds the browsers.
+`browsers.yml` runs on a pull request that touches what the page is made of, and nowhere else: the runners are shared. The paths are the packages `go list -deps ./pkg/client` names under `internal/` and `pkg/` today (`events`, `genesis`, `index`, `logger`, `network`, `types`, `validators`, `client`, `daemon`), then `internal/web/**`, `web/**`, `cmd/web/**`, `test/browser/**`, `Justfile`, `go.mod` and the workflow itself. In this batch it holds one job, the tests below. Task 2.4 adds the browsers.
 
 - [ ] **Test** `TestDirect_PaysWithoutAttestations`: over a fake sender, a payment between coins is submitted, byte for byte the raw transaction.
 - [ ] **Test** `TestDirect_RefusesWhatNeedsAttestations`: a write to an object with three holders returns `ErrNeedsAttestations`, and nothing is submitted.
@@ -185,7 +186,7 @@ func NewClientOver(t *Transport, systemPod [32]byte) *Client
 - [ ] **Check, unchanged node:** `go build ./... && go vet ./...`, then `./internal/network`, `./internal/genesis`, `./pkg/client`, `./pkg/daemon`.
 - [ ] Commit: `The Go client runs in a browser`
 
-**As built:** two concurrency tests of `internal/index` yield in their loops, since WebAssembly has one thread. `pkg/client` does not import `attest` in the browser until batch 5.
+**As built:** two concurrency tests of `internal/index` yield in their loops, since WebAssembly has one thread. `pkg/client` does not import `attest` in the browser.
 
 ---
 
@@ -242,7 +243,7 @@ func (r Record) Expires() time.Time
 
 **The program** registers one function, `bluepods(method, args)`, which returns a promise. **The worker** loads it and passes calls: `{id, method, args}` in, `{id, value}` or `{id, error: {code, message, detail}}` out. **`call.js`** starts the worker once, matches answers to calls, and turns an error into a `BluePodsError` with `code`, `message` and `detail`. **The module** is what a site imports, and goes through it. A test page imports `call.js` directly.
 
-The tagged build adds two methods, so that the chain from the page to the pairing is exercised before there is a node to talk to: `verifySample`, which takes one entry of `vectors.json` and a number of times, checks the aggregate that many times and gives the verdict, and `crash`, which panics. The file stays where it is, in `internal/attest/testdata`: `Serve` gives it to the page, which picks the entries "67 signers" and "67 signers, one replaced".
+The tagged build adds two methods, so that the chain from the page to the program is exercised before there is a node to talk to: `verifySample`, which takes a message signed by many Ed25519 keys and a number of times, checks every signature that many times and returns the verdict, and `crash`, which ends the program the way a bug would.
 
 - [ ] **Check:** with a program that ends or panics, every pending call and every later one is rejected with code `internal`, and none waits for ever. Tested in task 2.4, page `crash`.
 - [ ] **Check:** `just web` twice in a row gives the same `bluepods.wasm`, compared by hash.
@@ -318,7 +319,7 @@ type Report struct {
 - Each page reports each check, then `done`. A test fails on a reported error, on a missing check, and after 60 seconds.
 - **The job:** Chrome and Firefox only, one after the other, `timeout-minutes: 10`, on the paths of task 1.4. It prints both versions first. The browsers are those of the runner image, not downloaded.
 
-- [ ] **Test** `TestLibrary_Sample`: the aggregate of 67 signers verified over and over for at least one second, the one with a signer replaced refused, while a timer of the page keeps firing at least every 100 ms. The report gives the longest gap. Run on the page's own thread, the same test must fail: do it once and quote it.
+- [ ] **Test** `TestLibrary_Sample`: 67 signatures made by the browser verified over and over for at least one second, the same with one replaced refused, while a timer of the page keeps firing at least every 100 ms. The report gives the longest gap. Run on the page's own thread, the same test must fail: do it once and quote it.
 - [ ] **Test** `TestLibrary_Keys`: every check of task 2.3.
 - [ ] **Test** `TestLibrary_Crash`: the check of task 2.2.
 - [ ] **Check:** break one assertion on purpose, see the test fail in both browsers, restore it. Quote the failure.
@@ -331,7 +332,7 @@ type Report struct {
 - `Report` has a `Note`, which carries what a check measured. The server and the script the pages share have files of their own, `server.go` and `pages/report.js`.
 - An error of the worker reaches a site through its calls and never as an uncaught error of the page. `TestLibrary_Crash` checks it.
 - A failure of WebCrypto itself, such as a browser without Ed25519, still reaches the caller as the browser's own error. Task 6.2 gives it a code, `unsupported`, with the other codes of the library.
-- Checking the aggregate of 67 signers takes about 40 ms in Chrome. The time to unpack 67 keys is in it, each time. Batch 8 measures it, and nothing is optimised before that.
+- Checking 67 Ed25519 signatures takes about 20 ms in Chrome and 25 ms in Firefox. Batch 8 measures it, and nothing is optimised before that.
 
 ---
 
@@ -365,7 +366,7 @@ func (n *Node) ServeClient(addr net.Addr, stream ClientStream, handle func(reque
 
 `Refusal{Code uint8, Text string}` can answer any request on the entry. Codes: `other_network`, `other_version`, `not_allowed`, `busy`, `too_large`, `failed`.
 
-**Why a debt and not a failure.** An object kept by 100 validators needs 67 of them, and the burst is 64: failing at the end of the burst would make such an object impossible to attest through the entry.
+**Why a debt and not a failure.** The search for an object kept by 100 validators may ask more of them than the burst allows. Failing at the end of the burst would hide such an object from the entry whenever its first holders are down.
 
 The client port and the entry both go through `ServeClient`. On the client port, answers stay uncounted: that is a finding reported to the work on limits, not a change of this one.
 
@@ -426,11 +427,14 @@ New messages, on the entry only: `Hello{Version uint16, Network [32]byte}` and `
 
 - `--web <address:port>` and `--web-address <host:port>`. The second without the first is an error. A validator that opens one logs a warning.
 - Event `web.opened`, attribute `address`, once the port listens.
+- **An object the node does not have** is searched at its holders, on the entry as on the client port. One search at a time per object: those who ask meanwhile share its result and pay one request, and whoever started it is charged for each holder asked. The copy is kept until the version changes, 1,000 objects at most, the oldest leaving first. For all its visitors, the node puts at most 128 questions per second. Past that, a visitor waits up to two seconds, then gets `busy`.
 - The harness gains an option that opens the entry of one node, and reads its address from the event.
 
 - [ ] **Test** `TestConfig_Web`: each accepted and refused combination.
 - [ ] **Test** `TestNode_NoWebNoPort`: without `--web`, no second UDP port and no event.
-- [ ] **Scenario** `TestScenarioWebEntry`: a cluster with a listener that opens the entry. A Go WebTransport client pins the fingerprint from `web.NewRecord`, says hello, reads the status, resolves a name, submits a payment, sees it committed. A client with a wrong fingerprint does not connect. Tasks 5.1 and 7.1 extend it.
+- [ ] **Test** `TestSearch_OneForManyVisitors`: 50 visitors, one object, one search. The first pays for the holders asked, the others one request each. A new version starts a new search.
+- [ ] **Test** `TestSearch_HoldersNeverSeeMore`: 1,000 objects asked at once. No more than 128 questions leave in any second.
+- [ ] **Scenario** `TestScenarioWebEntry`: a cluster with a listener that opens the entry. A Go WebTransport client pins the fingerprint from `web.NewRecord`, says hello, reads the status, resolves a name, submits a payment, sees it committed. A client with a wrong fingerprint does not connect. Tasks 7.1, 9.3 and 11.3 extend it.
 - [ ] Commit: `A node opens its browser entry when asked`
 
 ---
@@ -474,12 +478,12 @@ func NewLightClient(src LightClientSource, c Committee) *LightClient
 func (lc *LightClient) Committee() Committee              // what a caller saves
 ```
 
-**Two shapes of a committee.** A trust file and a network file give keys and weights: enough to judge an anchor. Checking an attestation needs more, namely each BLS key, and the members of zero weight, since a jailed validator still holds objects. So after its first verified anchor, the client always loads the full set through `VerifyValidatorSet`, even when the epoch has not changed. Until then, `VerifyAttested` returns an error that says so.
+**Two shapes of a committee.** A trust file and a network file give keys and weights: enough to judge an anchor. Showing the validators needs more, the jailed ones included. The client loads the full set through `VerifyValidatorSet` the first time a caller asks for it, even when the epoch has not changed.
 
 Rules, each with its test:
 
 - [ ] `TestCommittee_SevenDays`: one second under is believed, one over is not, for each origin. A clock two hours before `Since` believes nothing.
-- [ ] `TestLightClient_LoadsTheFullSet`: from a trust file of the present epoch, the set holds the BLS keys and a jailed member after one anchor. A node that serves another set for that root is refused.
+- [ ] `TestLightClient_LoadsTheFullSet`: from a trust file of the present epoch, the set holds a jailed member after one anchor. A node that serves another set for that root is refused.
 - [ ] `TestCommittee_JudgeLeavesOutZeroWeights`: a committee with a jailed member asks for an anchor, and the node does not refuse the request as malformed.
 - [ ] `TestCommittee_VerifyingDoesNotMakeItYounger`: after a hundred verified epochs, `Since` has not moved.
 - [ ] `TestCommittee_NewestOfThoseBelieved`: when the most recent is not believed, for its date is two hours ahead, the next one is used.
@@ -509,83 +513,6 @@ func Agree(nodes []Named, now time.Time) (Committee, error)
 - [ ] **Test** `TestAgree_NothingIsSaved`: a wallet refuses to keep a committee whose origin is agreement.
 - [ ] **Scenario**, extended: `TestScenarioDomains` resolves a name with a trust file made ten epochs earlier.
 - [ ] Commit: `bpctl reads with a trust file`
-
----
-
-## Batch 5: replicated objects through one node
-
-### Task 5.1: a node gathers attestations for a visitor (complex)
-
-**Files:** Create `cmd/node/attested.go`, its test. Modify `internal/network/messages.go`, `cmd/node/clienthandlers.go`, `internal/web/allowed.go`, `scenario_web_entry_test.go`.
-
-`GetAttested{ObjectID [32]byte}` answers `{Object []byte, Epoch uint64, Bitmap []byte, Signature []byte}`, the last three empty for an object everyone holds, or a `Refusal`.
-
-- One gathering at a time per object. Those who ask meanwhile share its result.
-- The result is kept until the object's version or the epoch changes, 1,000 objects at most, the oldest leaving first.
-- Each holder asked is charged to the visitor who started the gathering. Those who share it pay one request.
-- 128 questions per second for all visitors, by one bucket of the node. Past it, a visitor waits up to two seconds, then gets `busy`.
-- An object the node does not have is found with the same charges, on the entry only.
-- **Who holds an object** is computed in one place, `attest.ComputeHolders`, for the node, the Go client and the page. A value drawn by the network is about to enter it: the page then receives that value from the node with its proof, and nothing here computes holders in another way.
-
-- [ ] **Test** `TestAttested_OneRoundForManyVisitors`: 50 visitors, one object, each holder asked once.
-- [ ] **Test** `TestAttested_ChargesTheHolders`: an object with ten holders costs eleven requests to the first visitor, and one to the second.
-- [ ] **Test** `TestAttested_HoldersNeverSeeMore`: 1,000 objects asked at once. No holder sees more than the limit in any second.
-- [ ] **Test** `TestAttested_NewVersionNewGathering`, `TestAttested_NewEpochNewGathering`.
-- [ ] **Test** `TestAttested_TooFewHolders`: refused with the number that answered and the number needed.
-- [ ] **Test** `TestAttested_BadSignatureLeftOut`: one holder that lies. The others make the quorum, and the lie does not spoil the aggregate.
-- [ ] **Scenario:** `TestScenarioWebEntry` reads and writes a replicated object, and a validator without an entry has served attestation questions and nothing else.
-- [ ] Commit: `A node gathers attestations for its visitors`
-
-### Task 5.2: the client checks them, and writes with them (complex)
-
-**Files:** Create `pkg/client/attested.go` and its test. Modify `pkg/client/direct.go`, `pkg/daemon/submit.go`, `aggregation.go` so that the assembly of the attested transaction serves both.
-
-```go
-// Attested is an object and the proof that a quorum of its holders signed it.
-type Attested struct { Object []byte; Epoch uint64; Bitmap, Signature []byte }
-
-// VerifyAttested checks a against the committee, with the number of holders the object claims.
-// It protects a writer from paying for nothing. It does not prove the content (spec, section 7).
-func (c Committee) VerifyAttested(a Attested) error
-
-```
-
-The submitter of `NewClientOver` (task 1.4) gathers with `GetAttested` what it refused until now, and `ErrNeedsAttestations` goes. `daemon.ReplicatedRefs` leaves out an object the node does not find, and the transaction is then sent as it is: here, an object that is not found is an error, given before anything is sent.
-
-Errors: `ErrChanged` when an object no longer has the version the transaction names, `ErrNoQuorum`, `ErrUnknownEpoch` when the committee of that epoch is not verified, after one more question.
-
-- [ ] **Test** `TestVerifyAttested_Refuses`: a changed byte in each field of the object; holders computed from another committee; one signature short; an aggregate from other signers than the bitmap says; a bit past the last holder; another epoch.
-- [ ] **Test** `TestVerifyAttested_JailedMemberCounts`: a jailed holder is still one, for a client that started from a trust file.
-- [ ] **Test** `TestVerifyAttested_ProvesNoContent`: an object that claims one holder, signed by that one, passes the check, and the function's own comment and task 6.3 make sure it is given as `told`.
-- [ ] **Test** `TestSubmit_ExpiredAttestationGathersAgain`: refused at commit for its epoch. New attestations, **the same signed bytes**, and the signer was called once.
-- [ ] **Test** `TestSubmit_ChangedObjectAsksTheCaller`: `ErrChanged`, and the signer was called once.
-- [ ] Commit: `A client writes replicated objects through one node`
-
-### Task 5.3: the general call (integration)
-
-**Files:** Modify `pkg/client/transactions.go`, `cmd/cli/commands.go`, `main.go`. Test: `pkg/client/operations_test.go`, `scenario_web_entry_test.go`.
-
-```go
-// CallSpec is a call to any pod.
-type CallSpec struct {
-	Pod      [32]byte   // Pod is the pod to run
-	Function string     // Function is its function
-	Args     []byte     // Args are its encoded arguments
-	Objects  [][32]byte // Objects are those it may change
-	Reads    [][32]byte // Reads are those it only reads
-	Creates  []uint16   // Creates holds the number of holders of each object it may create
-	Gas      [32]byte   // Gas is the coin that pays
-	MaxGas   uint64     // MaxGas bounds what it may spend, the client's default when zero
-}
-
-func (w *Wallet) Call(c *Client, spec CallSpec) ([32]byte, error)
-```
-
-Versions come from the node at the time of the call. `bpctl call <pod> <function> <args-hex> …` uses it.
-
-- [ ] **Test** `TestCall_SameBytesAsSetObject`: a `Call` that spells out `set_object` gives the bytes of `SetObject`.
-- [ ] **Scenario:** `TestScenarioWebEntry` calls the system pod through `Call` from the entry.
-- [ ] Commit: `Any pod can be called from the client`
 
 ---
 
@@ -627,7 +554,7 @@ export interface Chain {
 - Candidates: the kept committee, the trust file, the founders. The newest believed one, else agreement, else none. A committee from agreement is not kept.
 - **Kept per network**, under its identity. Before writing, the library reads what is there in the same transaction and keeps the one with the more recent origin, then the higher round: two tabs do not undo each other.
 - **On a first visit, with nothing kept,** the round of two nodes is compared when the list has two. The page goes on with the more advanced one, and both must agree with the committee. It is the only thing that tells an old state from a recent one in this delivery.
-- Reading the network file checks each founder's proof of possession, about 10 ms each on a computer. Measure it with 100 founders, and report it.
+- Reading the network file in a page leaves out each founder's proof of possession, see "Coordination".
 - A refused storage is not an error here: the library starts from the files each time.
 - **`unsupported`** is the code for a browser that lacks what the library needs: WebTransport with fingerprints, or Ed25519 in WebCrypto. `connect` and `keys` both give it, in place of the browser's own error, and its detail names what is missing.
 
@@ -645,7 +572,7 @@ export interface Chain {
 - `children` and `coins` go by pages, each proved, as #84 brings them.
 - `resolve` gives the entry of the registry: the name, the object it points to, its owner, and `endsAt`. It compares the end of the name with the epoch the quorum names: past it, `object` is `null`, since the network no longer follows the name, while the owner alone can still renew it. The value itself is `null` only when the registry holds no such name, which is proved. If the duration of names moves from epochs to time before this batch, it compares with the network time of the round, and that answer is `told` as long as this time is not proven.
 - `coins(key)` lists the objects of a key, `proved`, then reads each: the sum is `told`.
-- `object(id)` also gives who must hold it, computed from the verified committee, and never says that they do. The dates of an object and the end of a name can be `null`.
+- `object(id)` gives the number of holders and not their names: a draw chooses them, and nothing proves its result to a page. The dates of an object and the end of a name can be `null`.
 
 - [ ] **Tests with the liar**, one per line of section 15's list that concerns this delivery. Each lie gives an error or `told`, never more. A table in the test holds the lie, the call and the expected result.
 - [ ] **Test**, types: a TypeScript file that uses `value` without looking at `trust` compiles, and one that treats an `Answer` as its value does not. Checked with `tsc --noEmit`, run by `npx` at a fixed version, in the browser job only.
@@ -655,11 +582,12 @@ export interface Chain {
 
 **Files:** Create `cmd/web/writes.go`. Modify `web/bluepods.js`, `bluepods.d.ts`, `web/worker.js` (asks the page to sign when the signer lives there). Test page `writes.html`.
 
-`transfer`, `split`, `create`, `write`, `give`, `attach`, `remove`, `call`, each returning `{ hash, final(): Promise<Answer<Outcome>> }`. `proved()` comes with batch 10.
+`transfer`, `split`, `create`, `write`, `give`, `attach`, `remove`, each returning `{ hash, final(): Promise<Answer<Outcome>> }`. `proved()` comes with batch 10.
 
 - Any object with `publicKey` and `sign` is a signer. The library checks the signature before sending.
 - `final()` asks until an outcome, or until the transaction can no longer be decided. It ends with code `expired` then, and never waits for ever.
-- Codes: `changed`, `refused` with the reason of the node, `no_quorum`.
+- Codes: `changed`, `refused` with the reason of the node.
+- A call, and a write that names an object only some validators keep, wait for batch 11. Until then they fail with `unsupported` before any signature, and the detail says why.
 
 - [ ] **Tests:** each write on a real cluster, read back; a signer that lies, that refuses, that never answers; `changed` when another client wrote first, with one signature asked; amounts above 2^53 exact, as `bigint`; an amount given as a `number`, refused.
 - [ ] Commit: `Writes signed by the page`
@@ -668,7 +596,7 @@ export interface Chain {
 
 **Files:** Create `test/browser/cluster_test.go`, page `journey.html`. Modify `.github/workflows/browsers.yml`, `nightly-corpus.yml`, `test/TESTING.md`.
 
-- [ ] **Test** `TestBrowser_Journey`: four validators and two listeners with an entry. The page connects, resolves a name, verifies it, creates a key, gets coins from the faucet, pays, creates and rewrites a replicated object. The test stops the listener the page uses, and the page goes on with the other within ten seconds. Under two minutes for each browser.
+- [ ] **Test** `TestBrowser_Journey`: four validators and two listeners with an entry. The page connects, resolves a name, verifies it, creates a key, gets coins from the faucet, pays, creates a replicated object and rewrites one that every validator keeps. The test stops the listener the page uses, and the page goes on with the other within ten seconds. Under two minutes for each browser.
 - [ ] The job runs the short path only: this test, and those of batch 2. It gains the steps that build the system pod, as the nightly run does, the path `cmd/node/**`, and 20 minutes at most.
 - [ ] `nightly-corpus.yml` gains one job, beside the scenarios, that runs every page of tasks 6.1 to 6.4, the lying node included. Today it only runs `./test/scenarios/`.
 - [ ] By hand, before the batch is called green: Safari on the machine, and an iPhone simulator. Quote both results.
@@ -804,16 +732,70 @@ func (s ProvenState) Transaction(p network.ProofAnswer, hash [32]byte, epoch uin
 
 **Files:** Modify `cmd/web/reads.go`, `writes.go`, `web/bluepods.d.ts`. Test pages `reads.html`, `writes.html`.
 
-The second column of section 7: `proved`, `signed`, and `proved` beside a live value. `proved()` on a write. `no_trace` with its epoch. `entrusted` asked again at each cut.
+The second column of section 7: `proved`, and `proved` beside a live value. `proved()` on a write. `no_trace` with its epoch. `entrusted` asked again at each cut.
 
-- [ ] **Tests:** each line of the table, before and after a cut; an object that claims one holder and has ten, never `signed`; an object created since the cut, `told`; an older genuine version, `signed` at most; an outcome that goes from `entrusted` to `succeeded`; a node that has just restarted, "not yet" then `proved`.
+- [ ] **Tests:** each line of the table, before and after a cut; an object whose hash the state holds, `proved`, and one being settled, `told` then `proved`; an object created since the cut, `told`; an older genuine version, `told`; an outcome that goes from `entrusted` to `succeeded`; a node that has just restarted, "not yet" then `proved`.
 - [ ] Commit: `Balances, objects and outcomes are proved`
 
-### Task 10.3: documents, and the whole path again (integration)
+### Task 10.3: the whole path again (integration)
 
 - [ ] `TestBrowser_Journey` waits for the proof of its payment and of its balance.
-- [ ] Whitepaper: what a page proves. Roadmap: what leaves it.
 - [ ] The scripted liar of task 6.3 runs again with every lie of section 15.
+- [ ] Commit: `A page waits for the proof of what it did`
+
+---
+
+## Batch 11: calls, and the objects some validators keep
+
+Written against the design of #95, to be corrected against its code: the reference to an object then carries the hash of its content, a transaction carries kinds and contents without proofs, and `pkg/daemon` no longer collects anything.
+
+### Task 11.1: the general call (complex)
+
+**Files:** Modify `pkg/client/transactions.go`, `direct.go`, `cmd/cli/commands.go`, `main.go`. Test: `pkg/client/operations_test.go`.
+
+```go
+// CallSpec is a call to any pod.
+type CallSpec struct {
+	Pod      [32]byte      // Pod is the pod to run
+	Function string        // Function is its function
+	Args     []byte        // Args are its encoded arguments
+	Objects  []ObjectState // Objects are those it may change, as the caller saw them
+	Reads    []ObjectState // Reads are those it only reads, as the caller saw them
+	Creates  []uint16      // Creates holds the number of holders of each object it may create
+	Gas      [32]byte      // Gas is the coin that pays
+	MaxGas   uint64        // MaxGas bounds what it may spend, the client's default when zero
+}
+
+// ObjectState is an object as a caller read it: what the signature covers.
+type ObjectState struct { ID [32]byte; Version uint64; Kind string; Content []byte }
+
+func (w *Wallet) Call(c *Client, spec CallSpec) ([32]byte, error)
+```
+
+The caller gives what it read, and the client never reads again in its place: the user signs what they saw. `ErrNeedsAttestations` goes, and one submitter serves the native client and the page.
+
+- [ ] **Test** `TestCall_SameBytesAsSetObject`: a `Call` that spells out `set_object` gives the bytes of `SetObject`.
+- [ ] **Test** `TestCall_SignsWhatTheCallerRead`: the object changes between the read and the call. `ErrChanged`, and the signer was called at most once.
+- [ ] **Test** `TestCall_FalseContent`: a node that gives a false content. The transaction fails, and the object is unchanged.
+- [ ] `bpctl call <pod> <function> <args-hex> …` uses it.
+- [ ] Commit: `Any pod can be called from the client`
+
+### Task 11.2: calls and contents in the library (complex)
+
+**Files:** Modify `cmd/web/reads.go`, `writes.go`, `web/bluepods.js`, `bluepods.d.ts`. Test pages `reads.html`, `writes.html`.
+
+- The content of an object is hashed and compared with its leaf. The word comes from there, by the function of task 6.3.
+- `call`, and the writes that task 6.4 left out. Before asking for a signature, a content the last cut contradicts is refused with `changed`.
+- An outside signer receives the transaction with the contents, so that a wallet can show them.
+- The limits of the key of a page are read from the state, with their proof, and a call outside them is refused before it is signed.
+
+- [ ] **Tests:** each write and a call on a real cluster, read back; `changed` with one signature asked; a content changed by the liar, never `proved` and never signed once the cut is known; a kind changed by the liar; an object being settled, `told` then `proved`; a key past its end, refused before signing.
+- [ ] Commit: `A page calls pods`
+
+### Task 11.3: documents, and a game (integration)
+
+- [ ] `TestBrowser_Journey` rewrites an object three validators keep, and two pages pass it to each other in turn.
+- [ ] Whitepaper: what a page proves. Roadmap: what leaves it.
 - [ ] Commit: `The second delivery, in the documents`
 
 ---
@@ -829,11 +811,12 @@ The second column of section 7: `proved`, `signed`, and `proved` beside a live v
 | With | What |
 |---|---|
 | #33, signatures that cover the network | Task 1.3 leaves one place where the client signs, registration apart. Its task 3.2 adds the identity there |
+| #33, the network file | `internal/genesis/founder.go` derives and checks BLS keys, in C, in a package the page is made of. Whichever lands second moves those two calls to a file left out of the browser build. A page then does not check the proofs of possession of the founders. It loses nothing: they protect signatures it never verifies, and the identity of the network is the hash of the file |
 | Staked entry and clean exit | A validator gets an owner key and a node key. Registration comes from the owner's wallet, without a BLS secret, so a page can send it through `call` |
 | #55, limits | Task 3.1 puts a second door on its gate. The number of connections is its setting |
-| #35, attestations | Tasks 1.2 and 5.2 touch `pkg/daemon` |
 | #84, the page of a key | Reads at a signed round, lists by pages, `ErrBackwards`, and the brake of the client. Whichever lands second uses the names it finds |
-| #95, content hashes | Would replace batch 5, see "Order" |
-| The signature algorithms | ML-DSA keys are held by Chrome 159, and by neither Firefox 162 nor Safari 27.0. The promise of section 10, a key the page cannot read, holds with Ed25519 only in these two |
+| #95, content hashes | Replaces batch 5 and shapes batch 11 |
+| The signature algorithms | The key of a page stays in Ed25519, with limits this design brings: what it may sign and own, until when. Task 11.2 reads them |
+| The wallet, an app | Signs in place of the page through the signer of task 1.3. The link between the two has its own design |
 | #58, provable state | Tasks 9.1 and 9.2 are reviewed by its author |
 | The explorer | Built on the names of task 7.2, in a folder of its own |

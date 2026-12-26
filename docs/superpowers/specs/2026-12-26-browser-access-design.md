@@ -1,6 +1,6 @@
 # Browser access design
 
-**Goal:** A web page talks to a node directly, with no server in between, and checks the answers itself. A public explorer, a wallet and any site built on BluePods use the same library.
+**Goal:** A web page talks to a node directly, with no server in between, and checks the answers itself. A public explorer, a game and any site built on BluePods use the same library. The wallet itself is an app, never a web page.
 
 **Why now:** Nodes speak QUIC with their own messages, which no browser can open. The planned answer was a relay speaking HTTP, which would put a server to trust and to pay for between every user and the network. Browsers now offer WebTransport, which runs over QUIC and accepts a certificate the page only knows by its fingerprint. A throwaway trial showed that this is enough (section 1).
 
@@ -18,7 +18,6 @@ A page in each browser, five nodes on one machine, no network delay. The page re
 | Full path: read, check, pay, write an object | yes | yes | yes | yes |
 | Same from a worker, key kept unreadable | yes | yes | yes | yes |
 | Quorum of 67 signatures out of 100 checked | 15 ms | 12 ms | 12 ms | 18 ms |
-| Attestation of 67 holders checked | 35 ms | 34 ms | 34 ms | 48 ms |
 
 The simulator runs on the processor of the computer, so its times say nothing about a phone.
 
@@ -35,14 +34,14 @@ Not tried: a physical phone, a real network, a page served over HTTPS from anoth
 
 ## 2. Scope
 
-In scope: the entry in the node, how a page finds and recognises a node, where its trust starts, what it verifies, how it gets attestations and proofs, the key kept in the page, and the library with its types.
+In scope: the entry in the node, how a page finds and recognises a node, where its trust starts, what it verifies, how it gets proofs, the key kept in the page, and the library with its types.
 
 Out of scope:
 
 - **What a node answers about recent rounds and transactions, and the content of the live feed.** That is `2026-12-26-node-queries-design.md`. The entry carries those messages unchanged.
 - **History.** A node with a database will answer through the same entry, with more messages.
 - **The screens.**
-- **One wallet for several sites.** A key belongs to the site that created it. The library lets an outside wallet sign (section 10), and does not build one.
+- **The wallet.** It is an app, on phones and computers. A page holds a key of its own for small things, and asks the app to sign the rest (section 10). How the two meet, by a link or a QR code, has a design of its own.
 - **HTTP.** Webhooks and calls to outside services remain the job of the relays on the roadmap.
 - **Publishing the library to a package registry.**
 
@@ -74,13 +73,6 @@ It would be a failure, even if everything else worked, that:
 
 The weight is paid once per version, then comes from the browser's cache. If it proves too heavy on a phone, the interface of section 11 does not depend on the language behind it.
 
-**Who gathers the attestations of a replicated object**
-
-| | What it trades off |
-|---|---|
-| **The node the page is connected to, and the page checks them** (chosen) | One open node is enough. It spends messages for a visitor, so they are counted |
-| The page asks each holder | What the trial did. Every validator would have to open an entry |
-
 ## 4. The entry
 
 `--web <address:port>` opens it, on a UDP port of its own. It is off by default, and a node that did not open it runs none of this code. The recommended place is a node in listener mode: it follows the network, does not vote, and passes on what is submitted to it. A validator may open it, and logs a warning. `--web-address` gives the public address when it differs.
@@ -98,8 +90,8 @@ The weight is paid once per version, then comes from the browser's cache. If it 
 | Goes through | Stays out |
 |---|---|
 | Status, health, validators, committee, index anchor, names, children, ancestors, objects, submission | Vertices, ranges of rounds, state downloads, state comparison, test control |
-| The requests and the feed of the node queries design | Attestation requests between nodes |
-| `GetAttested` (section 8), then `GetProofs` and the short form of `GetCut` (section 9) | Everything the mesh uses, the full `GetCut` included |
+| The requests and the feed of the node queries design | Questions between nodes |
+| `GetProofs` and the short form of `GetCut` (section 9) | Everything else the mesh uses, the full `GetCut` included |
 | The faucet, which a node only serves with its own option | |
 
 Any site may connect. The entry holds no session, no cookie and no privilege, so a hostile page can do nothing a program could not.
@@ -113,12 +105,12 @@ An address has one allowance, shared between this entry and the ordinary client 
 | Connections | 16 per address |
 | Requests | 64 at once per address, 32 per second, bursts of 64 |
 | Memory | 8 MB per address, 512 MB for all clients. On this entry an answer counts too, until it is sent; larger than the allowance, it is refused with that reason |
-| Questions to holders | each holder asked counts as one request, whether to attest an object or to find one the node does not have |
+| Questions to holders | each holder asked for an object the node does not have counts as one request |
 | Lists and proofs | counted for what they make the node read, as in the provable state design |
 | Feeds | 8 per address, 64 per node (node queries design) |
 | Silence | closed after 20 seconds without a request, unless it carries a feed |
 
-- **A question already being asked is not asked twice.** Visitors who want the same object share one round of questions, and the result is kept until the object or the epoch changes.
+- **A question already being asked is not asked twice.** Visitors who want the same object share one search, and the copy is kept until the object changes.
 - **The node puts at most 128 questions per second to holders for all its visitors.** A validator accepts 256 requests per second from the guests of one address, and a listener is one. The other half is left for the node's own catching up, which visitors must not starve.
 - **A request is no larger than the largest transaction the protocol accepts.**
 
@@ -153,29 +145,27 @@ To check a signature, a page must know who the validators are. The rule is the o
 
 **When none is young enough**, which is the ordinary case for a site that ships no trust file, the library asks every node of the list for its committee, and takes it if at least two answer and all agree. This is weaker than a signature, and the library says so: `start` is then `agreed`. Nothing of it is kept, so the next visit asks again. With a single node, or with nodes that disagree, the page still reads, and nothing is presented as verified.
 
-An explorer can live with that. **A wallet should ship a trust file refreshed at least once a week**, which a scheduled job on its host can do.
+An explorer can live with that. **A site where people sign for something of value should ship a trust file refreshed at least once a week**, which a scheduled job on its host can do.
 
 Whoever serves the page can already change its code. Starting from what the site ships therefore gives that person no power they did not have.
 
 ## 7. What the page checks
 
-Each answer carries one of three words:
+Each answer carries one of two words:
 
 | Word | Meaning |
 |---|---|
 | `proved` | Checked down to the signatures of two thirds of the stake |
-| `signed` | Signed by a quorum of the holders of this object, whose number is proven. It is genuine, and a later version may exist |
 | `told` | The word of one node |
 
 | Read | First delivery | Second delivery |
 |---|---|---|
 | Committee and stakes, a name, the objects of a key, the parent of an object | `proved` | `proved` |
-| Content of a replicated object | `told` | `proved` if its version is the one of the last cut, `signed` if it changed since |
-| A coin, a balance, any object everyone holds | `told` | `proved` if its version is the one of the last cut, `told` with the last proven value otherwise |
+| An object and its content, a coin, a balance | `told` | `proved` if its version is the one of the last cut, `told` with the last proven value otherwise |
 | Outcome of a transaction | `told` | `proved` once a cut has passed |
 | Rounds, recent transactions, live feed | `told` | `told` |
 
-**The first delivery proves names, lists and the committee, and no content.** The holders of a replicated object do sign it, but how many there must be is written in the object itself. A node that lies with the help of a single validator could present an object with one holder, that validator, and a signature that checks. Validators are safe from this because each of them records the number for every object. The page only learns it from the provable state.
+**The first delivery proves names, lists and the committee, and no content.** The state holds the hash of what every object contains, but a page only learns that hash from a proof of the state, which comes with the second.
 
 - **The library gives the word, never the node.** A lying node would choose the best one.
 - **The interface must show the difference.** The word is part of the type of every answer, so a developer meets it before the user does.
@@ -188,22 +178,13 @@ Each answer carries one of three words:
 
 ## 8. Replicated objects
 
-`GetAttested(object)` is served by the entry only. The node takes its copy or fetches one, asks the holders to attest it over the mesh, checks and aggregates their signatures, and answers with the object, the epoch, who signed, and the aggregated signature. For an object everyone holds, it answers with the object alone.
+Most objects are kept by a few validators only. The state holds the hash of what each one contains (`2026-12-26-content-hash-in-state-design.md`), so a copy is worth the same whoever gives it. The page takes it from the node it is connected to, which finds one at a holder when it has none. No holder signs anything.
 
-The page checks it. It computes the hash of the object, finds its holders from **the committee it has verified**, never from a list the node gives, and checks the quorum and the signature. A jailed validator still counts as a holder, since the network counts it as one.
+**Reading.** The page hashes the kind and the content it received, and compares them with the leaf of the object (section 9). Equal, the content is `proved`. While a change is being settled, under a second in normal times, the hash in the state is zero. A cut taken at that moment proves the version and not the content, which stays `told` until the next one.
 
-The answer serves two purposes:
+**Writing.** The transaction carries the kind and the content of each replicated object it names, and the signature covers their hashes. What the user saw is what they sign. A node that showed a false content can make the transaction fail, at the cost of its fee, and can never make it apply to something else. When the last cut has this version, the library checks the copy before it asks for the signature, which spares that fee.
 
-- **Changing** an object: the page signs its transaction, joins the attestations, and submits the whole. The check spares the user a fee for a transaction the validators would refuse. They check everything again, with the number of holders they know.
-- **Reading** one: with the number of holders proven (section 9), the content is `signed`, or `proved`. Until then it is `told`.
-
-**One request of the caller, one signature.**
-
-- An attestation dies shortly after the end of its epoch, and the refusal only comes when the transaction is decided. The library then gathers new ones and submits the same signed transaction again.
-- If the object itself changed, the transaction no longer applies: it names a version. The call fails with `changed`, and the caller decides. The library never signs again by itself, on content the user has not seen.
-- An attestation from an epoch whose committee the page has not verified is asked for again.
-
-Native clients go on asking holders themselves, so a validator never gathers attestations for strangers.
+**One request of the caller, one signature.** If the object changed in the meantime, the transaction no longer applies: it names a version and a hash. The call fails with `changed`, and the caller decides. The library never signs again by itself, on content the user has not seen.
 
 ## 9. Proofs
 
@@ -214,13 +195,13 @@ Every 500 rounds, each node keeps a cut of the state, 25 seconds apart at full p
 - **`GetCut(judge)`** exists in that design. The page asks for a short form of it: the signed headers, stopping at two thirds of the stake, the section roots, and the list of record entries at the signed round, which is what ties those signatures to the cut. The page computes the root of the cut from its sections, and finds it in that list. The form adds one value, the network time of the signed round. The lists of the cut itself are left out. About 18 KB with 100 validators, once per cut.
 - **`GetProofs(cut, keys)`** is added. A key is an object or a transaction. For each, the node returns the leaf and its path, or the path that shows there is none. An object costs about 0.5 KB in a state of 10,000 objects and 0.7 KB in one of a million, plus its body. For the node, it is one small read: the upper levels of a cut are in memory, and the leaves are stored in groups.
 
-**An object or a balance.** The page shows the live version, and asks for its proof in the last cut. Same version: `proved`. If it changed since, the live value stays `told`, or `signed`, until the next cut, and the answer also gives the last proven value with its round.
+**An object or a balance.** The page shows the live version, and asks for its proof in the last cut. Same version: `proved`. If it changed since, the live value stays `told` until the next cut, and the answer also gives the last proven value with its round.
 
-For a replicated object, the leaf proves the version, the number of holders, the parent and the deposit, and not the content, which only its holders know. The content comes from their attestation (section 8), now checked against a proven number. Together they give `proved`: this content, at this version, and no later one at the cut. The number every node records is set when the object is created and never changes, so it also serves for a version later than the cut, which is then `signed`. An object created since the cut is `told` until the next.
+For a replicated object, the leaf holds the hash of the content, its dates, its version, its number of holders, its parent and its deposit. The page hashes its copy and compares (section 8). An object created since the cut is `told` until the next.
 
 **A transaction.** Its status is one byte in the state: refused, succeeded, failed, or entrusted to the holders of its objects. A payment always ends in one of the first three. The page learns the outcome within a second or two from the node, and proves it at the next cut.
 
-- **`entrusted` is only true for the round that was proven**, since the outcome may be written over it later. The library asks again at each cut, until an outcome appears or the transaction is about to be forgotten, one epoch after its last.
+- **`entrusted` is only true for the round that was proven.** Every call has its outcome long before the next cut, so the library asks again there.
 - **The leaf is filed under the last epoch of the transaction.** A page knows it for its own. For one it found by its hash alone, the node tries each epoch it remembers, 258 at most, and each one counts as a read of the visitor. The answer adds the list of the epochs, 40 bytes each, which ties the tree of one epoch to the state.
 - **An absence is not "does not exist".** It is proven for one epoch only. It can also mean a transaction refused without a trace, for its signature, its form or its dates, or one already forgotten. The library gives it as `no_trace`, with the epoch.
 
@@ -230,11 +211,12 @@ For a replicated object, the leaf proves the version, the number of holders, the
 
 ## 10. The key
 
-- **The library creates it in the page and keeps it in the browser's storage for this site, in a form the page itself cannot read back.** It can only ask for signatures. A malicious script on the page could use the key while the page is open, and could not carry it away.
+- **It is for small things.** A site creates it so that its users can act without leaving the page: a seat at a table, a few chips. It is an Ed25519 key, the kind that Chrome, Firefox and Safari all keep unreadable. A post-quantum key of the kind the network plans for its accounts is held by Chrome alone (tried: ML-DSA-65 in Chrome 159, Firefox 162 and Safari 27.0). What such a key may sign and own, and until when, is a rule of the network, written in the design of the signature algorithms.
+- **What has value is signed by the wallet.** Any object with a public key and a `sign` function that receives the transaction and the message can take the place of the key of the page. The page asks, the app shows what it signs and signs. A passkey cannot do it: it signs a message of its own form, which the network does not accept.
+- **The library creates the key in the page and keeps it in the browser's storage for this site, in a form the page itself cannot read back.** It can only ask for signatures. A malicious script on the page could use the key while the page is open, and could not carry it away.
 - **`create` gives the secret once, for a backup.** The caller has to show it. This is not a formality: Safari erases everything a site stored after seven days of use without a visit to it ([WebKit](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/)), except for a site added to the home screen. The library also asks the browser to keep the storage, which it may decline.
 - **`import` takes the secret back**, on this device or another.
-- **Another signer can take its place:** an object with a public key and a `sign` function that receives the transaction and the message to sign. A browser extension or a device can then hold the key, and show what it signs. A passkey cannot: it signs a message of its own form, which the network does not accept.
-- **The key signs payments and calls.** Registering a validator needs a BLS key derived from the same secret, and the page's BLS library derives a different one. That operation is left out of the page.
+- **The key signs payments and calls.** It does not register a validator, which is the business of the owner's wallet.
 
 Every signature covers the identity of the network, which the page takes from its network file and never from a node.
 
@@ -259,7 +241,7 @@ for await (const news of chain.live()) render(news);
 ```
 
 ```ts
-type Trust = "proved" | "signed" | "told";
+type Trust = "proved" | "told";
 
 interface Answer<T> {
   value: T;
@@ -280,7 +262,7 @@ interface Start {
 - **`live()`** is the feed. It resumes by itself after a cut or a change of node, and acknowledges what the caller has handled.
 - **Identifiers are hexadecimal strings, amounts are `bigint`.**
 
-**Errors** carry a code, since browsers give nothing usable: `unreachable`, with what was tried on each node; `entry_expired`, when the fingerprints of a node have run out, which the library sees by their date; `other_network`; `other_version`; `busy`; `too_large`; `changed`; `refused`, with the reason of the node; `no_quorum`, when too few holders attest. The library puts its own deadline on every wait, because a browser may never end one.
+**Errors** carry a code, since browsers give nothing usable: `unreachable`, with what was tried on each node; `entry_expired`, when the fingerprints of a node have run out, which the library sees by their date; `other_network`; `other_version`; `busy`; `too_large`; `changed`; `refused`, with the reason of the node. The library puts its own deadline on every wait, because a browser may never end one.
 
 **Serving it.** Compressed with Brotli, the WebAssembly file goes from 5.3 to 1.1 MB. A site with a strict content policy must allow WebAssembly.
 
@@ -301,33 +283,33 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 | `internal/web` (new) | The entry: certificates, `Hello`, the list of messages, the session |
 | `internal/network` | The limits shared between two doors, the new messages, transport left out of the browser build |
 | `internal/index`, `cmd/node` | Second delivery: the path of a key in a cut, the short form of `GetCut` |
-| `internal/attest` | A second BLS implementation for the browser build, since the present one needs C |
-| `cmd/node` | `--web`, `--web-address`, gathering attestations for a visitor |
-| `pkg/client`, `pkg/daemon` | A transport that can be replaced, a signer that can be replaced, a committee believed by its age, attestations through one node, the general `call` |
+| `cmd/node` | `--web`, `--web-address`, one search for the visitors who want the same object |
+| `pkg/client`, `pkg/daemon` | A transport that can be replaced, a signer that can be replaced, a committee believed by its age, the general `call` |
 | `cmd/cli` | `bpctl web-entry` |
 | `cmd/web`, `web/` (new) | The WebAssembly program, the module, its types and its worker |
 | `Justfile`, CI | Building and testing in browsers |
-| `go.mod` | `webtransport-go` 0.10, which works with the present `quic-go`, and `circl` |
+| `go.mod` | `webtransport-go` 0.10, which works with the present `quic-go`, for the entry |
 
 | Work | Why this waits for it |
 |---|---|
 | Limits for strangers (#55) | The allowances of section 4 |
 | Listener mode (#48) | Where the entry is meant to run |
 | Network file (#33) | The identity, the founders, the birth date of the network, which dates them, and the signatures that cover the network |
-| Attestation of the whole object (#19, #35) | What an attestation covers, the kind of an object, and how long former holders keep attesting |
+| The hash of each content in the state (#95) | The second delivery only: writing an object that some validators keep, and proving its content |
 | Forgetting history | The trust file and its format. If it is not there, this work brings the file and the seven-day rule for clients |
 | Node queries | The recent rounds, the transactions and the feed. The entry can ship before, without them |
 | Provable state (#58) | The second delivery only |
 | Object dates | The second delivery only: the network time in the proven state, which tells an old state from a recent one. The rest of that delivery works without it |
 
-**Two deliveries.** The first is everything but section 9. The second is section 9, and the words it changes in sections 6 and 7. An explorer can open with the first. A wallet that holds real value should wait for the second, since a balance is only the word of a node until then.
+**Two deliveries.** The first reads, pays, creates objects and follows the network, and serves an explorer. The second adds the proofs, the words they change in sections 6 and 7, and every call that names an object only some validators keep, since the form of its transaction changes with the hash. A site where people hold something of value should wait for the second: a balance is only the word of a node until then.
 
 ## 14. What stays open
 
 - **Many users behind one address.** A mobile operator or an office shares one IPv4 address between many people. Past 16 connections or 8 feeds, the next visitor is turned away and the library tries another node. The numbers come from the client tier and were not set for web visitors. To be adjusted by observation.
 - **No limit on client connections in total.** The client tier bounds each address, not the sum. An open entry makes that easier to reach. Reported to the work on limits.
-- **What any client can already cost a node**, here or on the ordinary port, and which this work reports without fixing: an attested transaction is passed on to every peer before its signatures are checked, and a long list of children is read under a lock that a commit needs.
+- **What any client can already cost a node**, here or on the ordinary port, and which this work reports without fixing: a long list of children is read under a lock that a commit needs.
 - **A true but old state**, as section 7 says.
+- **The weight of a verified round.** About 18 KB with the present signatures of validators. Post-quantum ones, under study, would make it some 200 KB. The page checks one round per cut at most, and the first of a visit is the only one it needs in order to show something proved.
 - **A public page reaching a node on a local network.** Chrome is about to ask the user first. This only concerns development and private networks.
 - **Content policies and fingerprints.** Browser makers discuss a keyword that a site's content policy would need before using fingerprints. Nothing to do today, to be followed.
 - **An old committee can lie for seven days**, as the forgetting design explains. Same limit here.
@@ -338,12 +320,11 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 - **Records:** the warning before the end, and `entry_expired` after it.
 - **Certificates:** one pinned fingerprint; the same list from two processes; the last second of a period and the first of the next; every certificate under the two-week limit.
 - **Closed list:** every known tag, one by one, and an unknown one. Nothing passes before `Hello`. Another network and another version get their reason.
-- **Limits:** a page and a native client on one address share one allowance. More requests on one session than it has streams, one after the other. A gathering counts its holders, and so does the search for an unknown object. An answer above the allowance is refused with its reason, and a visitor that does not read its answers holds no more than its share. Two visitors asking for one object cause one round of questions. The holders never see more than the limit.
+- **Limits:** a page and a native client on one address share one allowance. More requests on one session than it has streams, one after the other. The search for an object the node does not have counts each holder asked. An answer above the allowance is refused with its reason, and a visitor that does not read its answers holds no more than its share. Two visitors asking for one object cause one search. The holders never see more than the limit.
 - **Off by default:** a node without `--web` opens no second port.
 - **Trust:** each origin, the most recent first; one second under seven days and one over; a machine clock behind the date; nodes that agree, that disagree, and a single one. A node that replays old rounds does not make a committee younger. An agreed start is forgotten at the end of the visit. A newer trust file replaces a kept committee and a kept round. A committee many epochs old judges a recent round, and one that lost a third of its stake does not.
-- **A lying node**, scripted, against the library: a changed object, an object that claims a single holder, holders from an invented committee, one signature short, an aggregate from other signers, an older version, a name past its end, an anchor below the last one seen, a false proof, a proof for another key, a false absence, a proof under the wrong epoch. None may come out as `proved` or `signed`. A genuine older version may come out as `signed` at most.
-- **Two BLS libraries:** each accepts what the other signs, and both refuse the same malformed points and signatures.
-- **Writing:** attestations that expire on the way are gathered again under the same signature, and an object that changed gives `changed` without a second one.
+- **A lying node**, scripted, against the library: a changed content, a true content under another kind, headers one signature short, headers from an invented committee, an older version, a name past its end, an anchor below the last one seen, a false proof, a proof for another key, a false absence, a proof under the wrong epoch. None may come out as `proved`.
+- **Writing:** an object that changed gives `changed` without a second signature. A false content makes the transaction fail and changes nothing, and one the last cut contradicts is never signed. An object being settled is `told`, then `proved` at the next cut.
 - **Key:** it cannot be exported, survives a reload, comes back from its secret, and signs what the Go client signs, byte for byte.
 - **In browsers, on every pull request that touches what the page is made of:** Chrome and Firefox run a page against a real cluster: connect, read, check, pay, write a replicated object, follow the feed, lose the node and move to another. Safari runs it where the test machine has a recent enough version, and by hand before a release otherwise. So does an iPhone.
 - **Scenario:** `TestScenarioWebEntry` does the same from Go, on a listener, and checks that a validator which did not open the entry saw nothing but the questions put to holders.
@@ -361,23 +342,25 @@ Decided by the supervisor:
 - The page does not believe the node. What it cannot check is shown as such.
 - The key never leaves the page.
 - History is separate work.
+- The wallet is an app, on phones and computers, never a web page. The key of a page stays in Ed25519, and is limited (2026-12-26, after the first approval).
+- Every object has the hash of its content in the state, so no page gathers signatures of holders (2026-12-26, with the design of that hash).
 
 Calls of this design:
 
 - Go for the library, at 1.1 MB compressed.
 - Two years of fingerprints, all given at once, and nothing stored, neither by the node nor by the page.
 - Seven days of trust from a file or from the founders, as for a returning node, then the agreement of at least two nodes, shown as weaker.
-- No content is presented as verified before the provable state, not even an object its holders signed.
-- Three words, `proved`, `signed` and `told`, in the type of every answer.
+- No content is presented as verified before the provable state.
+- Two words, `proved` and `told`, in the type of every answer.
 - One key per site, a backup handed over at creation, and an outside signer allowed.
 - The checks run in a worker.
 
-Left to the builder: the layout of the new messages, the names inside the worker, how attestations are kept, and how the test page reports.
+Left to the builder: the layout of the new messages, the names inside the worker, and how the test page reports.
 
 ## 17. Observable changes
 
 - **New, operators:** `--web`, `--web-address`, `bpctl web-entry`. One more UDP port to open for whoever wants visitors.
-- **New, messages:** `Hello` and `GetAttested`, then `GetProofs`, all on the entry.
+- **New, messages:** `Hello`, then `GetProofs`, both on the entry.
 - **Breaking, clients:** the index anchor request takes the committee of the caller. A wallet file keeps a dated committee in place of an epoch and a root.
 - **Events:** `web.opened`, with the address. Nothing here changes the shared state.
 
@@ -385,7 +368,7 @@ Left to the builder: the layout of the new messages, the names inside the worker
 
 | Where | What |
 |---|---|
-| Whitepaper, section 5 "Verified reads" | Bootstrap trust by age, and the three words |
+| Whitepaper, section 5 "Verified reads" | Bootstrap trust by age, and the two words |
 | Whitepaper, section 11 | The entry, its certificates, what goes through and what bounds it |
 | Whitepaper, section 12 | What a page trusts: its site, then a committee |
 | Roadmap | The TypeScript SDK leaves the list. A front end no longer needs a relay to reach a node, only something to serve its files |
