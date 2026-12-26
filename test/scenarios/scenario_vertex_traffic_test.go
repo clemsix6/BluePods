@@ -23,12 +23,6 @@ const (
 	// trafficSetupTimeout bounds the wait for the measured rounds to go by, on a
 	// machine that runs every node of the largest cluster at once.
 	trafficSetupTimeout = 5 * time.Minute
-
-	// maxVertexCopies is how many times a node may receive the same vertex on
-	// average. Every copy past the first is bandwidth spent on nothing, and it grows
-	// with the square of the number of validators. A change that relays more fails
-	// here; one that relays less should lower this bound.
-	maxVertexCopies = 12
 )
 
 // vertexTraffic is what one node received during a window of an idle network.
@@ -56,24 +50,26 @@ type logLine struct {
 // nodes. One scenario per size, so that each has a machine to itself on GitHub and no
 // cluster weighs on the figures of another.
 func TestScenarioVertexTraffic4(t *testing.T) {
-	measureIdleTraffic(t, 4)
+	measureIdleTraffic(t, 4, 4)
 }
 
 // TestScenarioVertexTraffic10 is the same measure with 10 nodes.
 func TestScenarioVertexTraffic10(t *testing.T) {
-	measureIdleTraffic(t, 10)
+	measureIdleTraffic(t, 10, 10)
 }
 
-// TestScenarioVertexTraffic20 is the same measure with 20 nodes, more than a relay
-// has peers to pick: past that size, the number of copies stops growing.
+// TestScenarioVertexTraffic20 is the same measure with 20 nodes. It is the one that
+// catches a heavier relay: a smaller cluster already receives a copy from every peer,
+// and cannot receive more.
 func TestScenarioVertexTraffic20(t *testing.T) {
-	measureIdleTraffic(t, 20)
+	measureIdleTraffic(t, 20, 12)
 }
 
 // measureIdleTraffic lets a window of rounds go by without submitting anything, then
-// reports how many copies of each vertex reached every node and how many bytes. The
-// figures are logged; only the number of copies is bounded.
-func measureIdleTraffic(t *testing.T, size int) {
+// reports how many copies of each vertex reached every node and how many bytes. Every
+// copy past the first is bandwidth spent on nothing, so their average number is
+// bounded: a change that relays less should lower maxCopies.
+func measureIdleTraffic(t *testing.T, size int, maxCopies float64) {
 	t.Helper()
 
 	if testing.Short() {
@@ -100,8 +96,8 @@ func measureIdleTraffic(t *testing.T, size int) {
 			t.Fatalf("node %d received %d different vertices over %d rounds", n.Index, seen.vertices, rounds)
 		}
 
-		if seen.copies() > maxVertexCopies {
-			t.Errorf("node %d received each vertex %.1f times, more than %d", n.Index, seen.copies(), maxVertexCopies)
+		if seen.copies() > maxCopies {
+			t.Errorf("node %d received each vertex %.1f times, more than %.0f", n.Index, seen.copies(), maxCopies)
 		}
 
 		total.messages += seen.messages
