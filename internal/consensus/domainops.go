@@ -226,8 +226,8 @@ func (d *DAG) graceEpochs() uint64 {
 // mustFeeParams returns the governed fee parameters and panics when a DAG
 // reaches a consensus decision that depends on them with none wired. It is
 // the ONLY accessor: every site that reads feeParams — declared-op pricing
-// and the domain lease cap/grace window, deductFees, the fee summary
-// build/validate pair, deletion settlement's refund split, and epoch reward
+// and the domain lease cap/grace window, deductFees, the fee summary a
+// producer builds, deletion settlement's refund split, and epoch reward
 // distribution — goes through it rather than checking feeParams for nil and
 // quietly skipping.
 //

@@ -56,7 +56,7 @@ const minVertexSize = 8
 
 // malformedBody is the body hash reported for a vertex whose body cannot be read
 // (a crafted FlatBuffer that panics on access). It is a domain-separated constant
-// so the value is deterministic on every node, and validateVertexHash rejects it
+// so the value is deterministic on every node, and validateBodyHash rejects it
 // outright rather than comparing it, so a producer cannot declare it to smuggle an
 // unreadable body past the check.
 var malformedBody = blake3.Sum256([]byte("bluepods.vertex.body.malformed"))
@@ -135,8 +135,8 @@ func headerBytes(v *types.Vertex) []byte {
 // vertexIdentity returns the identity hash and the body hash a vertex's own
 // content implies: the body is rehashed and folded into the declared header
 // fields. The producer calls it over the unsigned vertex to obtain the hash it
-// signs, and a receiver calls it to check that the vertex it holds is the one that
-// was signed — one function, two call sites, so the two can never drift.
+// signs. A receiver checks the same two hashes one at a time, the header's before the
+// signature and the body's after, so that a forgery never costs it a body.
 func vertexIdentity(v *types.Vertex) (identity, bodyHash Hash) {
 	header := headerOf(v)
 	header.bodyHash = computeBodyHash(v)
@@ -204,19 +204,10 @@ func computeBodyHash(v *types.Vertex) (bodyHash Hash) {
 func bodyBytes(v *types.Vertex) []byte {
 	builder := flatbuffers.NewBuilder(bodyBuilderSize)
 
-	txsVec := rebuildTxVector(builder, v)
-	feeSummaryOff := rebuildFeeSummary(builder, v.FeeSummary(nil))
-	parentsVec := rebuildParentsVector(builder, v)
+	body := rebuildBody(builder, v)
 
 	types.VertexStart(builder)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-
-	if feeSummaryOff != 0 {
-		types.VertexAddFeeSummary(builder, feeSummaryOff)
-	}
-
-	types.VertexAddTimestamp(builder, v.Timestamp())
+	body.addTo(builder)
 	builder.Finish(types.VertexEnd(builder))
 
 	return builder.FinishedBytes()

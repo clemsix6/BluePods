@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/binary"
 	"fmt"
 	"math/rand"
@@ -128,19 +127,14 @@ func genVertex(t *testing.T, v testValidator, round uint64, parents []parentRef,
 	t.Helper()
 
 	atx := objTaggedATX(t, idx)
-	unsigned := buildObjVertex(nil, v, round, parents, atx, Hash{}, Hash{})
-	hash, bodyHash := vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	sig := ed25519.Sign(v.privKey, hash[:])
-	data := buildObjVertex(sig, v, round, parents, atx, hash, bodyHash)
+	data := signVertex(types.GetRootAsVertex(buildObjVertex(v, round, parents, atx), 0), v.privKey)
+	hash := vertexHashOf(data)
 
 	return scenarioVertex{data: data, hash: hash, round: round, producer: v.pubKey, tag: fmt.Sprintf("t%d", idx)}
 }
 
-// buildObjVertex serialises a vertex carrying one object-tagged ATX. A nil signature
-// produces the unsigned form (hash and signature fields omitted) whose bytes are
-// hashed; passing the signature and hash produces the final signed form. Both passes
-// lay out identical round/producer/parents/tx/epoch fields so the hash covers them.
-func buildObjVertex(sig []byte, v testValidator, round uint64, parents []parentRef, atx []byte, hash, bodyHash Hash) []byte {
+// buildObjVertex serialises an unsigned vertex carrying one object-tagged ATX.
+func buildObjVertex(v testValidator, round uint64, parents []parentRef, atx []byte) []byte {
 	builder := flatbuffers.NewBuilder(4096)
 
 	atxOff := rebuildATXInBuilder(builder, atx)
@@ -152,10 +146,8 @@ func buildObjVertex(sig []byte, v testValidator, round uint64, parents []parentR
 
 	// The tagged transaction carries no gas_coin (this harness tests delivery-order
 	// determinism, not fee mechanics), so a real fee system would summarize it at
-	// zero (computeTxFeeSplit/validateFeeSummary both skip a gas-coin-less tx).
-	// mustFeeParams now requires the observer DAG to have fee params wired
-	// regardless, so the declared summary must be present to satisfy
-	// validateFeeSummary's "missing fee_summary with N transactions" check.
+	// zero (computeTxFeeSplit skips a gas-coin-less tx), which is what the vertex
+	// declares.
 	types.FeeSummaryStart(builder)
 	types.FeeSummaryAddTotalFees(builder, 0)
 	types.FeeSummaryAddTotalBurned(builder, 0)
@@ -163,19 +155,8 @@ func buildObjVertex(sig []byte, v testValidator, round uint64, parents []parentR
 	feeSummaryOff := types.FeeSummaryEnd(builder)
 
 	producerVec := builder.CreateByteVector(v.pubKey[:])
-	var hashVec, bodyHashVec, sigVec flatbuffers.UOffsetT
-	if sig != nil {
-		hashVec = builder.CreateByteVector(hash[:])
-		bodyHashVec = builder.CreateByteVector(bodyHash[:])
-		sigVec = builder.CreateByteVector(sig)
-	}
 
 	types.VertexStart(builder)
-	if sig != nil {
-		types.VertexAddHash(builder, hashVec)
-		types.VertexAddSignature(builder, sigVec)
-		types.VertexAddBodyHash(builder, bodyHashVec)
-	}
 	types.VertexAddRound(builder, round)
 	types.VertexAddProducer(builder, producerVec)
 	types.VertexAddParents(builder, parentsVec)
@@ -259,9 +240,7 @@ func newUnfrozenObserver(t *testing.T, vals []testValidator, opts ...Option) *DA
 	observer := newTestValidator()
 
 	// mustFeeParams forbids a DAG built with none: this harness carries no gas
-	// coins (buildObjVertex's tagged transactions summarize at zero), but
-	// validateFeeSummary still requires feeParams wired to reach that zero
-	// rather than panic. Prepended so a caller's own WithFeeParams (none today)
+	// coins, but the commit path still reads the parameters. Prepended so a caller's own WithFeeParams (none today)
 	// would still win.
 	feeParams := DefaultFeeParams()
 	wiredOpts := append([]Option{WithFeeParams(&feeParams)}, opts...)

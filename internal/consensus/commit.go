@@ -13,18 +13,8 @@ import (
 	"BluePods/internal/validation"
 )
 
-const (
-	// commitCheckInterval is how often to check for new commits.
-	commitCheckInterval = 50 * time.Millisecond
-
-	// deepGapRangeThreshold is the round gap between the commit cursor and the highest
-	// buffered round beyond which the wait-stall recovery fetches a whole range of
-	// vertices rather than the single missing frontier layer. A gap this deep means a
-	// block of rounds between the cursor and the buffered frontier never arrived, and
-	// forward gossip never re-pushes an old vertex, so the layer-by-layer frontier walk
-	// would close them one round per stalled tick.
-	deepGapRangeThreshold = 10
-)
+// commitCheckInterval is how often to check for new commits.
+const commitCheckInterval = 50 * time.Millisecond
 
 // commitLoop runs in background and detects committed vertices.
 func (d *DAG) commitLoop() {
@@ -145,14 +135,14 @@ func (d *DAG) setIndexFrontier(round uint64) {
 // passive retry queue) deliver — OR immediately when the gap sits behind a buffered
 // cascade: forward gossip never re-pushes an old vertex, so a grace tick there is pure
 // catch-up latency and only a targeted fetch of the roots below the buffer can unblock
-// the cursor. The request surfaces the whole KNOWN depth of the gap in one pass
-// (missingCausalAncestry walks through the pending buffer), so a node rejoining behind a
-// deep gap backfills in a bounded number of round-trips rather than one frontier layer
-// per tick. It keeps re-requesting each stalled tick thereafter; the fetcher's in-flight
+// the cursor. What the stored ancestry lacks is named under the commit loop's own share of the
+// buffer, which holds the whole KNOWN depth of the gap, so the roots are asked for in one
+// pass and a node rejoining behind a deep gap backfills in a bounded number of
+// round-trips rather than one frontier layer per tick. It keeps re-requesting each stalled tick thereafter; the fetcher's in-flight
 // dedup bounds that to one outstanding request per hash, so it is a retry, not a storm.
 // Runs under commitMu.
 func (d *DAG) onCausalStall(anchor Hash) {
-	missing, behindBacklog := d.missingCausalAncestry(anchor)
+	behindBacklog := d.nameForCommit(d.store.missingAncestors(anchor))
 
 	if d.stallAnchor != anchor {
 		d.stallAnchor = anchor
@@ -162,7 +152,7 @@ func (d *DAG) onCausalStall(anchor Hash) {
 	}
 
 	if d.stallTicks >= 2 || behindBacklog {
-		d.fetchMissing(missing)
+		d.fetchMissing(d.pendingMissingParents())
 	}
 }
 
@@ -174,9 +164,9 @@ func (d *DAG) onCausalStall(anchor Hash) {
 // gossip never redelivers them, and the relaxed regime never blames the absent
 // designated producer — so the cursor WAITs forever. Fetching delivers the missing
 // vertices so the UNCHANGED verdict rule can decide (commit or skip). When a distant
-// frontier sits buffered far above the cursor, the whole span between them is fetched
-// in one range request first, since the single-layer frontier walk would otherwise
-// close that gap one round per tick. A WAIT is not a decided-anchor causal stall, so
+// frontier sits buffered far above the cursor, the lowest rounds this node lacks are
+// fetched in one range request first, since the single-layer frontier walk would
+// otherwise close that gap one round per tick. A WAIT is not a decided-anchor causal stall, so
 // the causal-stall accounting is reset here. Runs under commitMu.
 func (d *DAG) onWaitStall(round uint64) {
 	d.stallAnchor = Hash{}
@@ -221,8 +211,8 @@ func (d *DAG) clearStall() {
 // PENDING buffer (their ancestor was cut mid-broadcast and gossip never re-pushes
 // an old vertex), the walk finds nothing while the node's visible frontier thins
 // below quorum and the cursor wedges. The pending buffer knows exactly which parents
-// it is blocked on, so those are fetched too; any peer that stored the vertex can
-// serve it. Runs under commitMu.
+// it is blocked on, so what the walk finds is named there and both are asked for
+// together; any peer that stored the vertex can serve it. Runs under commitMu.
 func (d *DAG) requestMissingFrontier(round uint64) {
 	if d.vertexFetcher == nil {
 		return
@@ -231,54 +221,27 @@ func (d *DAG) requestMissingFrontier(round uint64) {
 	// TODO: the frontier walk re-runs over the whole forward frontier on every stalled
 	// tick with no backoff (the tracked I6 delivery-gap / BFS-cost follow-up); bound
 	// the re-walk cost once the fetch protocol grows a backoff.
-	missing := d.store.missingFrontierAbove(round)
-	missing = append(missing, d.pendingMissingParents()...)
-	if len(missing) == 0 {
-		return
-	}
-
-	d.vertexFetcher.FetchVertices(missing)
-}
-
-// requestDeepGapRange asks peers for the whole span of vertices between the commit
-// cursor and the highest buffered round when that gap is deep. A far-behind validator
-// receives a distant frontier by gossip and buffers it, but the frontier cannot
-// promote until the block of rounds beneath it is filled; those rounds never arrive by
-// gossip (forward gossip does not re-push old vertices) and the single-layer frontier
-// walk surfaces only one round per stalled tick, so a deep gap closes over minutes. One
-// range request closes it in a few round-trips instead. It is a no-op when no fetcher is
-// wired or the gap is shallow; the fetcher deduplicates an identical range already in
-// flight, so it retries safely each stalled tick. Runs under commitMu.
-func (d *DAG) requestDeepGapRange(cursor uint64) {
-	if d.vertexFetcher == nil {
-		return
-	}
-
-	highest := d.highestPendingRound()
-	if highest <= cursor || highest-cursor <= deepGapRangeThreshold {
-		return
-	}
-
-	d.vertexFetcher.FetchRange(cursor, highest)
+	d.nameForCommit(d.store.missingFrontierAbove(round))
+	d.fetchMissing(d.pendingMissingParents())
 }
 
 // requestMissingAncestors hands the anchor's absent causal ancestry to the vertex
-// fetcher in one pass. It walks the anchor's history through the store AND the pending
-// buffer (missingCausalAncestry), so the whole known depth is requested at once rather
+// fetcher in one pass. It names what the stored history lacks and lets the pending buffer
+// work out the roots of the gap, so the whole known depth is requested at once rather
 // than a single frontier layer, and vertices already buffered are never re-requested.
 // The fetcher is asynchronous, so this returns without blocking the commit loop on
 // network I/O; a fetched root re-enters through AddVertex, its cascade flushes the
 // pending buffer, and the completed batch is picked up on a later tick. Runs under
 // commitMu.
 func (d *DAG) requestMissingAncestors(anchor Hash) {
-	missing, _ := d.missingCausalAncestry(anchor)
-	d.fetchMissing(missing)
+	d.nameForCommit(d.store.missingAncestors(anchor))
+	d.fetchMissing(d.pendingMissingParents())
 }
 
 // fetchMissing hands a set of absent hashes to the vertex fetcher. It is a no-op when
 // no fetcher is wired (nil-safe) or nothing is missing, centralizing both guards for
 // the causal-stall recovery path. Each hash rides its own bounded request message, so
-// the walk's breadth is fetched in parallel with no per-message size limit to chunk.
+// the requests' breadth is fetched in parallel with no per-message size limit to chunk.
 // Runs under commitMu.
 func (d *DAG) fetchMissing(hashes []Hash) {
 	if d.vertexFetcher == nil || len(hashes) == 0 {
@@ -370,9 +333,8 @@ func (d *DAG) anchorProducer(hash Hash) Hash {
 // not a BFT quorum, so latching the production posture on it would end convergence
 // early. The strict regime beginning (round >= strictStartRound) is now what makes
 // this fire — the first strict direct certification. It remains the sole caller of
-// markFullQuorumAchieved: without it fullQuorumAchieved never latches, production
-// quorum stays relaxed, and validateVertex keeps skipping validateParents, so a
-// vertex citing a fabricated parent could enter certified causal history.
+// markFullQuorumAchieved: without it fullQuorumAchieved never latches and the
+// production quorum stays relaxed.
 func (d *DAG) markQuorumIfDirect(round uint64) {
 	if d.roundIsRelaxed(round) {
 		return
@@ -455,10 +417,11 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 // producer's same-round vertices count once. Liveness is per distinct round, not per
 // vertex; a double credit would inflate that producer's effective_stake x liveness
 // reward share. epoch is the round-owned epoch (commitEpochForRound), so the credit
-// lands in the same bucket regardless of which batch committed the vertex.
+// lands in the same bucket regardless of which batch committed the vertex. A producer
+// that never registered has no share to earn and is not credited.
 func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[producerRound]bool) {
 	key := producerRound{producer: extractProducer(v), round: v.Round()}
-	if credited[key] {
+	if credited[key] || !d.isCommittedMember(key.producer) {
 		return
 	}
 
@@ -1616,6 +1579,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 	// through an earlier optimistic self-add) not at all — a redundant retry on a
 	// node that already knew the producer is harmless, so no symmetry is required.
 	if isNew {
+		d.refreshPendingShares()
 		go d.processPendingVertices()
 	}
 

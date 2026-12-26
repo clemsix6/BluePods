@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"sort"
 	"testing"
 
@@ -1358,7 +1357,7 @@ func buildVertexWithProperParents(t *testing.T, dag *DAG, v testValidator, round
 
 	producerVec := builder.CreateByteVector(v.pubKey[:])
 
-	// Build unsigned vertex for hash
+	// Build the unsigned vertex
 	types.VertexStart(builder)
 	types.VertexAddRound(builder, round)
 	types.VertexAddProducer(builder, producerVec)
@@ -1368,57 +1367,7 @@ func buildVertexWithProperParents(t *testing.T, dag *DAG, v testValidator, round
 	vertexOff := types.VertexEnd(builder)
 	builder.Finish(vertexOff)
 
-	unsigned := builder.FinishedBytes()
-	hash, bodyHash := vertexIdentity(types.GetRootAsVertex(unsigned, 0))
-	sig := ed25519.Sign(v.privKey, hash[:])
-
-	// Rebuild with hash, body hash and signature
-	builder.Reset()
-
-	parentOffsets = make([]flatbuffers.UOffsetT, len(parents))
-	for i, p := range parents {
-		var producer Hash
-		if pv := dag.store.get(p); pv != nil {
-			producer = extractProducer(pv)
-		}
-
-		hVec := builder.CreateByteVector(p[:])
-		pVec := builder.CreateByteVector(producer[:])
-
-		types.VertexLinkStart(builder)
-		types.VertexLinkAddHash(builder, hVec)
-		types.VertexLinkAddProducer(builder, pVec)
-		parentOffsets[i] = types.VertexLinkEnd(builder)
-	}
-
-	types.VertexStartParentsVector(builder, len(parentOffsets))
-	for i := len(parentOffsets) - 1; i >= 0; i-- {
-		builder.PrependUOffsetT(parentOffsets[i])
-	}
-	parentsVec = builder.EndVector(len(parentOffsets))
-
-	types.VertexStartTransactionsVector(builder, 0)
-	txsVec = builder.EndVector(0)
-
-	hashVec := builder.CreateByteVector(hash[:])
-	bodyHashVec := builder.CreateByteVector(bodyHash[:])
-	sigVec := builder.CreateByteVector(sig)
-	producerVec = builder.CreateByteVector(v.pubKey[:])
-
-	types.VertexStart(builder)
-	types.VertexAddHash(builder, hashVec)
-	types.VertexAddRound(builder, round)
-	types.VertexAddProducer(builder, producerVec)
-	types.VertexAddSignature(builder, sigVec)
-	types.VertexAddParents(builder, parentsVec)
-	types.VertexAddTransactions(builder, txsVec)
-	types.VertexAddEpoch(builder, epoch)
-	types.VertexAddBodyHash(builder, bodyHashVec)
-	vertexOff = types.VertexEnd(builder)
-
-	builder.Finish(vertexOff)
-
-	return builder.FinishedBytes()
+	return signVertex(types.GetRootAsVertex(builder.FinishedBytes(), 0), v.privKey)
 }
 
 // TestRendezvousRedistribution_ValidatorJoin tests that when a new validator joins,

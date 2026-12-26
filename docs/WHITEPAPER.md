@@ -151,7 +151,9 @@ Unlike traditional blockchains where a single leader proposes a block, every val
 
 ### Rounds and quorum
 
-The DAG progresses through sequential rounds. A vertex at round N must include parent links to vertices from round N-1, and the round advances only once its producers carry a BFT supermajority. Quorum is stake-weighted, not a head count: the protocol sums the capped effective stake of the round's producers, taken from the epoch holder snapshot, and applies the exact integer test `3 × capped_sum >= 2 × total`. Commit weighs against that snapshot, and production weighs against the same one, so they cannot diverge across an epoch boundary. (Production's quorum check falls back to the live validator set only when no snapshot resolves for the round; that is a local gate on whether this node produces, never a decision on the committed log, so it cannot fork it. Commit stays the sole authority.) This requirement prevents the DAG from fragmenting: a validator cannot advance without acknowledging a supermajority-by-stake of the previous round's output. (A receiving node still requires at least one known-validator parent during convergence; the authoritative stake quorum is enforced where every node agrees, at production and commit.)
+The DAG progresses through sequential rounds. A vertex at round N must include parent links to vertices from round N-1, and the round advances only once its producers carry a BFT supermajority. Quorum is stake-weighted, not a head count: the protocol sums the capped effective stake of the round's producers, taken from the epoch holder snapshot, and applies the exact integer test `3 × capped_sum >= 2 × total`. Commit weighs against that snapshot, and production weighs against the same one, so they cannot diverge across an epoch boundary. (Production's quorum check falls back to the live validator set only when no snapshot resolves for the round; that is a local gate on whether this node produces, never a decision on the committed log, so it cannot fork it. Commit stays the sole authority.) This requirement prevents the DAG from fragmenting: a validator cannot advance without acknowledging a supermajority-by-stake of the previous round's output.
+
+A node refuses a vertex for good only on what the vertex's bytes and its parents' bytes settle: its identity and signature, the rounds of its parents, its size, the number of parents it names. Every node therefore refuses the same vertices. Everything else is a wait: a vertex whose parent has not arrived, or whose producer the node does not know yet, is set aside and stored once the parent arrives, the producer registers, or a known validator's vertex names it. Stake is weighed at production and commit, where every node agrees on it, never on arrival. The vertices set aside are bounded per validator, so none of them can crowd out what the others are waiting for.
 
 Voting weight is capped per validator at a fraction of the total stake, with an equal-share floor so a small set keeps a reachable two-thirds quorum; the cap keeps the order decentralized when delegation concentrates stake. Reward weight is uncapped. Stake-weighting is the only Sybil defense (Section 10), replacing the earlier equal-weight model where every validator counted as one.
 
@@ -482,11 +484,9 @@ The burn once carried a second, anti-gaming role: making it harder for validator
 
 Aggregation moved off-chain to the client, so there is no aggregator role and no aggregator share; the work that used to earn it is no longer done by a validator. Integer rounding remainders go to the epoch pool.
 
-### Fee summary verification
+### Fee summary
 
-Each vertex contains a pre-computed `FeeSummary` with fields `total_fees`, `total_burned`, and `total_epoch`. Every receiving validator recalculates this summary from the transaction headers and rejects the vertex if it does not match. The summary is computed over the consumed portion only; the storage deposit is locked in the object, not summarized. This summary serves as a cache for epoch reward distribution: instead of re-scanning all transactions at epoch boundary, validators sum the `total_epoch` fields across committed vertices.
-
-Since the scarcity burn was removed, `total_burned` is always zero. The field is vestigial and soft-deprecated: it is kept in the schema so non-sponsored transactions and existing vertices serialize byte-identically, but it carries no value.
+Each vertex carries a `FeeSummary` its producer computed over its transactions. No node verifies it and nothing reads it: fees are computed when a transaction commits, from the state every node shares at that point. A node that checked the summary on arrival would do so against its own state, which depends on how far it has committed, and could refuse an honest vertex that others accept.
 
 ### Storage deposits and refunds
 

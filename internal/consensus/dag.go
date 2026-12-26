@@ -3,7 +3,7 @@ package consensus
 import (
 	"crypto/ed25519"
 	"encoding/hex"
-	"sort"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,8 +31,8 @@ const (
 	defaultVotingCapMille = 100
 
 	// transitionGraceRounds is how many rounds after minValidators is reached
-	// before full quorum is required. During this period, vertices with at least
-	// 1 valid parent are accepted to let the network converge.
+	// before full quorum is required. During this period, a node produces over a
+	// single vertex of the previous round to let the network converge.
 	transitionGraceRounds = 20
 
 	// transitionBufferRounds is extra rounds after grace where production is
@@ -92,7 +92,13 @@ type DAG struct {
 
 	// Pending vertices buffer for out-of-order arrival
 	pendingMu       sync.Mutex
-	pendingVertices map[Hash][]byte // hash -> vertex data waiting for parents
+	pendingShares   pendingShares            // pendingShares records who names the waiting vertices and bounds what each producer holds
+	pendingVertices map[Hash]*pendingEntry   // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingChildren map[Hash][]*pendingEntry // pendingChildren are the waiting vertices each absent parent holds back
+
+	// onBodyCheck is called each time the body of a received vertex is about to be
+	// read. It lets a test count them and is nil otherwise.
+	onBodyCheck func()
 
 	// Mode flags
 	listenerMode   bool   // listenerMode disables vertex production
@@ -442,7 +448,8 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 		privKey:             privKey,
 		pubKey:              pubKey,
 		committed:           make(chan CommittedTx, channelBuffer),
-		pendingVertices:     make(map[Hash][]byte),
+		pendingVertices:     make(map[Hash]*pendingEntry),
+		pendingChildren:     make(map[Hash][]*pendingEntry),
 		pendingRemovals:     make(map[Hash]bool),
 		epochFees:           make(map[uint64]uint64),
 		epochRoundsProduced: make(map[uint64]map[Hash]uint64),
@@ -529,10 +536,14 @@ func (d *DAG) AddVertex(data []byte) bool {
 
 	if err != nil && !quarantined {
 		// Buffer vertex if parents are missing or producer is unknown.
-		// Missing parents arrive later via gossip.
-		// Unknown producers become known when their register_validator tx commits.
+		// Missing parents arrive later via gossip or a fetch.
+		// An unknown producer stops mattering when its registration commits, or as
+		// soon as a known producer's vertex names this one. The vertex set aside here
+		// may be that namer for others, which nothing else would then retry.
 		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-			d.bufferPendingVertex(hash, data)
+			if d.bufferPendingVertex(hash, data, err) {
+				d.processPendingVertices()
+			}
 			return false
 		}
 
@@ -567,6 +578,8 @@ func (d *DAG) AddVertex(data []byte) bool {
 		events.VertexReceived(hash, producer, round)
 	}
 
+	d.forgetStoredVertex(hash, round)
+
 	// A quarantined vertex counts everywhere a vertex counts: it was signed, its
 	// producer is accountable for it, and every node that could not disprove it
 	// holds it as an ordinary vertex. Making the round cursor, the round's
@@ -574,8 +587,7 @@ func (d *DAG) AddVertex(data []byte) bool {
 	// divergence that forks the committed log.
 	d.onVertexAdded(round)
 
-	// Try to process any pending vertices that might now have their parents
-	d.processPendingVertices()
+	d.releaseChildren(hash)
 
 	return !quarantined
 }
@@ -669,6 +681,11 @@ func (d *DAG) ValidatorsInfo() []*ValidatorInfo {
 	return d.validators.All()
 }
 
+// IsValidator reports whether the key belongs to a registered validator.
+func (d *DAG) IsValidator(pubkey Hash) bool {
+	return d.validators.Contains(pubkey)
+}
+
 // OnValidatorAdded sets a callback that is called when a new validator is added.
 // This is triggered by register_validator transactions during commit.
 func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
@@ -679,7 +696,9 @@ func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
 // Used for self-registration to allow immediate vertex production.
 // Also triggers transition if this addition reaches minValidators threshold.
 func (d *DAG) AddValidator(pubkey Hash, quicAddr string, blsPubkey [48]byte) {
-	d.validators.Add(pubkey, quicAddr, blsPubkey)
+	if d.validators.Add(pubkey, quicAddr, blsPubkey) {
+		d.refreshPendingShares()
+	}
 
 	// Fire transition when the threshold is reached (same logic as handleRegisterValidator).
 	// For synced nodes, the self-add may be what pushes the count to minValidators.
@@ -1166,10 +1185,7 @@ func (d *DAG) produceVertex() [][]byte {
 		return d.frontierLeafToRebroadcast()
 	}
 
-	parents := d.collectParents(round)
-	txs := d.takePendingTxs()
-
-	data := d.buildVertex(round, parents, txs)
+	data, txs := d.fillVertex(round, d.collectParents(round))
 
 	// Validate our own vertex before accepting it
 	if !d.addOwnVertex(data, round) {
@@ -1182,7 +1198,7 @@ func (d *DAG) produceVertex() [][]byte {
 	if hashBytes := builtVertex.HashBytes(); len(hashBytes) == 32 {
 		copy(logHash[:], hashBytes)
 	}
-	logger.Info("produced vertex", "round", round, "txs", len(txs), "hash", hex.EncodeToString(logHash[:8]), "parents", len(parents))
+	logger.Info("produced vertex", "round", round, "txs", len(txs), "hash", hex.EncodeToString(logHash[:8]), "parents", builtVertex.ParentsLength())
 	events.VertexProduced(logHash, round, len(txs))
 
 	// Disable sync mode after first successful vertex production.
@@ -1211,15 +1227,14 @@ func (d *DAG) produceVertex() [][]byte {
 // after releasing it (see tryProduceVertex).
 func (d *DAG) frontierLeafToRebroadcast() [][]byte {
 	lastRound := d.lastProducedRound.Load()
-	if lastRound == 0 {
-		return nil
-	}
 
 	now := time.Now()
 	if !d.lastRebroadcast.IsZero() && now.Sub(d.lastRebroadcast) < livenessTimeout {
 		return nil
 	}
 
+	// Round zero is a round like any other here: only the store tells a node that signed
+	// it from one that has signed nothing yet.
 	hashes, ok := d.store.getByRoundProducer(lastRound, d.pubKey)
 	if !ok {
 		return nil
@@ -1286,7 +1301,7 @@ func (d *DAG) effectiveBuffer() uint64 {
 
 // isInTransitionOrBuffer returns true during transition OR the buffer period after.
 // The buffer gives extra rounds for late transition vertices to propagate through gossip
-// before parent existence validation is re-enabled.
+// before production requires a full quorum.
 // Uses the node's current round (for production-side decisions).
 func (d *DAG) isInTransitionOrBuffer() bool {
 	tr := d.transitionRound.Load()
@@ -1335,20 +1350,15 @@ func (d *DAG) enterTransition(atRound uint64) {
 	}
 }
 
-// addOwnVertex validates and stores a locally produced vertex.
-// Unlike AddVertex, it skips parent validation (we just collected them)
-// and doesn't trigger recursive production attempts.
+// addOwnVertex validates and stores a locally produced vertex. It runs every check a peer
+// runs: a vertex the peers refuse for good silences its producer, because they refuse
+// everything built on it as well. Unlike AddVertex, it never sets the vertex aside and
+// doesn't trigger recursive production attempts.
 func (d *DAG) addOwnVertex(data []byte, round uint64) bool {
 	vertex := types.GetRootAsVertex(data, 0)
 
-	// Validate producer and signature (security checks)
-	if err := d.validateProducer(vertex); err != nil {
-		logger.Warn("own vertex rejected: invalid producer", "error", err)
-		return false
-	}
-
-	if err := d.validateSignature(vertex); err != nil {
-		logger.Warn("own vertex rejected: invalid signature", "error", err)
+	if err := d.validateVertex(vertex, data); err != nil {
+		logger.Warn("own vertex rejected", "round", round, "error", err)
 		return false
 	}
 
@@ -1480,63 +1490,6 @@ func (d *DAG) debugRoundVertices(round uint64) {
 	}
 }
 
-// collectParents gathers the parents a vertex at round may reference: the
-// previous round's vertices, minus the ones whose anchored index root this node
-// has proved wrong (referenceableParents, the production stage of anchor
-// enforcement).
-// During sync mode, only includes vertices from trusted producers (from snapshot)
-// to avoid referencing vertices that other nodes may not have.
-// During transition, references ALL parents to form cross-references immediately.
-func (d *DAG) collectParents(round uint64) []Hash {
-	if round == 0 {
-		return nil
-	}
-
-	candidates := d.store.getByRound(round - 1)
-
-	// Check if we need to filter parents (sync mode only)
-	d.syncModeMu.Lock()
-	syncActive := d.syncModeActive
-	trusted := d.trustedProducers
-	d.syncModeMu.Unlock()
-
-	// Sync mode: the first vertex after importing a snapshot references only
-	// producers the snapshot vouches for. Normal mode and the transition window
-	// keep every candidate: during the transition receiving nodes skip parent
-	// validation, so cross-references are safe and converge the network faster.
-	if syncActive {
-		candidates = d.trustedParents(candidates, trusted)
-	}
-
-	return d.referenceableParents(candidates)
-}
-
-// trustedParents keeps the candidates produced by a validator the imported
-// snapshot vouches for.
-func (d *DAG) trustedParents(candidates []Hash, trusted map[Hash]bool) []Hash {
-	kept := make([]Hash, 0, len(candidates))
-
-	for _, h := range candidates {
-		v := d.store.get(h)
-		if v == nil {
-			continue
-		}
-
-		if trusted != nil && trusted[extractProducer(v)] {
-			kept = append(kept, h)
-		}
-	}
-
-	return kept
-}
-
-// takePendingTxs takes and clears pending transactions.
-func (d *DAG) takePendingTxs() [][]byte {
-	txs := d.pendingTxs
-	d.pendingTxs = nil
-	return txs
-}
-
 // sendVertex broadcasts a vertex to the network.
 func (d *DAG) sendVertex(data []byte) {
 	if d.broadcaster != nil {
@@ -1551,16 +1504,13 @@ func (d *DAG) sendVertex(data []byte) {
 // isMissingParentError checks if the error is due to missing parents.
 // These vertices should be buffered and retried when parents arrive.
 func (d *DAG) isMissingParentError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	errStr := err.Error()
-	return len(errStr) > 16 && errStr[:16] == "parent not found"
+	var absent *absentParent
+	return errors.As(err, &absent)
 }
 
 // isUnknownProducerError checks if the error is due to an unknown producer.
-// These vertices should be buffered and retried when the producer registers.
+// These vertices should be buffered and retried when the producer registers or when the
+// vertex is named.
 func (d *DAG) isUnknownProducerError(err error) bool {
 	if err == nil {
 		return false
@@ -1568,242 +1518,6 @@ func (d *DAG) isUnknownProducerError(err error) bool {
 
 	errStr := err.Error()
 	return len(errStr) > 17 && errStr[:17] == "unknown producer:"
-}
-
-// bufferPendingVertex adds a vertex to the pending buffer.
-// Vertices are deduplicated by hash.
-func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	if _, exists := d.pendingVertices[hash]; exists {
-		return
-	}
-
-	// Make a copy of data to avoid holding references
-	dataCopy := make([]byte, len(data))
-	copy(dataCopy, data)
-	d.pendingVertices[hash] = dataCopy
-
-	vertex := types.GetRootAsVertex(data, 0)
-	producer := extractProducer(vertex)
-	logger.Debug("buffered pending vertex",
-		"round", vertex.Round(),
-		"producer", hex.EncodeToString(producer[:8]),
-		"pending", len(d.pendingVertices),
-	)
-}
-
-// pendingMissingParents returns the parent hashes the pending buffer is blocked
-// on: every parent of a buffered vertex that is neither stored nor itself
-// buffered. These are the roots of buffered cascades — a vertex cut mid-broadcast
-// is never re-pushed by gossip, its descendants from the peers that hold it pile
-// up here, and the stored frontier stays causally closed, so no store walk can
-// surface the gap. Only an explicit fetch of these hashes can. Deduplicated;
-// order is not significant (the fetcher deduplicates in flight).
-func (d *DAG) pendingMissingParents() []Hash {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	seen := make(map[Hash]bool)
-	var missing []Hash
-
-	for _, data := range d.pendingVertices {
-		vertex := types.GetRootAsVertex(data, 0)
-
-		for _, parent := range appendParentHashes(nil, vertex) {
-			if seen[parent] {
-				continue
-			}
-			seen[parent] = true
-
-			if _, buffered := d.pendingVertices[parent]; buffered || d.store.has(parent) {
-				continue
-			}
-
-			missing = append(missing, parent)
-		}
-	}
-
-	return missing
-}
-
-// highestPendingRound returns the greatest round among the buffered pending
-// vertices, or 0 when the buffer is empty. It measures how far ahead of the commit
-// cursor the received-but-unpromotable frontier sits, so the wait-stall recovery can
-// tell a deep catch-up gap (a block of rounds never delivered, sitting below a far
-// buffered frontier) from an ordinary one-layer wait.
-func (d *DAG) highestPendingRound() uint64 {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	var highest uint64
-
-	for _, data := range d.pendingVertices {
-		if r := types.GetRootAsVertex(data, 0).Round(); r > highest {
-			highest = r
-		}
-	}
-
-	return highest
-}
-
-// pendingParentSnapshot copies each buffered vertex's parent links into a plain map
-// (hash -> parent hashes) under pendingMu, so a causal walk can consult the pending
-// buffer without holding the pending lock across the store lock. Order is not
-// significant; the walk deduplicates.
-func (d *DAG) pendingParentSnapshot() map[Hash][]Hash {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	snapshot := make(map[Hash][]Hash, len(d.pendingVertices))
-	for hash, data := range d.pendingVertices {
-		vertex := types.GetRootAsVertex(data, 0)
-		snapshot[hash] = appendParentHashes(nil, vertex)
-	}
-
-	return snapshot
-}
-
-// missingCausalAncestry surfaces the anchor's absent causal ancestry across the store
-// and the pending buffer in one pass. It returns the truly-absent roots to fetch and
-// whether the gap sits behind a buffered cascade, composing a pending-parent snapshot
-// with the store walk so a deep gap is requested whole rather than one frontier layer
-// per stalled tick.
-func (d *DAG) missingCausalAncestry(anchor Hash) ([]Hash, bool) {
-	return d.store.missingCausalRoots(anchor, d.pendingParentSnapshot())
-}
-
-// processPendingVertices retries vertices whose parents may now be available.
-// Processes in a loop until no more progress is made.
-func (d *DAG) processPendingVertices() {
-	for {
-		processed := d.tryProcessPending()
-		if processed == 0 {
-			return
-		}
-	}
-}
-
-// pendingEntry holds a pending vertex with its hash for sorted processing.
-type pendingEntry struct {
-	hash  Hash   // hash is the vertex hash
-	data  []byte // data is the serialized vertex
-	round uint64 // round is the vertex round (for sorting)
-}
-
-// tryProcessPending attempts to process all pending vertices once.
-// Vertices are sorted by round so parents are processed before children.
-// Returns the number of vertices successfully processed.
-func (d *DAG) tryProcessPending() int {
-	sorted := d.snapshotPendingSorted()
-	if len(sorted) == 0 {
-		return 0
-	}
-
-	processed := 0
-
-	for _, entry := range sorted {
-		vertex := types.GetRootAsVertex(entry.data, 0)
-
-		err := d.validateVertex(vertex, entry.data)
-		quarantined := isQuarantineVerdict(err)
-
-		if err != nil && !quarantined {
-			// Keep in buffer if parents are missing or producer is unknown.
-			// These conditions resolve when parents arrive or producer registers.
-			if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-				continue
-			}
-
-			// Other validation error, remove from buffer
-			d.removePendingVertex(entry.hash)
-			logger.Debug("pending vertex rejected", "round", vertex.Round(), "error", err)
-			continue
-		}
-
-		// Validation passed (or the anchor was disproved, which quarantines rather
-		// than rejects), add to store.
-		producer := extractProducer(vertex)
-
-		// Same mark-before-vertex ordering as AddVertex, and for the same reason:
-		// both writes are pebble.NoSync, so the vq/ mark must be durable-ordered
-		// ahead of the vertex, not after it. A WAL truncation here can only leave
-		// an orphan mark for a vertex that never made it into the store —
-		// harmless — never a stored proven-liar vertex with its verdict lost.
-		if quarantined {
-			d.store.markQuarantined(entry.hash)
-		}
-
-		if d.store.add(entry.data, entry.hash, entry.round, producer) {
-			if quarantined {
-				d.reportQuarantine(vertex, entry.hash, producer, entry.round)
-			}
-
-			d.onVertexAdded(entry.round)
-			processed++
-			logger.Debug("processed pending vertex", "round", entry.round)
-		}
-
-		d.removePendingVertex(entry.hash)
-	}
-
-	return processed
-}
-
-// snapshotPendingSorted returns a copy of pending vertices sorted by round.
-// Lower rounds are processed first so parents are resolved before children.
-func (d *DAG) snapshotPendingSorted() []pendingEntry {
-	d.pendingMu.Lock()
-	entries := make([]pendingEntry, 0, len(d.pendingVertices))
-
-	for h, data := range d.pendingVertices {
-		v := types.GetRootAsVertex(data, 0)
-		entries = append(entries, pendingEntry{hash: h, data: data, round: v.Round()})
-	}
-
-	d.pendingMu.Unlock()
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].round < entries[j].round
-	})
-
-	return entries
-}
-
-// PurgePendingBeforeRound removes pending vertices whose round is before minRound.
-// These vertices have parents that predate the snapshot and will never resolve.
-// Returns the number of purged vertices.
-func (d *DAG) PurgePendingBeforeRound(minRound uint64) int {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	purged := 0
-	for hash, data := range d.pendingVertices {
-		v := types.GetRootAsVertex(data, 0)
-		if v.Round() < minRound {
-			delete(d.pendingVertices, hash)
-			purged++
-		}
-	}
-
-	if purged > 0 {
-		logger.Info("purged orphan pending vertices",
-			"purged", purged,
-			"remaining", len(d.pendingVertices),
-			"minRound", minRound,
-		)
-	}
-
-	return purged
-}
-
-// removePendingVertex removes a vertex from the pending buffer.
-func (d *DAG) removePendingVertex(hash Hash) {
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	delete(d.pendingVertices, hash)
 }
 
 // livenessLoop ensures progress even when idle by periodically trying to produce.

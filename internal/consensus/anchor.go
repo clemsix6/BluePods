@@ -111,95 +111,18 @@ func (s *store) collectCausal(anchor Hash) ([]causalEntry, bool) {
 	return collected, true
 }
 
-// missingAncestors walks a decided anchor's causal history and returns the hashes
-// of every referenced vertex that is absent locally — the frontier the commit loop
-// is blocked on. It mirrors collectCausal's walk (same committed and commit-floor
-// bounds, same parent links) but, instead of aborting at the first gap, records
-// each absent hash and keeps going, so one call surfaces the whole current
-// frontier. An absent vertex's own ancestry is unknown and cannot be walked, so a
-// deeper gap only surfaces on a later call once this frontier arrives. The order is
-// arrival-derived and not relied upon: the fetcher deduplicates and the walk re-runs
-// each stalled tick.
-func (s *store) missingAncestors(anchor Hash) []Hash {
+// missingAncestors walks a decided anchor's causal history and returns every referenced
+// vertex that is absent locally, as its stored child names it: the frontier the commit
+// loop is blocked on. It mirrors collectCausal's walk (same committed and commit-floor
+// bounds, same parent links) but, instead of aborting at the first gap, records each
+// absent vertex and keeps going, so one call surfaces the whole current frontier. An
+// absent vertex's own ancestry is unknown to the store: what waits below it is followed
+// through the pending buffer, not here.
+func (s *store) missingAncestors(anchor Hash) []vertexRef {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	seen := make(map[Hash]bool)
-	queue := []Hash{anchor}
-	var missing []Hash
-
-	for len(queue) > 0 {
-		hash := queue[0]
-		queue = queue[1:]
-
-		if seen[hash] || s.committedVertices[hash] {
-			continue
-		}
-		seen[hash] = true
-
-		vertex := s.get(hash)
-		if vertex == nil {
-			missing = append(missing, hash)
-			continue
-		}
-
-		if round := vertex.Round(); !s.belowCommitFloor(round) {
-			queue = appendParentHashes(queue, vertex)
-		}
-	}
-
-	return missing
-}
-
-// missingCausalRoots walks a decided anchor's causal ancestry through BOTH the
-// validated store and the buffered pending vertices, and returns only the hashes
-// absent from both — the true roots of the gap the anchor is blocked on. Where
-// missingAncestors stops at the first absent hash (an absent vertex's parents are
-// unknown to the store, so a deep gap surfaces one frontier layer per stalled tick),
-// this follows a buffered vertex's parent links through pendingParents, so the whole
-// KNOWN depth of the gap is surfaced in a single pass: a deep chain sitting entirely
-// in the pending buffer collapses to the one root below it, which a single fetch and
-// the pending cascade then resolve. A vertex already held in the pending buffer is
-// never returned — the node has it, so the walk asks only for what it truly lacks,
-// which also stops the causal path from re-requesting buffered vertices tick after
-// tick. The second return reports whether the walk passed through any buffered vertex,
-// marking a backlog that forward gossip will never re-push. The caller supplies the
-// pending-parent snapshot so no pending lock is taken under the store lock.
-func (s *store) missingCausalRoots(anchor Hash, pendingParents map[Hash][]Hash) ([]Hash, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	seen := make(map[Hash]bool)
-	queue := []Hash{anchor}
-	var missing []Hash
-	throughPending := false
-
-	for len(queue) > 0 {
-		hash := queue[0]
-		queue = queue[1:]
-
-		if seen[hash] || s.committedVertices[hash] {
-			continue
-		}
-		seen[hash] = true
-
-		if vertex := s.get(hash); vertex != nil {
-			if !s.belowCommitFloor(vertex.Round()) {
-				queue = appendParentHashes(queue, vertex)
-			}
-			continue
-		}
-
-		if parents, buffered := pendingParents[hash]; buffered {
-			throughPending = true
-			queue = append(queue, parents...)
-			continue
-		}
-
-		missing = append(missing, hash)
-	}
-
-	return missing, throughPending
+	return s.absentBelow([]vertexRef{{hash: anchor}})
 }
 
 // belowCommitFloor reports whether round is at or below the snapshot commit floor,
@@ -208,7 +131,7 @@ func (s *store) belowCommitFloor(round uint64) bool {
 	return s.commitFloorSet && round <= s.commitFloor
 }
 
-// missingFrontierAbove returns the hashes of every vertex referenced by the stored,
+// missingFrontierAbove returns a reference to every vertex named by the stored,
 // not-yet-committed vertices at rounds >= fromRound that is absent locally, bounded
 // by the commit floor. Unlike missingAncestors, which walks a single DECIDED anchor,
 // it seeds the walk from the WHOLE forward frontier the node holds, so a commit
@@ -218,42 +141,51 @@ func (s *store) belowCommitFloor(round uint64) bool {
 // between its floor and its join round, which forward gossip never redelivers; this
 // is the frontier it must fetch to make progress. The order is arrival-derived and
 // not relied upon: the fetcher deduplicates and the walk re-runs each stalled tick.
-func (s *store) missingFrontierAbove(fromRound uint64) []Hash {
+func (s *store) missingFrontierAbove(fromRound uint64) []vertexRef {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	seen := make(map[Hash]bool)
-	var queue []Hash
-
+	var seeds []vertexRef
 	for round, hashes := range s.byRound {
-		if round >= fromRound {
-			queue = append(queue, hashes...)
+		if round < fromRound {
+			continue
+		}
+		for _, hash := range hashes {
+			seeds = append(seeds, vertexRef{hash: hash, round: round})
 		}
 	}
 
-	var missing []Hash
+	return s.absentBelow(seeds)
+}
+
+// absentBelow walks the causal history of the seeds and returns every reference to a
+// vertex the store lacks. The walk stops at committed vertices and at the commit floor.
+// Runs under s.mu.
+func (s *store) absentBelow(queue []vertexRef) []vertexRef {
+	seen := make(map[vertexRef]bool)
+	var absent []vertexRef
 
 	for len(queue) > 0 {
-		hash := queue[0]
+		ref := queue[0]
 		queue = queue[1:]
 
-		if seen[hash] || s.committedVertices[hash] {
+		if seen[ref] || s.committedVertices[ref.hash] {
 			continue
 		}
-		seen[hash] = true
+		seen[ref] = true
 
-		vertex := s.get(hash)
+		vertex := s.get(ref.hash)
 		if vertex == nil {
-			missing = append(missing, hash)
+			absent = append(absent, ref)
 			continue
 		}
 
 		if round := vertex.Round(); !s.belowCommitFloor(round) {
-			queue = appendParentHashes(queue, vertex)
+			queue = append(queue, parentRefs(vertex, round)...)
 		}
 	}
 
-	return missing
+	return absent
 }
 
 // appendParentHashes appends the hashes of a vertex's parent links to queue.
