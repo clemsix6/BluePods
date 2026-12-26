@@ -46,7 +46,7 @@ An account that was never used has not shown its key. Someone who breaks its alg
 | 1 | ML-DSA-65 | People: transactions, sponsors, owners of validators | 3,309 B | 1,952 B | 96 µs | Decided by the supervisor. Made inside the security chip of iPhones and Macs since version 26, and announced for Android 17. The smaller one is not |
 | 2 | ML-DSA-44 | Nodes: vertices, registrations, connections, and their own request to leave | 2,420 B | 1,312 B | 62 µs | The lightest standard a node can sign twenty times a second |
 | 3 | Ed25519, limited | Web pages (section 6) | 64 B | 32 B | 34 µs | Every browser can keep this key out of reach of a script. Firefox and Safari cannot with ML-DSA |
-| 4 | SLH-DSA-SHA2-128s | Guardians made from words, to change a key and nothing else. Everybody, in an emergency (section 8) | 7,856 B | 32 B | 140 µs | Rests on a hash alone, another family. If ML-DSA falls, it stands |
+| 4 | SLH-DSA-SHA2-128s | Guardians made from words, to change a key and nothing else. Nodes, to sign each copy of the state. Everybody, in an emergency (section 8) | 7,856 B | 32 B | 140 µs | Rests on a hash alone, another family. If ML-DSA falls, it stands |
 
 A number out of its use is refused. The numbers in force belong to the version of the rules (rule change design). Adding one is a new version. The list of weak Ed25519 keys stays, for number 3.
 
@@ -192,7 +192,7 @@ Somebody opens a game in a browser and plays, with nothing to install. The page 
 - **Nobody but the owner can register this identity**, even after the node has left, since the identity names its owner. A stolen old key gives nothing.
 - **The former key gives nothing either.** A request to leave signed by the node is judged on the current key of its member.
 - **The state keeps the former keys of nodes for 21 days**, as long as a stake stays within reach of a sanction: identity, hash of the key, epochs where it counted. The list is apart from the members, so a node that leaves does not take its past with it: its last key enters the list. Only keys that were in a frozen committee do, one per epoch at most. An entry whose key is that of another member, or was in that time, is refused.
-- **The owner of a node has a guardian of number 4**, since the emergency restart of section 8 rests on it. A registration shows the public key of that guardian, 32 bytes, and nodes compute its identity again: a hash alone would say neither its number nor that it exists. Without it, the registration is refused. The same is asked of founders, and of an owner that changes guardian while its node is there.
+- **A node also has an emergency key, of number 4**, 32 bytes in its entry. It signs the copies of the state (section 8) and nothing else, apart from its own registration: both keys sign the entry, which proves that the node holds them. It changes only if the former one signs too: whoever breaks ML-DSA could otherwise forge the owner's and put their own in its place. A node that loses it goes on until the owner takes it out and registers another one.
 - **It takes effect with the next committee to be frozen.** Each frozen committee holds the keys of its epoch. A vertex is judged by those of the epoch of its round, never of the epoch it declares.
 - **The evidence of double signing holds the key**, since committees are forgotten, and counts only if the identity had it at that epoch, by the list above or by the current key. Otherwise anybody could make up a key and accuse a node, or a cheater change key and be cleared.
 - **A node signs one kind of transaction, its own request to leave**, with a coin of its own for the fee. Its owner can take back what it holds, as its guardian.
@@ -216,25 +216,47 @@ Somebody opens a game in a browser and plays, with nothing to install. The page 
 
 An account whose number was withdrawn, and that has no guardian, is frozen: nothing is taken, nothing moves.
 
+### Sealed copies
+
+**At each copy of the state, every 500 rounds, a node signs the round and the root with its emergency key**, and sends that signature to the others. When members that weigh two thirds of the stake, counted as the commit counts it, have signed the same root, that copy is **sealed**: nobody can forge it, whatever happens to ML-DSA.
+
+A node that reaches the next copy looks at the last one:
+
+| What it sees | What it does |
+|---|---|
+| Two thirds signed its own root | It goes on |
+| No root has two thirds yet: signatures are late, a third of the nodes are off, the network is cut | **It waits.** It decides nothing more, asks for the missing signatures, and goes on by itself when they arrive |
+| Two thirds signed **another** root | Its state is wrong. It stops and says so. Its operator has it join again through the sealed copy |
+
+- **A cut of the network heals alone.** The small side could not decide anyway, and both sides go on as soon as they speak again. Nobody has to step in.
+- **A liar stops nobody.** Only a checked signature counts, one for each member and round. Less than a third of the stake can neither seal a false root nor prevent the others from sealing the true one.
+- **A new node joins through a sealed copy, and signs from the next one**, the first that it computed itself.
+- **A node that catches up** finds the signatures of each copy it passes: they are kept as long as the rounds they cover, about 10 MB.
+
+**This serves from the first network, even if ML-DSA never falls.** If a bug or a faulty memory makes the state of a node drift, or splits the network in two, it shows within two copies: 50 seconds at full pace, 8 minutes at rest. Today, nothing stops the nodes from going on, each on its side. What a sealed copy covers never goes back: whoever receives a large sum can wait for the next one.
+
 ### Without warning
 
 **ML-DSA falls.** People and nodes lose it together, since 44 and 65 are one construction. Whoever breaks it signs in the name of validators, so consensus can no longer be trusted to change its own rules, not even in an emergency.
 
-1. The operators stop, and agree on the last state they trust.
-2. They write a restart file. It holds:
-   - the round and the hash of that state, the settings of the network and the version of its rules, since it takes the place of the network file;
-   - the keys of number 4 of the validators, each authorised by the guardian of its owner, whose algorithm still stands;
-   - for each one, the hash of a connection certificate of another algorithm, since TLS does not know number 4;
-   - the numbers allowed from now on: **4 for people and nodes, neither 1 nor 2**. Number 3 stays for pages if its curve still stands.
-3. The network starts again on that file, **whose hash becomes its new identity**. No older signature counts any more, and each node counts the rounds it has signed from zero again. Otherwise every node would keep silent, since it never signs twice at a round. Apps and sites need that file too: without it, somebody could show them the former network.
-4. Each person puts a new key of number 4 on their account, with their words.
-5. The network runs at its resting pace, two rounds per second, since a signature then takes 140 ms. Vertices take 13 Mbit/s, and a payment 8 KB. It goes on until a new algorithm gets a number.
+**So nodes prepare that day in advance, with the sealed copies below.** The day it happens:
 
-**This is the only case where the network goes back.** What was decided after that last state may have been forged, and nothing can tell. Everything else in this design undoes nothing. Accounts that were never used are safe during that time.
+1. **The network stops.** An operator gives the order, and the node signs it with its emergency key. Once more than a third of the stake has done so, every node stops. A third that keeps silent can already stop the network, so this gives nobody a new power.
+2. **The nodes agree on where they are.** They exchange the vertices they have, decide what they can, then sign the list of their rounds since the last sealed copy, with the root of each. The network starts again from the last round where two thirds signed the same root.
+3. **It starts again under number 4.** Those signatures form the restart file, with the settings of the network, the version of its rules, and the numbers allowed: 4 for people and nodes, neither 1 nor 2. Number 3 stays for pages if its curve still stands. The emergency key of a node becomes its key. **The hash of the file becomes the identity of the network**: no older signature counts any more, and each node counts the rounds it has signed from zero again.
+4. **Whoever knew the last committee checks that file alone**, apps and pages included, since the emergency keys are in the list of the validators.
+5. Nodes connect with certificates of another algorithm, since TLS does not know number 4. Each node signs the hash of its own, once, with its emergency key.
+6. Each person puts a new key of number 4 on their account, with their words. Without words, the account is frozen.
 
-**It goes back only as far as the copies that were kept.** A node keeps ten, 4 minutes at full pace and 40 at rest. A forgery noticed the day after needs an older one, so some nodes will have to keep a copy a day.
+The network then runs at its resting pace, two rounds per second, since a signature takes 140 ms. Vertices take 13 Mbit/s, and a payment 8 KB. It goes on until a new algorithm gets a number.
 
-The procedure of the first three steps does not exist yet, as the rule change design says. This design fixes what it must contain, and the formats it needs from the first day: number 4, the guardian of each owner, and in the entry of a node the hash of its connection certificate, empty as long as the certificate carries the key of the node.
+**What is lost:**
+
+- **Nothing, as long as the nodes still agree when they stop.** They start again from where they were.
+- **If the flaw was used to make them disagree**, by forging vertices, what came after the disagreement: two copies at most, 50 seconds at full pace and 8 minutes at rest, since none of them goes further without a seal. This is the only case where something decided by a node can be undone.
+- **What was stolen with forged signatures of people is not given back.** Nothing tells a forged transaction from a true one, and undoing them all would undo the others.
+
+**The stop has to come before the thief replaces the validators**, by forging the signatures of owners. The daily limit on entries and departures leaves days, and an unlocked stake takes 21.
 
 **The curve of web pages falls.** An urgent version withdraws its number, in about twenty minutes under load once 90 % of the stake follows, three to four hours at rest. What can be stolen in between is what pages hold: objects of games, and small sums. Apps take the rest back. An account without a guardian is frozen.
 
@@ -254,7 +276,10 @@ Measured on one core of an Apple M3 Max, or computed from the figures of the pro
 | Receiving 100 payments per second, three copies each | 1 Mbit/s | 14 Mbit/s |
 | Same, at the limit | 11 Mbit/s | 110 Mbit/s |
 | Signatures of vertices, full pace, then at rest | 1, then 0.1 Mbit/s | 39, then 4 Mbit/s |
+| Signatures of the copies of the state, full pace, then at rest | None | 0.25, then 0.03 Mbit/s |
+| Same, time to sign | None | 0.6 % of a core at full pace |
 | 10,000 rounds on disk, signatures of vertices | 0.06 GB | 2.4 GB |
+| Same, sealed copies | None | 0.01 GB |
 | Same, transactions at the limit | 0.7 GB | 6.8 GB |
 | What a page downloads to check one round, for everything it reads at that round | 14 KB | 172 KB, and 131 KB for the keys of the committee, once |
 | Same, time to check 67 signatures with the library of the pages | 15 ms | 15 ms |
@@ -269,9 +294,10 @@ A payment pays 24 gas for the leaves it changes, 36 for its bytes, and 65 to run
 | Declared operations | `set_key`, `add_key`, `drop_key` |
 | Vertex | Its signature takes the size of its algorithm, and the vertex carries its length (written by #16). The producer becomes an identity, same size |
 | Signed headers given to pages and to returning nodes | The same signature, in place of 64 bytes |
-| Entry of a node, founders in the network file | The hash of its first key, its current key with its number, in place of 32 bytes. The hash of its connection certificate, empty in ordinary times. The public key of its owner's guardian |
-| Member, frozen committee, validator leaf of the index, list of validators given to clients | Identity, number, key in full |
-| Trust file, and the committee a returning node presents | Identity and key of each member |
+| Entry of a node, founders in the network file | The hash of its first key, its current key with its number, in place of 32 bytes. Its emergency key, 32 bytes |
+| Member, frozen committee, validator leaf of the index, list of validators given to clients | Identity, number, key in full, emergency key |
+| Trust file, and the committee a returning node presents | Identity, key and emergency key of each member |
+| Signature of a copy of the state | A new message: identity, round, root, signature of number 4 |
 | Evidence of double signing | The key that signed |
 | State | One entry per account that set or added a key, among the objects of the state root. Read with a proof like an object. The former keys of nodes, for 21 days |
 | Index, tree of children | Each account under its guardian and under each of its keys. The parent is computed, so the form of the tree does not change |
@@ -283,6 +309,8 @@ A payment pays 24 gas for the leaves it changes, 36 for its bytes, and 65 to run
 All of section 10 comes before the first public network. It goes after the network file, which already puts the network in every signature, after the staked entry and exit, which creates the owner of a validator, after the content hash, so that no BLS key is ever derived from a key of the new kind, and after the direct sending of vertices. Finding an account from a key also needs the verifiable state and the network time. The index has to be on disk before accounts are many: it takes 1 KB of memory for each, 10 GB for ten million.
 
 The change of the transaction is made together with those of the content hash and of the transaction line, if the three are ready.
+
+**The stop and the restart have to be written before a network holds real value.** They get a design of their own, on the formats fixed here. The signed copies are part of this work.
 
 Can wait, without touching an account that exists:
 
@@ -305,10 +333,11 @@ Can wait, without touching an account that exists:
 - **False account:** somebody adds the key of a computer, or of a page, to an account of their own, before the phone and after it: the computer sees two answers and changes its key, or has already accepted the right one. The page of somebody who has played for a month links with its app, whatever was written about its old key. A node that hides one of them, or answers with a state from before the confirmation, is caught. A node that keeps the transaction of the phone and says that it succeeded: the phone never says that it is done.
 - **Guardian:** it can do nothing but `set_key`, for an account that names it and no other. Two accounts that guard each other. A guardian that changed its own key.
 - **Pages:** each line of the table of section 6, accepted and refused, by a call, by an operation and through a sponsor. A coin named by its domain. The app takes an account back with its coins, while the browser still has the key and after it lost it. An account without a guardian names the app, and goes on under the same key.
-- **Node key:** the change takes effect at the same vertex on every node. A vertex that declares the epoch before is judged by its round. Evidence of double signing is still checked when its committee is forgotten. Holders and seats do not move. Peers find the node again under its new certificate. After a departure, the old key registers nothing. A node leaves by itself with its current key, and its former key cannot make it leave. Evidence with a key the member never had is refused, and evidence with a former one counts, for a node that has left as well, until 21 days have passed. An owner whose guardian is missing, or of another number, registers nothing.
+- **Node key:** the change takes effect at the same vertex on every node. A vertex that declares the epoch before is judged by its round. Evidence of double signing is still checked when its committee is forgotten. Holders and seats do not move. Peers find the node again under its new certificate. After a departure, the old key registers nothing. A node leaves by itself with its current key, and its former key cannot make it leave. Evidence with a key the member never had is refused, and evidence with a former one counts, for a node that has left as well, until 21 days have passed. An emergency key changes with its own signature, and not with that of the owner alone.
 - **Unknown producer:** a node behind by an epoch receives a copy with a broken signature, then the honest one, in this order and in the other: it accepts the honest one. A peer that sends thousands of broken copies fills its own limit, and nobody else's.
 - **Side by side:** a test network goes from one number to another under load, then withdraws the first one. An account that did not move is refused, then recovers.
-- **Emergency**, with the procedure: a test network starts again from a restart file, at a round lower than the last one signed, and settles payments at its resting pace. A signature made for the former network is refused. A node that arrives afterwards connects. Signatures of numbers 1 and 2 are refused, on transactions, vertices and connections.
+- **Sealed copies:** each line of the table of section 8. A liar that signs another root, or two roots, or sends thousands of false signatures: the others go on. A third of the stake off for ten minutes, then a network cut in two halves: everybody waits, then goes on without anybody stepping in. A node whose state was altered on purpose stops within two copies. A new node signs from the copy after the one it joined through. All the nodes restart between two copies.
+- **Emergency**, with the stop and the restart: a network stops under load and starts again under number 4 without losing a round. The same after vertices forged with the real keys of two thirds of the nodes, to split it: it starts again from the last round they shared, at two copies at most. A signature made for the former network is refused. A page that knew the committee follows.
 - **Joining:** a new node receives the entries of accounts through a cut, and refuses a false one.
 - **On a cluster:** a wallet changes key, pays with the new one, and the old one no longer pays. A validator changes key and goes on proposing.
 
@@ -318,7 +347,7 @@ Can wait, without touching an account that exists:
 - **Command line:** what a wallet prints is an identity. `key set`, `key add`, `key drop`, `key recover`. Creating a wallet shows its words once.
 - **Clients:** a node lists the accounts that name a given guardian, and those that hold a given key, each with a proof that the list is whole.
 - **Trust file and its command:** each member with its identity and its key.
-- **Events:** `key.set`, `key.added` and `key.dropped`, with the identity and the hash of the key. A registration that changes the key of a node says so, with the epoch where it takes effect.
+- **Events:** `state.sealed`, with the round and the root; `state.unsealed`, when a node waits; `state.diverged`, when it stops because two thirds signed another root. `key.set`, `key.added` and `key.dropped`, with the identity and the hash of the key. A registration that changes the key of a node says so, with the epoch where it takes effect.
 - **New dependency:** a library for SLH-DSA, which the standard library of Go does not have yet. ML-DSA comes from the standard library, since Go 1.27.
 - **Documents of record**, in the same work as the code. Whitepaper: section 1 on ownership, section 3 on the transaction, section 5 on the vertex and its signature, section 10 on registration, section 11 on joining, section 12 on what the network trusts. The roadmap loses its entry on post-quantum signatures, if it has one.
 
@@ -326,8 +355,8 @@ Can wait, without touching an account that exists:
 
 Decided: ML-DSA-65 for people, a wallet that is an app, and a limited Ed25519 key for web pages.
 
-1. **A guardian made from words, that only changes the keys.** Recommended. It covers a lost phone, a stolen key and the fall of ML-DSA, for 32 bytes per transaction. Without it, the last two cases have no answer. Whoever finds the words takes the account, as today. The owner of a node must have some.
+1. **A guardian made from words, that only changes the keys.** Recommended. It covers a lost phone, a stolen key and the fall of ML-DSA, for 32 bytes per transaction. Without it, the last two cases have no answer. Whoever finds the words takes the account, as today.
 2. **One key per device, eight at most.** Recommended. The key stays in the chip of recent iPhones and Macs, Android has announced it, and adding a computer takes one gesture on the phone. Otherwise, the phone signs everything, by QR code.
 3. **ML-DSA-44 for nodes, with one signature and one key.** Recommended. It takes 39 Mbit/s at full pace with 100 validators, and 4 at rest, once each vertex is received a single time.
 4. **No end date for the keys of web pages.** Recommended, although a limited key with an end was asked for. The app takes the account of a page back whenever it wants, even once the browser has erased everything. With an end, the app would have to extend it for each game, and a page without an app would lose everything on that day. In return, a forgotten key stays good, for the small sums left on it. The app offers to take back what has slept for a month.
-5. **An exception to zero rollback, for the fall of ML-DSA without warning.** Recommended. VISION makes that rule non-negotiable, so accepting the exception means writing it there. After such a fall, signatures prove nothing any more: a network that goes on follows whoever broke them. One that stops can only start again from a state decided before.
+5. **If ML-DSA falls without warning and somebody uses it to split the network, up to two copies of the state are undone:** 50 seconds at full pace, 8 minutes at rest. Recommended. It is the only exception to zero rollback, which VISION makes non-negotiable, and it would be written there. In every other case, the network starts again from where it stopped. In return, what was stolen with forged signatures is not given back.
