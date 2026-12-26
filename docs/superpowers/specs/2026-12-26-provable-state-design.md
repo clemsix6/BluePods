@@ -128,7 +128,7 @@ The leaf of a transaction is one byte, which says what every node knows of its o
 
 ### The record
 
-A sorted list of named entries for everything shared that is neither an object, a domain nor an executed transaction: total supply, coins total, issuance rate, epoch number, the holder and eligibility sets of the previous, current and next epoch, the produced set, unsettled fees and liveness, additions and removals waiting for a boundary, members whose stake is not returned yet, and the live validators with address, BLS key, stakes, jail flag and reward coin. The strict-regime latch, its first round and the committed member set are entries too, for as long as they exist (section 8).
+A sorted list of named entries for everything shared that is neither an object, a domain nor an executed transaction: total supply, coins total, issuance rate, epoch number, the holder sets of the previous and current epoch, the eligibility sets of the previous, current and next one, the produced set, unsettled fees and liveness, additions and removals waiting for a boundary, members whose stake is not returned yet, and the live validators with address, BLS key, stakes, jail flag and reward coin. The strict-regime latch, its first round and the committed member set are entries too, for as long as they exist (section 8).
 
 Two entries are new:
 
@@ -167,7 +167,7 @@ Every family of storage keys, and every single key of the consensus metadata, is
 
 ### When a node disagrees
 
-Today a balance that differs on one node goes unnoticed. With the state root, that node's vertices are no longer cited. If a quorum attests another state root than its own for a round it has decided, the node is the one that diverged: it marks its directory as syncing, says so, and stops. Its next start follows section 7, which downloads only what differs.
+Today a balance that differs on one node goes unnoticed. With the state root, that node's vertices are no longer cited. If a quorum attests another state root than its own for a round it has decided, the node is the one that diverged: it marks its directory as syncing, says so with the round and the two roots, and stops. Its next start follows section 7, which downloads only what differs.
 
 If nodes holding more than a third of the stake diverge, no quorum forms and the network stops. This is the rule, not a side effect: with zero rollback, stopping is better than deciding on a state nobody can vouch for.
 
@@ -180,7 +180,8 @@ A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot a
 - **One cut in ten**, every 5,000 rounds, as a copy of the state by hard links. Which one depends on the node's key, so that nodes do not all copy at the same time.
 - **With all that proves it**: the signed headers of a later round, the four section roots of that round and the list of its record entries, about 35 KB. That round cannot be computed again after a restart.
 - **The previous copy goes** once the new one is proven, so the oldest is a little more than ten intervals old.
-- **What it costs.** Commits wait while the copy is made, or it would hold part of a later round. Measured while rounds were written: 0.05 to 0.3 s for 250,000 to 4 million objects when disk flushes cost nothing, 0.4 to 1.3 s with real ones, on a busy machine whose system flushes everything to the disk. The others go on meanwhile. The copy keeps 50 to 400 MB that nothing else needs.
+- **No round waits for the copy.** It is made while rounds go on, so it holds a few rounds too many. The node then writes back into it, from the cut it still has in memory, the value of every key those rounds changed: the write batch of each round gives the list. If one of them dropped a whole epoch of transactions, the copy is thrown away and made at the next cut.
+- **What it costs.** Measured on a calm machine with 4 cores, with 200 objects changed per round: 22 to 83 ms for the copy and 0.2 to 0.6 s to write back, for 1 to 10 million objects. The slowest round took 7 to 10 ms, against 5 without a copy. All 15 copies held exactly the state of their cut. The copy keeps 50 to 400 MB that nothing else needs.
 
 Two requests replace `GetSnapshot`:
 
