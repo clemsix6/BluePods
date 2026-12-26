@@ -111,6 +111,8 @@ func validateFieldSizes(tx *types.Transaction) error {
 // forged submission arrives wrapped in an ATX — so a rule that costs value
 // when broken has to be re-checked where every node agrees.
 //
+// Neither the sender nor the sponsor is a key anyone can sign for.
+//
 // The references are bounded, well-formed and unique: each one costs every node a
 // lookup, and a repeated one would make "the object this reference names"
 // ambiguous for every rule built on it.
@@ -125,9 +127,13 @@ func validateFieldSizes(tx *types.Transaction) error {
 // caps the leaf-rewriting work one transaction imposes on every node, and that
 // work is done before any fee is charged.
 //
-// A transaction that declares no operations answers to the reference rules only: it
+// A transaction that declares no operations answers to the rules above only: it
 // is a pod call, whose replication entries are exactly the objects it creates.
 func ValidateShape(tx *types.Transaction) error {
+	if signedByNobody(tx) {
+		return fmt.Errorf("transaction is signed for a small-order key, which has no secret")
+	}
+
 	if err := validateObjectRefs(tx); err != nil {
 		return err
 	}

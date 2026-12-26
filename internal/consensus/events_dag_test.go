@@ -197,7 +197,7 @@ func TestAddVertex_TerminalRejection_FeeSummary(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 

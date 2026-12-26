@@ -352,8 +352,9 @@ can commit later under an honest wrapper, and a journal then holds two
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, an operation list past its bound, or references
-that are too many, malformed, or repeated. Client
+`created_objects_replication`, an operation list past its bound, references that
+are too many, malformed, or repeated, or a sender or sponsor that is a small-order
+key, under which anyone can forge a signature. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
