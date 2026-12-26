@@ -35,7 +35,7 @@ func TestPartialFeeCoveragePooled(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	split, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	split, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 	if proceed {
 		t.Fatal("expected proceed=false: the fee is not fully covered")
 	}
@@ -81,7 +81,7 @@ func TestDeclaredOpFeesConserveSupply(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	split, storage, proceed := env.dag.deductFees(tx, atx, env.producer.pubKey)
+	split, storage, proceed := env.dag.deductFees(tx, env.producer.pubKey)
 	if !proceed {
 		t.Fatal("deductFees must proceed for a funded gas coin")
 	}

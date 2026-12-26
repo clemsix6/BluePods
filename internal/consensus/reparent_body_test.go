@@ -117,13 +117,13 @@ func TestExecuteTx_TransferThenNewOwnerPaysGas(t *testing.T) {
 
 	// B pays gas with the coin: fee deduction proceeds.
 	atxB := types.GetRootAsAttestedTransaction(buildFeeTestATX(t, b, coin, 100, nil), 0)
-	if _, _, proceed := dag.deductFees(atxB.Transaction(nil), atxB, Hash{0xEE}); !proceed {
+	if _, _, proceed := dag.deductFees(atxB.Transaction(nil), Hash{0xEE}); !proceed {
 		t.Error("new owner B could not pay gas with the transferred coin")
 	}
 
 	// The old owner A can no longer use it as a gas coin.
 	atxA := types.GetRootAsAttestedTransaction(buildFeeTestATX(t, a, coin, 100, nil), 0)
-	if _, _, proceed := dag.deductFees(atxA.Transaction(nil), atxA, Hash{0xEE}); proceed {
+	if _, _, proceed := dag.deductFees(atxA.Transaction(nil), Hash{0xEE}); proceed {
 		t.Error("old owner A must be rejected paying gas with the transferred coin")
 	}
 }

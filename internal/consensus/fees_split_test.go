@@ -37,7 +37,7 @@ func TestCalculateTxFeeSplit_SeparatesStorage(t *testing.T) {
 		t.Errorf("storage component: got %d, want %d", storage, wantStorage)
 	}
 
-	wantTotal := dag.calculateTxFee(tx, atx)
+	wantTotal := dag.calculateTxFee(tx, attachedReplication(atx))
 	if consumed+storage != wantTotal {
 		t.Errorf("consumed+storage: got %d, want full fee %d", consumed+storage, wantTotal)
 	}
@@ -117,7 +117,7 @@ func TestDeductFees_PoolsConsumedLocksStorage(t *testing.T) {
 
 	consumed, storage := dag.calculateTxFeeSplit(tx, atx)
 
-	split, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	split, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 	if !proceed {
 		t.Fatal("deductFees should proceed for a funded gas coin")
 	}

@@ -865,15 +865,14 @@ func TestValidateOutput_MaxCreateObjectsExact(t *testing.T) {
 // TestValidateOutput_RegisteredDomainsRejected verifies that validateOutput
 // reverts a pod output declaring any registered domain, unconditionally: the
 // pod domain write path is retired, so a well-formed, uncollided, single name
-// within max_create_domains is rejected exactly like a malformed or colliding
-// one — declared operations (internal/consensus) are the only domain writer now.
+// is rejected exactly like a malformed or colliding one — declared operations (internal/consensus) are the only domain writer now.
 func TestValidateOutput_RegisteredDomainsRejected(t *testing.T) {
 	cases := []struct {
 		name    string
 		domains []testDomain
 	}{
-		{name: "single well-formed name within limit", domains: []testDomain{{name: "only.pod"}}},
-		{name: "count within max_create_domains", domains: []testDomain{{name: "first.pod"}, {name: "second.pod"}}},
+		{name: "single well-formed name", domains: []testDomain{{name: "only.pod"}}},
+		{name: "two well-formed names", domains: []testDomain{{name: "first.pod"}, {name: "second.pod"}}},
 		{name: "empty name", domains: []testDomain{{name: ""}}},
 		{name: "duplicate name in output", domains: []testDomain{{name: "dup.pod"}, {name: "dup.pod"}}},
 	}

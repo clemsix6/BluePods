@@ -273,7 +273,7 @@ func TestShouldExecuteHolder(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: we are holder of holderObj")
 	}
 }
@@ -301,7 +301,7 @@ func TestShouldExecuteNotHolder(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if dag.shouldExecute(atx, tx) {
+	if dag.shouldExecute(tx) {
 		t.Fatal("should NOT execute: we are not holder")
 	}
 }
@@ -327,7 +327,7 @@ func TestShouldExecuteSingleton(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: singletons not in ATX → replication=0 → all validators hold them")
 	}
 }
@@ -350,7 +350,7 @@ func TestShouldExecuteNoSharding(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if !dag.shouldExecute(atx, tx) {
+	if !dag.shouldExecute(tx) {
 		t.Fatal("should execute: no sharding configured → execute everything")
 	}
 }
@@ -386,7 +386,7 @@ func TestCreatesObjectsAllValidatorsExecute(t *testing.T) {
 	}
 
 	// With max_create_objects>0, the shouldExecute check is bypassed
-	shouldSkip := maxCreate == 0 && !dag.shouldExecute(atx, tx)
+	shouldSkip := maxCreate == 0 && !dag.shouldExecute(tx)
 	if shouldSkip {
 		t.Fatal("max_create_objects>0 should force execution on all validators")
 	}
@@ -1281,7 +1281,7 @@ func TestDeductFees_RejectsMissingGasCoin(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	feeSplit, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	feeSplit, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 
 	if proceed {
 		t.Error("expected proceed=false for a tx without a gas coin")
@@ -1313,7 +1313,7 @@ func TestDeductFees_RegisterValidatorExempt(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	_, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	_, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 
 	if !proceed {
 		t.Error("expected proceed=true for register_validator without a gas coin")

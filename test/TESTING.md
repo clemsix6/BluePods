@@ -336,6 +336,9 @@ ahead than the network allows. Nothing is charged and the hash is not remembered
 Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
 before that boundary and `expired` after it.
 
+`version_conflict` is charged like any other failure, storage deposit included. It
+stays the verdict when the coin cannot cover the fee.
+
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field, or
 anything after the reward coin. It is failed whole, like `bls_pop_invalid` below,
