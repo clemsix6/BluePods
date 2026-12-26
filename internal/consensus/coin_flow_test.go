@@ -123,8 +123,14 @@ func TestStake_RefusedOperationSaysSo(t *testing.T) {
 				c.spec.mutable = refAt(coin, 1)
 			}
 
+			paid, pooled := rig.balance(gas), rig.pooled
 			if v := rig.commit(t, rig.sign(c.spec)); v.Success || v.Reason != FailStake {
 				t.Fatalf("verdict = %+v, want a refused stake operation", v)
+			}
+
+			paid -= rig.balance(gas)
+			if pooled = rig.pooled - pooled; paid == 0 || pooled != paid {
+				t.Fatalf("the refusal cost %d and the reward pool received %d", paid, pooled)
 			}
 
 			info := rig.dag.validators.Get(owner)

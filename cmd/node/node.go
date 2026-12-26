@@ -124,7 +124,7 @@ func (n *Node) open() error {
 	// Only a resume finds in the data directory what its engine is built on. A sync
 	// replaces the storage first, and a founder has its genesis to write.
 	if n.start == startResume {
-		n.resumeConsensus()
+		return n.resumeConsensus()
 	}
 
 	return nil

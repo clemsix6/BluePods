@@ -22,20 +22,20 @@ const membershipMaxGas uint64 = 1000
 // from the reserve coin to `toOwner`. The reserve coin is referenced both as a
 // mutable ref (at its current version) and as the gas coin, so the faucet pays
 // its own gas from the reserve. The new coin lands at created-object index 0.
-func BuildSplitTx(privKey ed25519.PrivateKey, systemPod [32]byte, reserveCoinID [32]byte, reserveVersion uint64, toOwner [32]byte, amount uint64) []byte {
+func BuildSplitTx(privKey ed25519.PrivateKey, systemPod [32]byte, reserveCoinID [32]byte, reserveVersion uint64, toOwner [32]byte, amount uint64, terms Terms) []byte {
 	args := EncodeSplitArgs(amount, toOwner)
 	mutableRefs := []ObjectRefData{{ID: reserveCoinID, Version: reserveVersion}}
 
 	pubKey := privKey.Public().(ed25519.PublicKey)
-	unsignedBytes := BuildUnsignedTxBytesWithRefs(
-		pubKey, systemPod, "split", args, []uint16{0}, faucetSplitMaxGas, reserveCoinID[:], mutableRefs, nil,
+	unsignedBytes := BuildUnsignedTxBytesSponsored(
+		pubKey, systemPod, "split", args, []uint16{0}, faucetSplitMaxGas, reserveCoinID[:], mutableRefs, nil, terms, nil, nil,
 	)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
-	txOffset := BuildTxTableWithRefs(
-		builder, pubKey, systemPod, "split", args, []uint16{0}, faucetSplitMaxGas, reserveCoinID[:], hash, sig, mutableRefs, nil,
+	txOffset := BuildTxTableSponsored(
+		builder, pubKey, systemPod, "split", args, []uint16{0}, faucetSplitMaxGas, reserveCoinID[:], hash, sig, mutableRefs, nil, terms, nil, nil, nil,
 	)
 
 	return finishAttestedTx(builder, txOffset)
@@ -51,9 +51,9 @@ func BuildSponsoredTx(senderKey, sponsorKey ed25519.PrivateKey, pod [32]byte, fu
 	senderPub := senderKey.Public().(ed25519.PublicKey)
 	sponsorPub := sponsorKey.Public().(ed25519.PublicKey)
 
-	sponsor := Sponsorship{FeePayer: sponsorPub, ValidUntil: validUntil}
+	terms := Terms{FeePayer: sponsorPub, ValidUntil: validUntil}
 	body := BuildUnsignedTxBytesSponsored(
-		senderPub, pod, funcName, args, createdReps, maxGas, gasCoin[:], mutableRefs, readRefs, sponsor, nil, nil,
+		senderPub, pod, funcName, args, createdReps, maxGas, gasCoin[:], mutableRefs, readRefs, terms, nil, nil,
 	)
 
 	hash := blake3.Sum256(body)
@@ -62,7 +62,7 @@ func BuildSponsoredTx(senderKey, sponsorKey ed25519.PrivateKey, pod [32]byte, fu
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := BuildTxTableSponsored(
-		builder, senderPub, pod, funcName, args, createdReps, maxGas, gasCoin[:], hash, senderSig, mutableRefs, readRefs, sponsor, sponsorSig, nil, nil,
+		builder, senderPub, pod, funcName, args, createdReps, maxGas, gasCoin[:], hash, senderSig, mutableRefs, readRefs, terms, sponsorSig, nil, nil,
 	)
 
 	return finishAttestedTx(builder, txOff)
@@ -97,16 +97,16 @@ func finishAttestedTx(builder *flatbuffers.Builder, txOffset flatbuffers.UOffset
 // is credited to; a zero value encodes no designation (setRewardCoinFromArgs
 // then falls back to the transaction's declared gas coin, if any, else leaves it
 // zero — never a live coin-store read).
-func BuildRegisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte, quicAddr string, blsPubkey, blsPoP []byte, rewardCoin [32]byte) []byte {
+func BuildRegisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte, quicAddr string, blsPubkey, blsPoP []byte, rewardCoin [32]byte, terms Terms) []byte {
 	args := EncodeRegisterValidatorArgs([]byte(quicAddr), blsPubkey, blsPoP, rewardCoin)
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
-	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil)
+	unsignedBytes := BuildUnsignedTxBytesSponsored(pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil, nil, nil, terms, nil, nil)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
-	txOffset := BuildTxTable(builder, pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil, hash, sig)
+	txOffset := BuildTxTableSponsored(builder, pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil, hash, sig, nil, nil, terms, nil, nil, nil)
 	builder.Finish(txOffset)
 
 	return builder.FinishedBytes()
@@ -115,15 +115,15 @@ func BuildRegisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte,
 // BuildDeregisterValidatorRawTx creates a signed deregister_validator as a raw Transaction.
 // The sender pubkey identifies the validator requesting departure.
 // No args are needed — the Go consensus layer handles epoch-deferred removal.
-func BuildDeregisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte) []byte {
+func BuildDeregisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte, terms Terms) []byte {
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
-	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil)
+	unsignedBytes := BuildUnsignedTxBytesSponsored(pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil, nil, nil, terms, nil, nil)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(512)
-	txOffset := BuildTxTable(builder, pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil, hash, sig)
+	txOffset := BuildTxTableSponsored(builder, pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil, hash, sig, nil, nil, terms, nil, nil, nil)
 	builder.Finish(txOffset)
 
 	return builder.FinishedBytes()
@@ -245,7 +245,6 @@ func RebuildTxInBuilder(builder *flatbuffers.Builder, tx *types.Transaction) fla
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
 	types.TransactionAddArgs(builder, argsVec)
-	types.TransactionAddMaxCreateDomains(builder, 0) // deprecated field, outside the signed body: builders always encode zero, matching the canonical-body sites
 	types.TransactionAddMaxGas(builder, tx.MaxGas())
 
 	if corVec != 0 {
@@ -264,9 +263,8 @@ func RebuildTxInBuilder(builder *flatbuffers.Builder, tx *types.Transaction) fla
 		types.TransactionAddSponsorSignature(builder, sponsorSigVec)
 	}
 
-	if vu := tx.ValidUntil(); vu != 0 {
-		types.TransactionAddValidUntil(builder, vu)
-	}
+	types.TransactionAddValidUntil(builder, tx.ValidUntil())
+	types.TransactionAddNonce(builder, tx.Nonce())
 
 	if mutRefsVec != 0 {
 		types.TransactionAddMutableRefs(builder, mutRefsVec)
@@ -386,35 +384,19 @@ func BuildUnsignedTxBytes(sender []byte, pod [32]byte, funcName string, args []b
 	return BuildUnsignedTxBytesWithRefs(sender, pod, funcName, args, createdObjectsReplication, maxGas, gasCoin, nil, nil)
 }
 
-// Sponsorship carries the optional fee-payer binding of a sponsored transaction.
-// A zero value (empty FeePayer, zero ValidUntil) is a self-paid transaction and
-// contributes nothing to the canonical body, so the encoding stays byte-identical.
-type Sponsorship struct {
-	FeePayer   []byte // FeePayer is the 32-byte sponsor pubkey paying the gas (empty if self-paid).
-	ValidUntil uint64 // ValidUntil is the last epoch the sponsored tx may commit (0 if self-paid).
-}
-
 // BuildUnsignedTxBytesWithRefs creates transaction bytes with ObjectRef references.
-// It is the canonical unsigned-body primitive for a self-paid transaction; the
-// sponsored variant delegates here with its Sponsorship.
+// Its terms are empty, so it only stands during the genesis epoch: anything meant to
+// outlive it goes through BuildUnsignedTxBytesSponsored with NewTerms.
 func BuildUnsignedTxBytesWithRefs(sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, mutableRefs, readRefs []ObjectRefData) []byte {
-	return BuildUnsignedTxBytesSponsored(sender, pod, funcName, args, createdObjectsReplication, maxGas, gasCoin, mutableRefs, readRefs, Sponsorship{}, nil, nil)
+	return BuildUnsignedTxBytesSponsored(sender, pod, funcName, args, createdObjectsReplication, maxGas, gasCoin, mutableRefs, readRefs, Terms{}, nil, nil)
 }
 
-// BuildUnsignedTxBytesSponsored builds the canonical unsigned transaction body,
-// optionally binding a sponsor's fee_payer and valid_until. This is the single
-// site that defines the body layout; ingress validation and the commit-time
-// authenticity check both reconstruct against it, so the three never drift. The
-// sponsorship fields follow the same absent-when-empty rule as gas_coin, so a
-// self-paid transaction (empty Sponsorship) serializes byte-identically to before.
-// operations follows the same rule: absent (nil/empty) reproduces the pre-field
-// body exactly, so a transaction with no declared ops is unaffected. max_create_domains
-// is deprecated (the pod domain write path is retired; domain registration is now
-// a declared operation) and is no longer a caller-supplied parameter: every
-// transaction this builds encodes it as zero, which is also the FlatBuffers
-// default, so the wire encoding is unchanged for every caller, all of which
-// already passed zero.
-func BuildUnsignedTxBytesSponsored(sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, mutableRefs, readRefs []ObjectRefData, sponsor Sponsorship, deletedObjects []byte, operations []DeclaredOp) []byte {
+// BuildUnsignedTxBytesSponsored builds the canonical unsigned transaction body, the
+// bytes both the sender and the sponsor sign. It is the single site that defines the
+// body layout: ingress validation and the commit-time authenticity check both
+// reconstruct against it, so the three never drift. An empty field is absent from the
+// encoding, so a body hashes the same whether it was left out or set to nothing.
+func BuildUnsignedTxBytesSponsored(sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, mutableRefs, readRefs []ObjectRefData, terms Terms, deletedObjects []byte, operations []DeclaredOp) []byte {
 	builder := flatbuffers.NewBuilder(512)
 
 	argsVec := builder.CreateByteVector(args)
@@ -433,8 +415,8 @@ func BuildUnsignedTxBytesSponsored(sender []byte, pod [32]byte, funcName string,
 	}
 
 	var feePayerVec flatbuffers.UOffsetT
-	if len(sponsor.FeePayer) > 0 {
-		feePayerVec = builder.CreateByteVector(sponsor.FeePayer)
+	if len(terms.FeePayer) > 0 {
+		feePayerVec = builder.CreateByteVector(terms.FeePayer)
 	}
 
 	deletedVec := buildDeletedObjectsVector(builder, deletedObjects)
@@ -459,9 +441,8 @@ func BuildUnsignedTxBytesSponsored(sender []byte, pod [32]byte, funcName string,
 		types.TransactionAddFeePayer(builder, feePayerVec)
 	}
 
-	if sponsor.ValidUntil != 0 {
-		types.TransactionAddValidUntil(builder, sponsor.ValidUntil)
-	}
+	types.TransactionAddValidUntil(builder, terms.ValidUntil)
+	types.TransactionAddNonce(builder, terms.Nonce)
 
 	if mutRefsVec != 0 {
 		types.TransactionAddMutableRefs(builder, mutRefsVec)
@@ -498,18 +479,14 @@ func buildDeletedObjectsVector(builder *flatbuffers.Builder, deletedObjects []by
 
 // BuildTxTableWithRefs builds a Transaction table with ObjectRef references in the given builder.
 func BuildTxTableWithRefs(builder *flatbuffers.Builder, sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, hash [32]byte, sig []byte, mutableRefs, readRefs []ObjectRefData) flatbuffers.UOffsetT {
-	return BuildTxTableSponsored(builder, sender, pod, funcName, args, createdObjectsReplication, maxGas, gasCoin, hash, sig, mutableRefs, readRefs, Sponsorship{}, nil, nil, nil)
+	return BuildTxTableSponsored(builder, sender, pod, funcName, args, createdObjectsReplication, maxGas, gasCoin, hash, sig, mutableRefs, readRefs, Terms{}, nil, nil, nil)
 }
 
-// BuildTxTableSponsored builds a Transaction table, optionally carrying the
-// sponsor's fee_payer / valid_until (from sponsor) and the sponsor's signature
-// (sponsorSig) over the same body hash. Empty sponsorship and a nil sponsorSig
-// reproduce the self-paid encoding byte-for-byte. The fee_payer / valid_until
-// fields are written under the SAME absent-when-empty rule the unsigned body
-// uses, so the stored body hashes back to the declared hash. operations follows
-// the same rule. max_create_domains is deprecated (see BuildUnsignedTxBytesSponsored)
-// and always encodes as zero, mirroring the unsigned body so the two never drift.
-func BuildTxTableSponsored(builder *flatbuffers.Builder, sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, hash [32]byte, sig []byte, mutableRefs, readRefs []ObjectRefData, sponsor Sponsorship, sponsorSig []byte, deletedObjects []byte, operations []DeclaredOp) flatbuffers.UOffsetT {
+// BuildTxTableSponsored builds a signed Transaction table: the canonical body, its
+// hash, the sender's signature and, when terms name a sponsor, the sponsor's
+// signature (sponsorSig) over that same hash. Fields follow the unsigned body's
+// absent-when-empty rule, so the stored body hashes back to the declared hash.
+func BuildTxTableSponsored(builder *flatbuffers.Builder, sender []byte, pod [32]byte, funcName string, args []byte, createdObjectsReplication []uint16, maxGas uint64, gasCoin []byte, hash [32]byte, sig []byte, mutableRefs, readRefs []ObjectRefData, terms Terms, sponsorSig []byte, deletedObjects []byte, operations []DeclaredOp) flatbuffers.UOffsetT {
 	hashVec := builder.CreateByteVector(hash[:])
 	sigVec := builder.CreateByteVector(sig)
 	argsVec := builder.CreateByteVector(args)
@@ -528,8 +505,8 @@ func BuildTxTableSponsored(builder *flatbuffers.Builder, sender []byte, pod [32]
 	}
 
 	var feePayerVec flatbuffers.UOffsetT
-	if len(sponsor.FeePayer) > 0 {
-		feePayerVec = builder.CreateByteVector(sponsor.FeePayer)
+	if len(terms.FeePayer) > 0 {
+		feePayerVec = builder.CreateByteVector(terms.FeePayer)
 	}
 
 	var sponsorSigVec flatbuffers.UOffsetT
@@ -565,9 +542,8 @@ func BuildTxTableSponsored(builder *flatbuffers.Builder, sender []byte, pod [32]
 		types.TransactionAddSponsorSignature(builder, sponsorSigVec)
 	}
 
-	if sponsor.ValidUntil != 0 {
-		types.TransactionAddValidUntil(builder, sponsor.ValidUntil)
-	}
+	types.TransactionAddValidUntil(builder, terms.ValidUntil)
+	types.TransactionAddNonce(builder, terms.Nonce)
 
 	if mutRefsVec != 0 {
 		types.TransactionAddMutableRefs(builder, mutRefsVec)

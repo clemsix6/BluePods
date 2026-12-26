@@ -64,7 +64,7 @@ func TestSnapshotReplacesARefusedJoin(t *testing.T) {
 	apply(t, joined, first)
 
 	refused := state.New(joined, nil)
-	if len(refused.DelegationsFor(validator)) != 1 {
+	if len(refused.Delegations()[validator]) != 1 {
 		t.Fatal("the first snapshot carries no delegation: the test proves nothing")
 	}
 	refused.SetTotalSupply(500)
@@ -89,7 +89,7 @@ func TestSnapshotReplacesARefusedJoin(t *testing.T) {
 			t.Errorf("%q is left from the refused join", key)
 		}
 	}
-	if left := state.New(joined, nil).DelegationsFor(validator); len(left) != 0 {
+	if left := state.New(joined, nil).Delegations()[validator]; len(left) != 0 {
 		t.Errorf("a withdrawn delegation still counts in the reward split: %v", left)
 	}
 }

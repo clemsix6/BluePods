@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,8 +29,9 @@ const (
 // epoch lifecycle: transitions observed as a strictly increasing, contiguous
 // epoch sequence on every node; rewards distribution observed as a typed
 // event; the per-node supply identity checked across a boundary; and
-// validator deregistration deferred to the boundary, witnessed by the
-// epoch.transitioned removed list and the shrinking validator count.
+// validator deregistration spread over two boundaries, witnessed by the
+// epoch.transitioned removed list, then by the stake returned and the shrinking
+// validator count.
 //
 // The supply-identity step holds on every node across the boundary, because
 // the nine non-founder registrations each stamp a zero deposit rather than an
@@ -164,10 +166,10 @@ func testRewardsDistributed(t *testing.T, c *harness.Cluster, cli *client.Client
 }
 
 // testDeregisterDeferred deregisters the last two validators and asserts the
-// removal is deferred to an epoch boundary: the typed deregistration events
-// land at commit, both pubkeys appear in subsequent epoch.transitioned
-// removed lists, and the validator count reported by the node drops to 8
-// only after those boundaries.
+// departure waits for the boundaries: the typed deregistration events land at
+// commit, both pubkeys appear in subsequent epoch.transitioned removed lists,
+// where they lose their seat, and each gets its stake back only at a later
+// boundary, once its last epoch is paid. The validator count drops then.
 func testDeregisterDeferred(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
 	t.Helper()
 
@@ -188,11 +190,37 @@ func testDeregisterDeferred(t *testing.T, c *harness.Cluster, cli *client.Client
 
 	waitRemovedAtBoundary(t, node0, removedKeys)
 
+	ctx, cancel := context.WithTimeout(context.Background(), epochsBoundaryTimeout)
+	defer cancel()
+
+	for validator := range removedKeys {
+		released, err := node0.WaitEvent(ctx, "stake.released", harness.Attr("validator", validator))
+		requireNoErr(t, err)
+		requireReleasedAfterSeat(t, node0, validator, released)
+	}
+
 	status, err := cli.Status()
 	requireNoErr(t, err)
 	if int(status.Validators) != epochsScenarioSize-2 {
 		t.Fatalf("validator count after removal boundaries: got %d, want %d", status.Validators, epochsScenarioSize-2)
 	}
+}
+
+// requireReleasedAfterSeat fails the test unless validator's stake came back after the
+// boundary that took its seat, and not in the same one.
+func requireReleasedAfterSeat(t *testing.T, node0 *harness.Node, validator string, released harness.Event) {
+	t.Helper()
+
+	for _, ev := range node0.Journal().Events("epoch.transitioned") {
+		if slices.Contains(attrStrings(ev.Attrs["removed"]), validator) {
+			if released.Time.Before(ev.Time) {
+				t.Fatalf("validator %s got its stake back at the boundary that took its seat", validator[:8])
+			}
+			return
+		}
+	}
+
+	t.Fatalf("validator %s got its stake back without losing its seat", validator[:8])
 }
 
 // waitRemovedAtBoundary waits for epoch boundaries until every pubkey in

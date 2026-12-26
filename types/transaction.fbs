@@ -64,13 +64,6 @@ table Transaction {
     // args contains the serialized function arguments.
     args:[ubyte];
 
-    // max_create_domains is DEPRECATED: it used to bound pod-driven domain
-    // registration (see registered_domains in podio.fbs), a write path that is
-    // retired now that domain registration is a declared operation (see
-    // DeclaredOp below). Builders always encode zero. The field stays for
-    // wire-layout stability; never remove or renumber it.
-    max_create_domains:uint16;
-
     // max_gas is the maximum gas units this transaction may consume.
     max_gas:uint64;
 
@@ -86,9 +79,9 @@ table Transaction {
     // SAME canonical body hash the sender signs. Absent for a self-paid transaction.
     sponsor_signature:[ubyte];
 
-    // valid_until is the last epoch (inclusive) in which a sponsored transaction
-    // may commit. Bounds a sponsor's exposure to a stale signed artifact. Only
-    // meaningful when fee_payer is present; absent (0) for a self-paid transaction.
+    // valid_until is the last epoch (inclusive) in which the transaction may
+    // commit. It cannot be further ahead than the network allows. Past it every node
+    // refuses the transaction, so its hash no longer has to be remembered.
     valid_until:uint64;
 
     // deleted_objects declares the 32-byte IDs of objects this transaction
@@ -106,6 +99,11 @@ table Transaction {
     // Absent for a transaction that calls a pod function; a transaction must
     // not carry both (enforced at commit, not here).
     operations:[DeclaredOp];
+
+    // nonce is drawn at random by whoever builds the transaction. It sets apart two
+    // transactions that ask for the same thing, which would otherwise share a hash
+    // and pass for one.
+    nonce:uint64;
 }
 
 root_type Transaction;

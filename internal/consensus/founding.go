@@ -16,11 +16,11 @@ func (d *DAG) freezeFounders(founders *ValidatorSet) {
 	switch d.currentEpoch {
 	case 0:
 		// Epoch 0 has no previous epoch, and its forward proxy is itself.
-		d.epochHolders, d.eligibleHolders = snapshotOf(founders), nil
+		d.epochHolders, d.eligibleHolders = d.freezeHolders(founders.All()), nil
 		d.prevEpochHolders, d.prevEligibleHolders = nil, nil
 		d.nextEpochHolders, d.nextEligibleHolders = nil, nil
 	case 1:
-		d.prevEpochHolders, d.prevEligibleHolders = snapshotOf(founders), nil
+		d.prevEpochHolders, d.prevEligibleHolders = d.freezeHolders(founders.All()), nil
 	}
 
 	// No goroutine runs yet, so there is nothing to race.

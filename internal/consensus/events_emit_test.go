@@ -13,6 +13,7 @@ import (
 
 	"BluePods/internal/events"
 	"BluePods/internal/events/eventstest"
+	"BluePods/internal/genesis"
 	"BluePods/internal/types"
 )
 
@@ -202,30 +203,35 @@ func TestExecuteTx_EmitsTxCommitted_AuthenticityFailed(t *testing.T) {
 	assertSingleTxCommitted(t, buf, 0, false, "authenticity_failed", vertexHash)
 }
 
-// TestExecuteTx_EmitsTxCommitted_ExpiredSponsorship checks a sponsored tx past
-// its valid_until bound emits reason=expired_sponsorship.
-func TestExecuteTx_EmitsTxCommitted_ExpiredSponsorship(t *testing.T) {
+// TestExecuteTx_EmitsTxCommitted_OutsideLifetime checks the two reasons a
+// transaction is refused for its last epoch.
+func TestExecuteTx_EmitsTxCommitted_OutsideLifetime(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(1)
 
-	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil)
+	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil, WithEpochLength(10))
 	defer dag.Close()
 
 	_, senderKey, _ := ed25519.GenerateKey(nil)
 	_, sponsorKey, _ := ed25519.GenerateKey(nil)
 
-	var gasCoin Hash
-	gasCoin[0] = 0x77
+	const round, epoch = 25, 2
 
-	tx := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 0) // valid_until=0 -> always expired
-	atxBytes := wrapTxInATX(t, tx)
-	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
-	vertexHash := Hash{0xA3}
+	for reason, validUntil := range map[string]uint64{
+		"expired":             epoch - 1,
+		"valid_until_too_far": epoch + genesis.MaxTxLifetime + 1,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			tx := sponsoredTestTx(t, senderKey, sponsorKey, Hash{0x77}, validUntil)
+			atx := types.GetRootAsAttestedTransaction(wrapTxInATX(t, tx), 0)
+			vertexHash := Hash{0xA3}
 
-	buf := captureEvents(t)
-	dag.executeTx(atx, 5, validators[0].pubKey, nil, vertexHash)
+			buf := captureEvents(t)
+			dag.executeTx(atx, round, validators[0].pubKey, nil, vertexHash)
 
-	assertSingleTxCommitted(t, buf, 5, false, "expired_sponsorship", vertexHash)
+			assertSingleTxCommitted(t, buf, round, false, reason, vertexHash)
+		})
+	}
 }
 
 // TestExecuteTx_EmitsTxCommitted_Duplicate checks the commit-once guard's
@@ -443,7 +449,7 @@ func TestDeductFees_EmitsFeesDeducted_Covered(t *testing.T) {
 	tx := atx.Transaction(nil)
 
 	buf := captureEvents(t)
-	_, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	_, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 	if !proceed {
 		t.Fatal("fee deduction should proceed: gas coin fully covers the fee")
 	}
@@ -487,7 +493,7 @@ func TestDeductFees_EmitsFeesDeducted_Partial(t *testing.T) {
 	tx := atx.Transaction(nil)
 
 	buf := captureEvents(t)
-	_, _, proceed := dag.deductFees(tx, atx, validators[0].pubKey)
+	_, _, proceed := dag.deductFees(tx, validators[0].pubKey)
 	if proceed {
 		t.Fatal("fee deduction should reject: gas coin does not fully cover the fee")
 	}
@@ -732,6 +738,29 @@ func TestCommitAnchorBatch_EmitsAnchorCommitted(t *testing.T) {
 	}
 }
 
+// TestApplyBatch_EmitsVertexCommitted checks every vertex of a batch is announced with
+// its producer and its own round, whatever round decided the batch.
+func TestApplyBatch_EmitsVertexCommitted(t *testing.T) {
+	vals, vs := newTestValidatorSet(2)
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
+	defer dag.Close()
+
+	batch := []Hash{addDagVertex(t, dag, vals[0], 3, nil), addDagVertex(t, dag, vals[1], 4, nil)}
+	buf := captureEvents(t)
+	dag.applyBatch(5, batch)
+
+	recs := eventsNamed(t, buf, events.EvVertexCommitted)
+	if len(recs) != len(batch) {
+		t.Fatalf("want %d %s events, got %d: %v", len(batch), events.EvVertexCommitted, len(recs), recs)
+	}
+	for i, rec := range recs {
+		vertex, producer := hex.EncodeToString(batch[i][:]), hex.EncodeToString(vals[i].pubKey[:])
+		if rec["vertex"] != vertex || rec["producer"] != producer || rec["round"] != float64(3+i) {
+			t.Errorf("event %d = %v, want vertex %s of %s at round %d", i, rec, vertex, producer, 3+i)
+		}
+	}
+}
+
 // TestCommitNextRound_EmitsRoundSkipped checks a blamed (skipped) round emits
 // consensus.round.skipped. Setup mirrors TestAnchorStatusDirectBlame: a
 // round-N+1 stake quorum citing nothing of the designated producer.
@@ -794,7 +823,7 @@ func TestDistributeEpochRewards_EmitsRewardsDistributed(t *testing.T) {
 	dag.epochFees[0] = 1000
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	recs := eventsNamed(t, buf, events.EvRewardsDistributed)
 	if len(recs) != 1 {
@@ -823,7 +852,7 @@ func TestDistributeEpochRewards_NoFeeSystem_NoRewardsEvent(t *testing.T) {
 	// No SetFeeSystem call: feeParams and coinStore stay nil.
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	if recs := eventsNamed(t, buf, events.EvRewardsDistributed); len(recs) != 0 {
 		t.Fatalf("no fee system wired: want 0 %s events, got %d", events.EvRewardsDistributed, len(recs))

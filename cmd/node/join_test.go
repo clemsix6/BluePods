@@ -178,7 +178,9 @@ func TestFounderResumesAsItLeft(t *testing.T) {
 		if n.start, err = n.decideStart(); err != nil || n.start != startResume {
 			t.Fatalf("upstream %q: start %v, %v, want a resume", upstream, n.start, err)
 		}
-		n.resumeConsensus()
+		if err := n.resumeConsensus(); err != nil {
+			t.Fatalf("upstream %q: %v", upstream, err)
+		}
 		round := n.dag.LastCommittedRound()
 
 		logs := captureLogs(t)

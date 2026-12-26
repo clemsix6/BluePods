@@ -14,6 +14,12 @@ const reasonBLSPoPInvalid = "bls_pop_invalid"
 // empty or too long, or which does not declare the one singleton it creates.
 const reasonMalformedArgs = "malformed_args"
 
+// reasonValidatorLeaving is the tx.committed reason for a register_validator
+// transaction sent by a validator whose departure is under way. The departure would
+// complete all the same, so accepting the registration would announce a member the
+// next boundary forgets.
+const reasonValidatorLeaving = "validator_leaving"
+
 // createsOneSingleton reports whether a transaction declares the creation of one
 // singleton and nothing else, which is what a registration creates. The pod fails on
 // any other declaration, after the sender has joined the validator set.

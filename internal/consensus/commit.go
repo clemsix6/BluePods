@@ -404,14 +404,6 @@ func (d *DAG) knownProducersAt(hashes []Hash) map[Hash]bool {
 	return producers
 }
 
-// producerRound keys liveness crediting by (producer, round) so an equivocating
-// producer's two vertices in the same round of one batch are credited once, while a
-// producer with vertices in several rounds of one batch is credited for each round.
-type producerRound struct {
-	producer Hash   // producer is the producing validator
-	round    uint64 // round is the vertex's round
-}
-
 // applyBatch applies every vertex of a committed anchor batch in the batch's
 // deterministic (round-then-hash) order, then marks each committed so no later batch
 // revisits it. commitRound is the deciding round, passed unchanged to the proof gate
@@ -421,7 +413,7 @@ type producerRound struct {
 // order, so the set of accepted ATXs is unchanged.
 func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 	verdicts := d.verifyRoundProofs(commitRound, batch)
-	credited := make(map[producerRound]bool)
+	credited := make(map[uint64]map[Hash]bool)
 
 	for _, h := range batch {
 		v := d.store.get(h)
@@ -439,6 +431,7 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 		// into a later one), so keying by round is what lands it in the same bucket
 		// everywhere and keeps the eventual settlement identical.
 		epoch := d.commitEpochForRound(v.Round())
+		events.VertexCommitted(h, extractProducer(v), v.Round())
 		d.creditLiveness(epoch, v, credited)
 		d.epochFees[epoch] = safeAdd(d.epochFees[epoch], d.processTransactions(v, h, commitRound, verdicts).Epoch)
 		d.store.markVertexCommitted(h)
@@ -450,19 +443,28 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 }
 
 // creditLiveness credits a vertex's producer one round of liveness in the given
-// epoch's bucket, deduped by (producer, round) within the batch so an equivocating
-// producer's same-round vertices count once. Liveness is per distinct round, not per
-// vertex; a double credit would inflate that producer's effective_stake x liveness
-// reward share. epoch is the round-owned epoch (commitEpochForRound), so the credit
-// lands in the same bucket regardless of which batch committed the vertex.
-func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[producerRound]bool) {
-	key := producerRound{producer: extractProducer(v), round: v.Round()}
-	if credited[key] {
+// epoch's bucket. Liveness is per distinct round, not per vertex: an equivocating
+// producer's vertices of one round count once, whether one batch commits them or
+// several, or that producer would inflate its effective_stake x liveness reward share.
+// epoch is the round-owned epoch (commitEpochForRound), so the credit lands in the same
+// bucket regardless of which batch committed the vertex.
+//
+// credited holds, per round this batch met, the producers already credited for it. A
+// round is first filled from the committed vertices, which the caller has not yet
+// extended with v.
+func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[uint64]map[Hash]bool) {
+	producer, round := extractProducer(v), v.Round()
+
+	if credited[round] == nil {
+		credited[round] = d.store.committedProducersAt(round)
+	}
+
+	if credited[round][producer] {
 		return
 	}
 
-	credited[key] = true
-	d.roundsProducedBucket(epoch)[key.producer]++
+	credited[round][producer] = true
+	d.roundsProducedBucket(epoch)[producer]++
 }
 
 // roundsProducedBucket returns epoch E's per-producer liveness map, creating an empty
@@ -691,14 +693,13 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
-	// Sponsored-transaction expiry: a sponsor bounds its exposure to a stale signed
-	// artifact with valid_until (in epochs). This runs before fee deduction so an
-	// expired sponsorship never charges the sponsor's coin. A non-sponsored tx is
-	// not subject to it (its absent valid_until defaults to 0).
-	if !d.sponsoredTxStillValid(tx, commitRound) {
-		logger.Warn("sponsored tx expired or unbounded", "func", funcName)
-		d.emitTransaction(tx, false, FailExpired)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "expired_sponsorship")
+	// Lifetime: a transaction names the last epoch it may commit in. Outside its
+	// window it has no effect and costs nothing. Its hash is not recorded either, so
+	// charging for it would let anyone who kept a copy charge for it again and again.
+	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != FailNone {
+		logger.Warn("tx outside its lifetime", "func", funcName, "reason", refusal)
+		d.emitTransaction(tx, false, refusal)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String())
 		return FeeSplit{}
 	}
 
@@ -706,10 +707,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// when several producers include the same gossiped transaction in their
 	// vertices. The first occurrence proceeds; later occurrences are skipped so
 	// object creation, fees, and validator changes are never applied twice. The
-	// hash covers the mutable refs (with versions), so a legitimate retry against a
-	// newer version has a different hash and is not blocked.
+	// hash covers the nonce, so signing the same request again makes another
+	// transaction, which is not blocked. The record lasts as long as the lifetime
+	// checked above lets the transaction through.
 	txCommit, hashed := txCommitHash(tx)
-	if hashed && d.tracker.wasCommitted(txCommit) {
+	if hashed && d.tracker.wasCommitted(tx.ValidUntil(), txCommit) {
 		logger.Debug("duplicate tx skipped", "func", funcName)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
 		return FeeSplit{}
@@ -736,18 +738,26 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	}
 
 	if hashed {
-		d.tracker.markCommitted(txCommit)
+		d.tracker.markCommitted(tx.ValidUntil(), txCommit)
 	}
 
+	// Protocol-level fee deduction (before execution)
+	feeSplit, storageDeposit, proceed := d.deductFees(tx, producer)
+
+	// A transaction that fails from here on creates no object, so nothing will lock
+	// the storage deposit deductFees already debited: every failure pools it, and
+	// the debited fee stays accounted.
+	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
+
+	// A conflict pays like any other failure: the vertex carried the transaction and
+	// every node checked it. The verdict stays the conflict even when the coin could
+	// not cover the fee, because refreshing the references is what the sender must do.
 	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
-		return FeeSplit{}
+		return failedSplit
 	}
-
-	// Protocol-level fee deduction (before execution)
-	feeSplit, storageDeposit, proceed := d.deductFees(tx, atx, producer)
 
 	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, gas budget out of bounds)
 	if !proceed {
@@ -756,11 +766,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "fee_rejected")
 		return feeSplit
 	}
-
-	// A transaction that fails from here on creates no object, so nothing will lock
-	// the storage deposit deductFees already debited: every failure pools it, and
-	// the debited fee stays accounted.
-	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
 
 	// Declared protocol operations (reparent, transfer, delete) apply here, on
 	// every node, without pod execution, and never fall through to a pod call.
@@ -829,10 +834,9 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	// Execution sharding: skip execution if not a holder of any mutable object.
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
-	// until after execution). max_create_domains is deprecated: pod-driven
-	// domain registration is retired, so it no longer forces global execution.
+	// until after execution).
 	// Otherwise → only holders of mutable objects execute.
-	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(atx, tx) {
+	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(tx) {
 		logger.Debug("skipping execution (not holder)", "func", funcName)
 		d.emitTransaction(tx, true, FailNone)
 		events.TxCommitted(txHash, vertexHash, commitRound, true, "")
@@ -1134,7 +1138,7 @@ func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, v
 // proceed=true means fees were successfully handled (or no coin store is wired).
 // proceed=false means tx must be rejected (missing/invalid gas_coin, a gas budget
 // out of bounds, insufficient funds).
-func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, producer Hash) (FeeSplit, uint64, bool) {
+func (d *DAG) deductFees(tx *types.Transaction, producer Hash) (FeeSplit, uint64, bool) {
 	if d.coinStore == nil {
 		return FeeSplit{}, 0, true
 	}
@@ -1174,8 +1178,10 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 
 	// Split the fee: the consumed part (compute, transit, domain and the declared
 	// operations' flat fees and rent) feeds the pool; storage is the object's
-	// locked deposit, debited from the coin but never pooled.
-	consumed, storage := d.calculateTxFeeSplit(tx, atx)
+	// locked deposit, debited from the coin but never pooled. Replication comes from
+	// the tracker: the attached copies of a conflicting transaction are not checked,
+	// and whoever wrapped it could otherwise choose what its sender pays.
+	consumed, storage := d.splitTxFee(tx, d.tracker.getReplication)
 	fee := consumed + storage
 	if fee == 0 {
 		return FeeSplit{}, 0, true
@@ -1204,7 +1210,22 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 	return SplitFee(consumed, *params), storage, true
 }
 
-// calculateTxFeeSplit splits a transaction's fee into the consumed portion (fed
+// calculateTxFeeSplit prices a transaction from the bytes of its wrapper alone. A fee
+// summary is checked when a vertex arrives, before the rounds under it have
+// committed, so it cannot depend on what a node has tracked so far.
+func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTransaction) (consumed, storage uint64) {
+	return d.splitTxFee(tx, attachedReplication(atx))
+}
+
+// attachedReplication reads an object's replication from the copies a transaction
+// carries. One without a copy counts as a singleton, which is never attached.
+func attachedReplication(atx *types.AttestedTransaction) func(Hash) uint16 {
+	attached := buildReplicationMap(atx)
+
+	return func(id Hash) uint16 { return attached[id] }
+}
+
+// splitTxFee splits a transaction's fee into the consumed portion (fed
 // to the epoch reward pool) and the storage portion (locked in the created
 // objects as a refundable deposit, never pooled). Declared-operation fees, a
 // domain lease's rent included, are consumed: a lease buys epochs of service
@@ -1212,7 +1233,7 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 // term sums StorageDeposit over the created objects using the SAME live
 // validator count state.computeStorageDeposit reads, so the debited storage
 // equals the stamped deposit and total_supply is unchanged at create time.
-func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTransaction) (consumed, storage uint64) {
+func (d *DAG) splitTxFee(tx *types.Transaction, replicationOf func(Hash) uint16) (consumed, storage uint64) {
 	params := d.mustFeeParams() // fail loud: see mustFeeParams
 
 	totalValidators := d.validators.Len()
@@ -1220,32 +1241,12 @@ func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTran
 		storage = safeAdd(storage, StorageDeposit(rep, totalValidators, params.StorageFee, params.IndexEntryFee))
 	}
 
-	full := d.calculateTxFee(tx, atx)
+	full := d.calculateTxFee(tx, replicationOf)
 	if full < storage {
 		return 0, full // defensive: never let storage exceed the full fee
 	}
 
 	return full - storage, storage
-}
-
-// sponsoredTxStillValid reports whether a sponsored transaction may commit at the
-// given round, enforcing its valid_until bound. A sponsored tx (fee_payer present)
-// MUST carry a nonzero valid_until and may commit only while valid_until is at
-// least the round's commit epoch. The boundary round k*epochLength is committed
-// before transitionEpoch increments currentEpoch, so commitEpochForRound maps it
-// to epoch k-1 (handled there), keeping this check exact across all validators. A
-// non-sponsored transaction never reads valid_until and is always valid here.
-func (d *DAG) sponsoredTxStillValid(tx *types.Transaction, commitRound uint64) bool {
-	if !isSponsored(tx) {
-		return true
-	}
-
-	validUntil := tx.ValidUntil()
-	if validUntil == 0 {
-		return false
-	}
-
-	return validUntil >= d.commitEpochForRound(commitRound)
 }
 
 // validateGasCoin checks that the gas_coin exists, is a coin, and belongs to sender.
@@ -1348,13 +1349,14 @@ func (d *DAG) mutableRefOwnedBy(ref *types.ObjectRef, sender Hash) bool {
 	return true
 }
 
-// calculateTxFee computes the total fee from transaction header fields.
-func (d *DAG) calculateTxFee(tx *types.Transaction, atx *types.AttestedTransaction) uint64 {
+// calculateTxFee computes the total fee from transaction header fields and the
+// replication of the objects they name.
+func (d *DAG) calculateTxFee(tx *types.Transaction, replicationOf func(Hash) uint16) uint64 {
 	// Build mutable refs for replication ratio
-	mutableRefs := extractMutableObjectRefs(tx, atx)
+	mutableRefs := namedRefs(tx.MutableRefsLength(), tx.MutableRefs, replicationOf)
 
 	// Count standard objects (non-singletons in read + mutable refs)
-	readRefs := extractReadObjectRefs(tx, atx)
+	readRefs := namedRefs(tx.ReadRefsLength(), tx.ReadRefs, replicationOf)
 	allRefs := append(mutableRefs, readRefs...)
 	standardCount := CountStandardObjects(allRefs)
 
@@ -1388,71 +1390,20 @@ func (d *DAG) calculateTxFee(tx *types.Transaction, atx *types.AttestedTransacti
 	)
 }
 
-// extractMutableObjectRefs builds ObjectRef slice from tx mutable refs + ATX replication map.
-func extractMutableObjectRefs(tx *types.Transaction, atx *types.AttestedTransaction) []ObjectRef {
-	count := tx.MutableRefsLength()
-	if count == 0 {
-		return nil
-	}
-
-	repMap := buildReplicationMap(atx)
+// namedRefs lists the objects one of a transaction's reference lists names by ID,
+// each with its replication.
+func namedRefs(count int, at func(*types.ObjectRef, int) bool, replicationOf func(Hash) uint16) []ObjectRef {
 	refs := make([]ObjectRef, 0, count)
+
 	var ref types.ObjectRef
-
-	for i := 0; i < count; i++ {
-		if !tx.MutableRefs(&ref, i) {
+	for i := range count {
+		if !at(&ref, i) {
 			continue
 		}
 
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
+		if id, ok := mutableRefID(&ref); ok {
+			refs = append(refs, ObjectRef{ID: id, Replication: replicationOf(id)})
 		}
-
-		var id [32]byte
-		copy(id[:], idBytes)
-
-		replication := uint16(0)
-		if rep, found := repMap[id]; found {
-			replication = rep
-		}
-
-		refs = append(refs, ObjectRef{ID: id, Replication: replication})
-	}
-
-	return refs
-}
-
-// extractReadObjectRefs builds ObjectRef slice from tx read refs + ATX replication map.
-func extractReadObjectRefs(tx *types.Transaction, atx *types.AttestedTransaction) []ObjectRef {
-	count := tx.ReadRefsLength()
-	if count == 0 {
-		return nil
-	}
-
-	repMap := buildReplicationMap(atx)
-	refs := make([]ObjectRef, 0, count)
-	var ref types.ObjectRef
-
-	for i := 0; i < count; i++ {
-		if !tx.ReadRefs(&ref, i) {
-			continue
-		}
-
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
-		}
-
-		var id [32]byte
-		copy(id[:], idBytes)
-
-		replication := uint16(0)
-		if rep, found := repMap[id]; found {
-			replication = rep
-		}
-
-		refs = append(refs, ObjectRef{ID: id, Replication: replication})
 	}
 
 	return refs
@@ -1475,34 +1426,14 @@ func extractCreatedObjectsReplication(tx *types.Transaction) []uint16 {
 
 // shouldExecute returns true if this node should execute the transaction.
 // A node executes if it is a holder of at least one object in MutableRefs.
-// Singletons (replication=0, not in ATX objects) are held by all validators.
-func (d *DAG) shouldExecute(atx *types.AttestedTransaction, tx *types.Transaction) bool {
+// Singletons are held by all validators.
+func (d *DAG) shouldExecute(tx *types.Transaction) bool {
 	if d.isHolder == nil {
 		return true
 	}
 
-	replicationMap := buildReplicationMap(atx)
-
-	var ref types.ObjectRef
-	for i := 0; i < tx.MutableRefsLength(); i++ {
-		if !tx.MutableRefs(&ref, i) {
-			continue
-		}
-
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
-		}
-
-		var objectID [32]byte
-		copy(objectID[:], idBytes)
-
-		replication, found := replicationMap[objectID]
-		if !found {
-			replication = 0
-		}
-
-		if d.isHolder(objectID, replication) {
+	for _, ref := range namedRefs(tx.MutableRefsLength(), tx.MutableRefs, d.tracker.getReplication) {
+		if d.isHolder(ref.ID, ref.Replication) {
 			return true
 		}
 	}
@@ -1543,14 +1474,14 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // Network addresses are parsed from tx.Args.
 //
 // It returns the reason the whole transaction must be failed for: args that are
-// not a registration's, or an address that is empty or too long (a validator
-// nobody can reach would still be elected to hold objects), or declared creations
-// the pod fails on (createsOneSingleton), or no BLS public key the sender proves
-// possession of (verifiedRegistrationBLSKey). Only the length of
-// the address is judged: how an address parses depends on the version of the
-// library, and every node must reach the same verdict. Every other outcome,
-// including "this is not a registration at all", returns an empty reason and leaves
-// the transaction's fate to the rest of the commit path.
+// not a registration's, an address that is empty or too long (a validator nobody
+// can reach would still be elected to hold objects), declared creations the pod
+// fails on (createsOneSingleton), no BLS public key the sender proves possession of
+// (verifiedRegistrationBLSKey), or a departure of the sender that is not complete
+// yet. Only the length of the address is judged: how an address parses depends on
+// the version of the library, and every node must reach the same verdict. Every
+// other outcome, including "this is not a registration at all", returns an empty
+// reason and leaves the transaction's fate to the rest of the commit path.
 func (d *DAG) handleRegisterValidator(tx *types.Transaction) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
@@ -1573,6 +1504,10 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction) string {
 	blsPubkey, proven := verifiedRegistrationBLSKey(pubkey, blsPubkeyBytes, blsPoP)
 	if !proven {
 		return reasonBLSPoPInvalid
+	}
+
+	if d.pendingRemovals[pubkey] {
+		return reasonValidatorLeaving
 	}
 
 	// Read before recordCommittedMember below admits pubkey. A validator that registers
@@ -1757,11 +1692,13 @@ func (d *DAG) handleUnbond(tx *types.Transaction) bool {
 }
 
 // handleDelegate applies a delegate transaction atomically: it validates the
-// target validator is known and not jailed, strictly debits the delegator's coin
-// (the first mutable_ref) by amount, adds it to the delegator's stake position
-// with that validator, created on the first delegation, and raises the validator's
-// delegated total — all or nothing. The delegated total is never raised without a
-// funded position. Returns true when the delegation was applied.
+// target validator is known, not jailed and not leaving, strictly debits the
+// delegator's coin (the first mutable_ref) by amount, adds it to the delegator's
+// stake position with that validator, created on the first delegation, and raises
+// the validator's delegated total — all or nothing. The delegated total is never
+// raised without a funded position. A departure waits for the delegators to
+// withdraw, so taking new ones would let anyone hold it back with one token.
+// Returns true when the delegation was applied.
 func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 	delegator, coinID, validator, amount, ok := d.parseDelegateTx(tx, d.isDelegateTx, true)
 	if !ok {
@@ -1769,7 +1706,7 @@ func (d *DAG) handleDelegate(tx *types.Transaction) bool {
 	}
 
 	target := d.validators.Get(validator)
-	if target == nil || target.Jailed {
+	if target == nil || target.Jailed || d.pendingRemovals[validator] {
 		return false
 	}
 

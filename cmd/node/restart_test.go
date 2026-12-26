@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,6 +150,39 @@ func TestHoldersSurviveARestart(t *testing.T) {
 	}
 }
 
+// TestRestart_StopsOnAnUnreadableCommittee cuts the committee a node froze for its epoch,
+// then restarts it: it must refuse to start, and say what is wrong, rather than run the
+// epoch with the holders it could still read.
+func TestRestart_StopsOnAnUnreadableCommittee(t *testing.T) {
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, free := newFetchTestNodeAt(t, dir, key)
+	openConsensus(t, n)
+	n.dag.Close()
+
+	holders := []byte("m:epochHolders")
+	frozen, err := n.storage.Get(holders)
+	if err != nil || len(frozen) == 0 {
+		t.Fatalf("setup: no committee on disk: %v", err)
+	}
+	if err := n.storage.Set(holders, frozen[:len(frozen)-1]); err != nil {
+		t.Fatal(err)
+	}
+	free()
+
+	restarted, free := newFetchTestNodeAt(t, dir, key)
+	defer free()
+	err = restarted.resumeConsensus()
+	defer restarted.dag.Close()
+	if err == nil || !strings.Contains(err.Error(), "frozen committee is truncated") {
+		t.Fatalf("restart over a committee cut short: error %v", err)
+	}
+}
+
 // requireSoleHolder checks that the node holds every object that has one holder.
 func requireSoleHolder(t *testing.T, n *Node, when string) {
 	t.Helper()
@@ -281,7 +315,7 @@ func TestDepartedFounderStaysOut(t *testing.T) {
 	if !n.dag.ValidatorSet().Contains(left) {
 		t.Fatal("fixture: the founder that leaves was never there")
 	}
-	n.dag.SubmitTx(genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(leaving, n.systemPod)))
+	n.dag.SubmitTx(genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(leaving, n.systemPod, genesis.NewTerms(0))))
 	for deadline := time.Now().Add(20 * time.Second); n.dag.ValidatorSet().Contains(left); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the founder was not removed")

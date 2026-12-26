@@ -220,7 +220,7 @@ func TestNothingEntersDuringTheQuestion(t *testing.T) {
 	defer n.Close()
 
 	owner := deriveOwner(cfg.PrivateKey)
-	tx := genesis.BuildSplitTx(cfg.PrivateKey, n.systemPod, genesis.GenesisCoinID(owner), 1, owner, 10)
+	tx := genesis.BuildSplitTx(cfg.PrivateKey, n.systemPod, genesis.GenesisCoinID(owner), 1, owner, 10, genesis.NewTerms(0))
 	inner, _, err := innerTx(tx)
 	if err != nil {
 		t.Fatalf("fixture: %v", err)

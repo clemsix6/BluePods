@@ -215,6 +215,7 @@ type DAG struct {
 	thermostat        thermostatParams // thermostat holds the issuance control loop parameters (zero = off)
 	issuanceRateMicro uint64           // issuanceRateMicro is the current per-epoch issuance rate in millionths
 	startDeferred     bool             // startDeferred leaves the background loops to an explicit Start
+	loadErr           error            // loadErr says why the epoch state given at construction cannot be used, nil when it can
 
 	// Lifecycle
 	stop chan struct{}
@@ -461,6 +462,13 @@ func (d *DAG) Start() {
 	d.wg.Add(2)
 	go d.commitLoop()
 	go d.livenessLoop()
+}
+
+// LoadError returns why the epoch state New was given, by the data directory or by a
+// snapshot, cannot be used, or nil when it can. A node must stop on it: paying an epoch
+// or counting a quorum over part of a committee would take it off the network's state.
+func (d *DAG) LoadError() error {
+	return d.loadErr
 }
 
 // AddVertex validates and adds a vertex received from the network.

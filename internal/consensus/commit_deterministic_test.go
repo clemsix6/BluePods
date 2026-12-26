@@ -496,8 +496,8 @@ func TestCheckCommits_DecidedEpochTailNotReDerivedAfterChurn(t *testing.T) {
 	// Simulate the state after the first epoch transition: epoch-1 holders frozen and
 	// a one-epoch-ahead proxy frozen, so round-9 producers (epoch 2) can be weighed.
 	dag.setCurrentEpoch(1)
-	dag.epochHolders = snapshotOf(dag.validators)
-	dag.nextEpochHolders = snapshotOf(dag.validators)
+	dag.epochHolders = dag.freezeHolders(dag.validators.All())
+	dag.nextEpochHolders = dag.freezeHolders(dag.validators.All())
 	dag.publishEpochMirror() // HoldersForEpoch resolves through the mirror, not these fields directly
 
 	// Round 8 is the epoch-1 tail (2*epochLength); it is undecided directly and

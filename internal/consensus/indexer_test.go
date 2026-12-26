@@ -13,7 +13,7 @@ func newIndexedDAG(t *testing.T, founders *ValidatorSet, opts ...Option) (*DAG, 
 
 	idx := index.NewManager()
 	opts = append(opts, WithIndexer(idx), WithDomainStore(newMockDomainStore()), WithDeferredStart())
-	dag := New(newTestStorage(t), snapshotOf(founders), nil, testSystemPod, 0, newTestValidator().privKey, nil, opts...)
+	dag := New(newTestStorage(t), newLiveSet(founders.All()), nil, testSystemPod, 0, newTestValidator().privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
 
 	return dag, idx

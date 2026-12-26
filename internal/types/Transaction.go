@@ -285,20 +285,8 @@ func (rcv *Transaction) MutateArgs(j int, n byte) bool {
 	return false
 }
 
-func (rcv *Transaction) MaxCreateDomains() uint16 {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(22))
-	if o != 0 {
-		return rcv._tab.GetUint16(o + rcv._tab.Pos)
-	}
-	return 0
-}
-
-func (rcv *Transaction) MutateMaxCreateDomains(n uint16) bool {
-	return rcv._tab.MutateUint16Slot(22, n)
-}
-
 func (rcv *Transaction) MaxGas() uint64 {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(22))
 	if o != 0 {
 		return rcv._tab.GetUint64(o + rcv._tab.Pos)
 	}
@@ -306,11 +294,11 @@ func (rcv *Transaction) MaxGas() uint64 {
 }
 
 func (rcv *Transaction) MutateMaxGas(n uint64) bool {
-	return rcv._tab.MutateUint64Slot(24, n)
+	return rcv._tab.MutateUint64Slot(22, n)
 }
 
 func (rcv *Transaction) GasCoin(j int) byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.GetByte(a + flatbuffers.UOffsetT(j*1))
@@ -319,7 +307,7 @@ func (rcv *Transaction) GasCoin(j int) byte {
 }
 
 func (rcv *Transaction) GasCoinLength() int {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
 	if o != 0 {
 		return rcv._tab.VectorLen(o)
 	}
@@ -327,7 +315,7 @@ func (rcv *Transaction) GasCoinLength() int {
 }
 
 func (rcv *Transaction) GasCoinBytes() []byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
 	if o != 0 {
 		return rcv._tab.ByteVector(o + rcv._tab.Pos)
 	}
@@ -335,7 +323,7 @@ func (rcv *Transaction) GasCoinBytes() []byte {
 }
 
 func (rcv *Transaction) MutateGasCoin(j int, n byte) bool {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(24))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.MutateByte(a+flatbuffers.UOffsetT(j*1), n)
@@ -344,7 +332,7 @@ func (rcv *Transaction) MutateGasCoin(j int, n byte) bool {
 }
 
 func (rcv *Transaction) FeePayer(j int) byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.GetByte(a + flatbuffers.UOffsetT(j*1))
@@ -353,7 +341,7 @@ func (rcv *Transaction) FeePayer(j int) byte {
 }
 
 func (rcv *Transaction) FeePayerLength() int {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
 	if o != 0 {
 		return rcv._tab.VectorLen(o)
 	}
@@ -361,7 +349,7 @@ func (rcv *Transaction) FeePayerLength() int {
 }
 
 func (rcv *Transaction) FeePayerBytes() []byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
 	if o != 0 {
 		return rcv._tab.ByteVector(o + rcv._tab.Pos)
 	}
@@ -369,7 +357,7 @@ func (rcv *Transaction) FeePayerBytes() []byte {
 }
 
 func (rcv *Transaction) MutateFeePayer(j int, n byte) bool {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(26))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.MutateByte(a+flatbuffers.UOffsetT(j*1), n)
@@ -378,7 +366,7 @@ func (rcv *Transaction) MutateFeePayer(j int, n byte) bool {
 }
 
 func (rcv *Transaction) SponsorSignature(j int) byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(30))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.GetByte(a + flatbuffers.UOffsetT(j*1))
@@ -387,7 +375,7 @@ func (rcv *Transaction) SponsorSignature(j int) byte {
 }
 
 func (rcv *Transaction) SponsorSignatureLength() int {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(30))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
 	if o != 0 {
 		return rcv._tab.VectorLen(o)
 	}
@@ -395,7 +383,7 @@ func (rcv *Transaction) SponsorSignatureLength() int {
 }
 
 func (rcv *Transaction) SponsorSignatureBytes() []byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(30))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
 	if o != 0 {
 		return rcv._tab.ByteVector(o + rcv._tab.Pos)
 	}
@@ -403,7 +391,7 @@ func (rcv *Transaction) SponsorSignatureBytes() []byte {
 }
 
 func (rcv *Transaction) MutateSponsorSignature(j int, n byte) bool {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(30))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(28))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.MutateByte(a+flatbuffers.UOffsetT(j*1), n)
@@ -412,7 +400,7 @@ func (rcv *Transaction) MutateSponsorSignature(j int, n byte) bool {
 }
 
 func (rcv *Transaction) ValidUntil() uint64 {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(32))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(30))
 	if o != 0 {
 		return rcv._tab.GetUint64(o + rcv._tab.Pos)
 	}
@@ -420,11 +408,11 @@ func (rcv *Transaction) ValidUntil() uint64 {
 }
 
 func (rcv *Transaction) MutateValidUntil(n uint64) bool {
-	return rcv._tab.MutateUint64Slot(32, n)
+	return rcv._tab.MutateUint64Slot(30, n)
 }
 
 func (rcv *Transaction) DeletedObjects(j int) byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(32))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.GetByte(a + flatbuffers.UOffsetT(j*1))
@@ -433,7 +421,7 @@ func (rcv *Transaction) DeletedObjects(j int) byte {
 }
 
 func (rcv *Transaction) DeletedObjectsLength() int {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(32))
 	if o != 0 {
 		return rcv._tab.VectorLen(o)
 	}
@@ -441,7 +429,7 @@ func (rcv *Transaction) DeletedObjectsLength() int {
 }
 
 func (rcv *Transaction) DeletedObjectsBytes() []byte {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(32))
 	if o != 0 {
 		return rcv._tab.ByteVector(o + rcv._tab.Pos)
 	}
@@ -449,7 +437,7 @@ func (rcv *Transaction) DeletedObjectsBytes() []byte {
 }
 
 func (rcv *Transaction) MutateDeletedObjects(j int, n byte) bool {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(32))
 	if o != 0 {
 		a := rcv._tab.Vector(o)
 		return rcv._tab.MutateByte(a+flatbuffers.UOffsetT(j*1), n)
@@ -458,7 +446,7 @@ func (rcv *Transaction) MutateDeletedObjects(j int, n byte) bool {
 }
 
 func (rcv *Transaction) Operations(obj *DeclaredOp, j int) bool {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(36))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
 	if o != 0 {
 		x := rcv._tab.Vector(o)
 		x += flatbuffers.UOffsetT(j) * 4
@@ -470,11 +458,23 @@ func (rcv *Transaction) Operations(obj *DeclaredOp, j int) bool {
 }
 
 func (rcv *Transaction) OperationsLength() int {
-	o := flatbuffers.UOffsetT(rcv._tab.Offset(36))
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(34))
 	if o != 0 {
 		return rcv._tab.VectorLen(o)
 	}
 	return 0
+}
+
+func (rcv *Transaction) Nonce() uint64 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(36))
+	if o != 0 {
+		return rcv._tab.GetUint64(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *Transaction) MutateNonce(n uint64) bool {
+	return rcv._tab.MutateUint64Slot(36, n)
 }
 
 func TransactionStart(builder *flatbuffers.Builder) {
@@ -531,44 +531,44 @@ func TransactionAddArgs(builder *flatbuffers.Builder, args flatbuffers.UOffsetT)
 func TransactionStartArgsVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(1, numElems, 1)
 }
-func TransactionAddMaxCreateDomains(builder *flatbuffers.Builder, maxCreateDomains uint16) {
-	builder.PrependUint16Slot(9, maxCreateDomains, 0)
-}
 func TransactionAddMaxGas(builder *flatbuffers.Builder, maxGas uint64) {
-	builder.PrependUint64Slot(10, maxGas, 0)
+	builder.PrependUint64Slot(9, maxGas, 0)
 }
 func TransactionAddGasCoin(builder *flatbuffers.Builder, gasCoin flatbuffers.UOffsetT) {
-	builder.PrependUOffsetTSlot(11, flatbuffers.UOffsetT(gasCoin), 0)
+	builder.PrependUOffsetTSlot(10, flatbuffers.UOffsetT(gasCoin), 0)
 }
 func TransactionStartGasCoinVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(1, numElems, 1)
 }
 func TransactionAddFeePayer(builder *flatbuffers.Builder, feePayer flatbuffers.UOffsetT) {
-	builder.PrependUOffsetTSlot(12, flatbuffers.UOffsetT(feePayer), 0)
+	builder.PrependUOffsetTSlot(11, flatbuffers.UOffsetT(feePayer), 0)
 }
 func TransactionStartFeePayerVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(1, numElems, 1)
 }
 func TransactionAddSponsorSignature(builder *flatbuffers.Builder, sponsorSignature flatbuffers.UOffsetT) {
-	builder.PrependUOffsetTSlot(13, flatbuffers.UOffsetT(sponsorSignature), 0)
+	builder.PrependUOffsetTSlot(12, flatbuffers.UOffsetT(sponsorSignature), 0)
 }
 func TransactionStartSponsorSignatureVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(1, numElems, 1)
 }
 func TransactionAddValidUntil(builder *flatbuffers.Builder, validUntil uint64) {
-	builder.PrependUint64Slot(14, validUntil, 0)
+	builder.PrependUint64Slot(13, validUntil, 0)
 }
 func TransactionAddDeletedObjects(builder *flatbuffers.Builder, deletedObjects flatbuffers.UOffsetT) {
-	builder.PrependUOffsetTSlot(15, flatbuffers.UOffsetT(deletedObjects), 0)
+	builder.PrependUOffsetTSlot(14, flatbuffers.UOffsetT(deletedObjects), 0)
 }
 func TransactionStartDeletedObjectsVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(1, numElems, 1)
 }
 func TransactionAddOperations(builder *flatbuffers.Builder, operations flatbuffers.UOffsetT) {
-	builder.PrependUOffsetTSlot(16, flatbuffers.UOffsetT(operations), 0)
+	builder.PrependUOffsetTSlot(15, flatbuffers.UOffsetT(operations), 0)
 }
 func TransactionStartOperationsVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(4, numElems, 4)
+}
+func TransactionAddNonce(builder *flatbuffers.Builder, nonce uint64) {
+	builder.PrependUint64Slot(16, nonce, 0)
 }
 func TransactionEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

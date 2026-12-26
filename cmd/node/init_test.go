@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,11 +154,15 @@ func openConsensus(t *testing.T, n *Node) {
 
 	switch start {
 	case startResume:
-		n.resumeConsensus()
+		err = n.resumeConsensus()
 	case startFound:
-		n.foundConsensus()
+		err = n.foundConsensus()
 	default:
 		t.Fatal("the node would sync: it has no engine to open")
+	}
+
+	if err != nil {
+		t.Fatalf("open the engine: %v", err)
 	}
 }
 
@@ -192,7 +197,7 @@ func TestFounderStartsFromTheFile(t *testing.T) {
 
 	want := file.Validators()
 	for _, v := range want.All() {
-		if got := n.dag.ValidatorSet().Get(v.Pubkey); got == nil || *got != *v {
+		if got := n.dag.ValidatorSet().Get(v.Pubkey); !reflect.DeepEqual(got, v) {
 			t.Errorf("founder %x is %+v, want %+v", v.Pubkey[:4], got, v)
 		}
 	}

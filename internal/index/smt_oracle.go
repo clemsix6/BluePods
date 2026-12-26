@@ -23,16 +23,6 @@ func functionalProve(entries []entry, keyHash [32]byte) Proof {
 	return Proof{Siblings: siblings, Leaf: leaf}
 }
 
-// entriesSnapshot returns a copy of the live entry set, the source of truth the
-// oracle recomputes from and the incremental tree mutates.
-func (t *SMT) entriesSnapshot() []entry {
-	out := make([]entry, 0, len(t.entries))
-	for _, e := range t.entries {
-		out = append(out, e)
-	}
-	return out
-}
-
 // sortEntries returns entries sorted by keyHash. That order makes each bit-level
 // partition contiguous, which is what lets the recursive hashing and proving
 // split the slice in two rather than iterate a map.

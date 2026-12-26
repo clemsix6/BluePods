@@ -84,10 +84,10 @@ func TestNoSnapshotBeforeTheFirstDecidedRound(t *testing.T) {
 func loneRoundsProduced(t *testing.T, regime []byte) uint64 {
 	t.Helper()
 
-	// The state is the epoch, then length-prefixed records: three holder sets, five
+	// The state is the epoch, then length-prefixed records: two holder sets, five
 	// member sets, the fees, and the rounds produced.
 	rest := regime[8:]
-	for range 3 + 5 + 1 {
+	for range 2 + 5 + 1 {
 		rest = rest[4+binary.BigEndian.Uint32(rest):]
 	}
 	record := rest[4 : 4+binary.BigEndian.Uint32(rest)]

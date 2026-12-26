@@ -2,12 +2,14 @@ package consensus
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 )
 
-// Epoch-state metadata keys. The epoch counter and the three holder snapshots are
+// Epoch-state metadata keys. The epoch counter and the two holder snapshots are
 // persisted at every epoch boundary (atomically with the commit cursor) so a
 // restarted node serves HoldersForEpoch for its decided epochs without re-running
 // transitionEpoch, and never wedges on a cursor that advanced past a boundary.
@@ -15,7 +17,6 @@ var (
 	currentEpochKey     = metaKey("currentEpoch")     // currentEpochKey holds the persisted epoch counter
 	epochHoldersKey     = metaKey("epochHolders")     // epochHoldersKey holds the current epoch's frozen snapshot
 	prevEpochHoldersKey = metaKey("prevEpochHolders") // prevEpochHoldersKey holds the grace-window previous snapshot
-	nextEpochHoldersKey = metaKey("nextEpochHolders") // nextEpochHoldersKey holds the one-epoch-ahead forward proxy
 
 	producedMembersKey = metaKey("producedMembers")     // producedMembersKey holds the live produced set (members with a committed vertex)
 	eligibleHoldersKey = metaKey("eligibleHolders")     // eligibleHoldersKey holds the eligible set frozen with the current snapshot
@@ -29,6 +30,10 @@ var (
 	liveValidatorsKey = metaKey("liveValidators") // liveValidatorsKey holds the LIVE validator set, persisted with the commit cursor so a restart rebuilds it instead of starting from the bare local identity
 )
 
+// errHolderRecord is returned for a frozen committee whose bytes are not exactly what
+// encodeHolderSnapshot writes: cut short, or written by a version with another format.
+var errHolderRecord = errors.New("frozen committee is truncated or in another version's format")
+
 // blsKeyLen is the byte length of a validator's BLS public key.
 const blsKeyLen = 48
 
@@ -38,7 +43,7 @@ func metaKey(name string) []byte {
 }
 
 // epochStateKVs returns the persisted epoch/regime state as batch pairs: the epoch
-// counter, the issuance rate, the three holder snapshots, the eligible sets and the
+// counter, the issuance rate, the two holder snapshots, the eligible sets and the
 // committed member set. It is written atomically with the commit cursor at an epoch
 // boundary and whenever the committed or produced members change, so a restart never
 // desyncs the cursor from them.
@@ -51,7 +56,6 @@ func (d *DAG) epochStateKVs() []storage.KeyValue {
 		{Key: issuanceRateKey, Value: binary.BigEndian.AppendUint64(nil, d.issuanceRateMicro)},
 		{Key: epochHoldersKey, Value: encodeHolderSnapshot(d.epochHolders)},
 		{Key: prevEpochHoldersKey, Value: encodeHolderSnapshot(d.prevEpochHolders)},
-		{Key: nextEpochHoldersKey, Value: encodeHolderSnapshot(d.nextEpochHolders)},
 		{Key: producedMembersKey, Value: encodeMemberSet(d.producedMembers)},
 		{Key: eligibleHoldersKey, Value: encodeMemberSet(d.eligibleHolders)},
 		{Key: prevEligibleKey, Value: encodeMemberSet(d.prevEligibleHolders)},
@@ -89,9 +93,11 @@ func (d *DAG) restoreEpochState() {
 
 	d.setCurrentEpoch(epoch)
 	d.issuanceRateMicro, _ = d.store.loadMetaUint64(issuanceRateKey)
-	d.epochHolders = d.loadHolderSnapshot(epochHoldersKey)
-	d.prevEpochHolders = d.loadHolderSnapshot(prevEpochHoldersKey)
-	d.nextEpochHolders = d.loadHolderSnapshot(nextEpochHoldersKey)
+
+	if err := d.restoreCommittees(); err != nil {
+		d.loadErr = fmt.Errorf("restore the epoch state of the data directory:\n%w", err)
+		return
+	}
 
 	// Publish the restored quad. This runs at boot before the commit loop or
 	// any other goroutine exists (see the function doc), so there is nothing
@@ -117,25 +123,30 @@ func (d *DAG) restoreEpochState() {
 	)
 }
 
-// loadHolderSnapshot decodes a persisted holder snapshot, or nil when the key is
-// absent OR encodes an empty set. An empty snapshot must restore as absent (nil),
-// not as a non-nil empty set: the codec encodes a nil snapshot as a count-0 record,
-// and a non-nil empty set would read as "resolved with zero holders" and misroute
-// HoldersForEpoch (an epoch-1 proxy would resolve to an empty committee instead of
-// falling through to the founders). Restoring empty as nil closes that
-// absent-vs-empty asymmetry.
-func (d *DAG) loadHolderSnapshot(key []byte) *ValidatorSet {
-	data := d.store.loadMetaBytes(key)
-	if len(data) == 0 {
-		return nil
+// restoreCommittees loads the two frozen committees. One that cannot be read whole is an
+// error: a shorter committee would pay an epoch, and count a quorum, on part of the stake.
+func (d *DAG) restoreCommittees() (err error) {
+	if d.epochHolders, err = decodeHolderSnapshot(d.store.loadMetaBytes(epochHoldersKey)); err != nil {
+		return fmt.Errorf("current epoch:\n%w", err)
 	}
 
-	set := decodeHolderSnapshot(data)
-	if set.Len() == 0 {
-		return nil
+	if d.prevEpochHolders, err = decodeHolderSnapshot(d.store.loadMetaBytes(prevEpochHoldersKey)); err != nil {
+		return fmt.Errorf("previous epoch:\n%w", err)
 	}
 
-	return set
+	d.inferNextCommittee()
+
+	return nil
+}
+
+// inferNextCommittee sets the committee the next epoch is weighed against as
+// transitionEpoch left it: the current one, or none before the first boundary. It is
+// neither stored nor sent, since it would repeat every delegation of the current one.
+func (d *DAG) inferNextCommittee() {
+	d.nextEpochHolders = nil
+	if d.currentEpoch > 0 {
+		d.nextEpochHolders = d.epochHolders
+	}
 }
 
 // holderLen returns a snapshot's size, or 0 when it is nil (for logging).
@@ -146,11 +157,11 @@ func holderLen(set *ValidatorSet) int {
 	return set.Len()
 }
 
-// encodeHolderSnapshot serializes a holder set as exactly the fields AddWithStake
-// restores: per validator its pubkey, BLS key, self-stake, delegated total, jail
-// flag, and QUIC address. RewardCoin is omitted because holder snapshots are rebuilt
-// through AddWithStake, which does not carry it (matching snapshotEpochHolders and
-// snapshotOf). A nil set encodes as an empty snapshot.
+// encodeHolderSnapshot serializes a holder set as exactly what freezeHolders froze: per
+// validator its pubkey, BLS key, self-stake, delegated total, jail flag, QUIC address,
+// and the positions behind the delegated total. RewardCoin is omitted because a frozen
+// holder does not carry it: rewards go to the live validator's coin. A nil set encodes
+// as an empty snapshot.
 func encodeHolderSnapshot(set *ValidatorSet) []byte {
 	if set == nil {
 		return binary.BigEndian.AppendUint32(nil, 0)
@@ -160,6 +171,7 @@ func encodeHolderSnapshot(set *ValidatorSet) []byte {
 	buf := binary.BigEndian.AppendUint32(nil, uint32(len(all)))
 	for _, v := range all {
 		buf = appendValidatorRecord(buf, v)
+		buf = appendDelegations(buf, v.Delegations)
 	}
 
 	return buf
@@ -180,36 +192,69 @@ func appendValidatorRecord(buf []byte, v *ValidatorInfo) []byte {
 
 // decodeHolderSnapshot rebuilds a holder set from its serialized form via
 // AddWithStake, so the restored set carries the same membership and stake weights
-// the snapshot was frozen with. A truncated record stops the decode cleanly.
-func decodeHolderSnapshot(data []byte) *ValidatorSet {
-	set := NewValidatorSet(nil)
+// the snapshot was frozen with. Bytes that are not exactly one committee are an error.
+//
+// No bytes and an empty committee both decode as nil. The codec writes a nil snapshot
+// as a count-0 record, and a non-nil empty set would read as "resolved with zero
+// holders" in HoldersForEpoch instead of falling through to the frozen genesis set.
+func decodeHolderSnapshot(data []byte) (*ValidatorSet, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
 	if len(data) < 4 {
-		return set
+		return nil, errHolderRecord
 	}
 
-	count := binary.BigEndian.Uint32(data)
-	off := 4
+	set := NewValidatorSet(nil)
+	rest := data[4:]
 
-	for i := uint32(0); i < count; i++ {
-		n, ok := decodeValidatorRecord(data[off:], set)
+	for range binary.BigEndian.Uint32(data) {
+		n, ok := decodeHolder(rest, set)
 		if !ok {
-			break
+			return nil, errHolderRecord
 		}
-		off += n
+		rest = rest[n:]
 	}
 
-	return set
+	if len(rest) > 0 {
+		return nil, errHolderRecord
+	}
+
+	if set.Len() == 0 {
+		return nil, nil
+	}
+
+	return set, nil
 }
 
-// decodeValidatorRecord decodes one validator record from data into set and returns
-// the number of bytes consumed. ok is false when data is too short for the record.
-func decodeValidatorRecord(data []byte, set *ValidatorSet) (int, bool) {
-	const fixed = 32 + blsKeyLen + 8 + 8 + 1 + 2
-	if len(data) < fixed {
+// decodeHolder decodes one frozen holder, its record then the positions behind it, into
+// set. It returns the number of bytes consumed; ok is false when data is too short.
+func decodeHolder(data []byte, set *ValidatorSet) (n int, ok bool) {
+	pubkey, n, ok := decodeValidatorRecord(data, set)
+	if !ok {
 		return 0, false
 	}
 
-	var pubkey Hash
+	delegations, m, ok := decodeDelegations(data[n:])
+	if !ok {
+		return 0, false
+	}
+
+	set.SetDelegations(pubkey, delegations)
+
+	return n + m, true
+}
+
+// decodeValidatorRecord decodes one validator record from data into set and returns
+// its pubkey and the number of bytes consumed. ok is false when data is too short for
+// the record.
+func decodeValidatorRecord(data []byte, set *ValidatorSet) (pubkey Hash, n int, ok bool) {
+	const fixed = 32 + blsKeyLen + 8 + 8 + 1 + 2
+	if len(data) < fixed {
+		return pubkey, 0, false
+	}
+
 	var bls [blsKeyLen]byte
 	copy(pubkey[:], data[:32])
 	copy(bls[:], data[32:32+blsKeyLen])
@@ -222,12 +267,12 @@ func decodeValidatorRecord(data []byte, set *ValidatorSet) (int, bool) {
 
 	off += 19
 	if len(data) < off+addrLen {
-		return 0, false
+		return pubkey, 0, false
 	}
 	quicAddr := string(data[off : off+addrLen])
 
 	set.AddWithStake(pubkey, quicAddr, bls, selfStake, delegated, jailed)
-	return off + addrLen, true
+	return pubkey, off + addrLen, true
 }
 
 // boolByte encodes a bool as one byte (1 for true, 0 for false).
@@ -282,7 +327,7 @@ func loadLiveValidators(db *storage.Storage) (infos []*ValidatorInfo, persisted 
 }
 
 // decodeLiveValidators rebuilds the validator infos serialized by encodeLiveValidators.
-// A truncated record stops the decode cleanly, matching decodeHolderSnapshot.
+// A truncated record stops the decode cleanly.
 func decodeLiveValidators(data []byte) []*ValidatorInfo {
 	if len(data) < 4 {
 		return nil
@@ -290,7 +335,7 @@ func decodeLiveValidators(data []byte) []*ValidatorInfo {
 
 	count := binary.BigEndian.Uint32(data)
 	off := 4
-	infos := make([]*ValidatorInfo, 0, count)
+	infos := []*ValidatorInfo{} // grown record by record: a corrupt count must not size it
 
 	for i := uint32(0); i < count; i++ {
 		info, n, ok := decodeLiveValidatorRecord(data[off:])

@@ -50,17 +50,19 @@ func TestEveryPathHoldsTheSameSettings(t *testing.T) {
 		for _, path := range []struct {
 			name  string
 			dir   string
-			build func(n *Node)
+			build func(n *Node) error
 		}{
 			{"start", dir, (*Node).foundConsensus},
 			{"resume", dir, (*Node).resumeConsensus},
-			{"sync", t.TempDir(), func(n *Node) { _ = n.initSyncedConsensus(&snapshotResult{}) }},
+			{"sync", t.TempDir(), func(n *Node) error { return n.initSyncedConsensus(&snapshotResult{}) }},
 		} {
 			t.Run(fmt.Sprintf("%s listener=%v", path.name, listener), func(t *testing.T) {
 				n, free := newFetchTestNodeAt(t, path.dir, key)
 				defer free()
 				n.cfg.Network, n.cfg.Listener = file, listener
-				path.build(n)
+				if err := path.build(n); err != nil {
+					t.Fatalf("build: %v", err)
+				}
 				defer n.dag.Close()
 
 				if got := engineSettings(n.dag); got != want {

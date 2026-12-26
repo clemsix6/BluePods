@@ -49,6 +49,7 @@ func (n *Node) registerAsValidator() error {
 		blsPubkeyBytes,
 		blsPoP,
 		[32]byte{},
+		genesis.NewTerms(n.dag.Epoch()),
 	)
 
 	target := n.registrationAddr()

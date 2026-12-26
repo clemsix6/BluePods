@@ -126,8 +126,8 @@ func TestSyncCarriesRegimeStatePastBoundary_C2(t *testing.T) {
 	t.Cleanup(func() { src.Close() })
 	src.commitMu.Lock()
 	src.setCurrentEpoch(2)
-	src.epochHolders = snapshotOf(src.validators)
-	src.prevEpochHolders = snapshotOf(src.validators)
+	src.epochHolders = src.freezeHolders(src.validators.All())
+	src.prevEpochHolders = src.freezeHolders(src.validators.All())
 	src.publishEpochMirror()
 	src.commitMu.Unlock()
 
@@ -296,7 +296,7 @@ func TestExportRegimeStateAtomicCursorEpoch_I3(t *testing.T) {
 	dag.commitMu.Lock()
 	dag.lastCommitted = 4
 	dag.setCurrentEpoch(0)
-	dag.epochHolders = snapshotOf(dag.validators)
+	dag.epochHolders = dag.freezeHolders(dag.validators.All())
 	dag.commitMu.Unlock()
 
 	// OLD two-acquisition pattern: read the cursor pre-boundary...

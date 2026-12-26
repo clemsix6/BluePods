@@ -4,15 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 
-	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 )
 
 // The regime state a sync snapshot must carry so a joiner landing AFTER the first
 // epoch boundary is not left with zero epoch state (which would make HoldersForEpoch
 // return false forever and wedge the commit loop — C2). It is the current epoch, the
-// three holder snapshots, the member sets and the settlement accumulators, read as
+// two holder snapshots, the member sets and the settlement accumulators, read as
 // ONE consistent cut and installed at construction, overriding any stale local epoch
 // state (I3). The committee it claims for epoch 0 is never used: that one belongs to
 // the founders (see freezeFounders).
@@ -32,14 +32,13 @@ func (d *DAG) ExportRegimeState() (cursor uint64, blob []byte) {
 }
 
 // encodeRegimeState serializes the regime state a sync snapshot carries: the epoch
-// counter, the three holder snapshots, the eligibility sets, the committed members,
+// counter, the two holder snapshots, the eligibility sets, the committed members,
 // and the epoch settlement accumulators. The caller must hold commitMu so the encoded
 // bytes pair with a consistent commit cursor.
 func (d *DAG) encodeRegimeState() []byte {
 	buf := binary.BigEndian.AppendUint64(nil, d.currentEpoch)
 	buf = appendHolderBlob(buf, d.epochHolders)
 	buf = appendHolderBlob(buf, d.prevEpochHolders)
-	buf = appendHolderBlob(buf, d.nextEpochHolders)
 
 	// Designation eligibility travels with the snapshots it was frozen with, plus
 	// the live produced set, so the joiner's later freezes observe the same
@@ -124,16 +123,18 @@ func (d *DAG) ExportConsistentCut(historyRounds uint64) ConsistentCut {
 // WithSyncedRegimeState installs sync-carried regime state at construction. It runs
 // in the options loop, AFTER restoreEpochState, so it overrides any stale local
 // epoch keys left in the joiner's data dir: syncing must never leave stale local
-// holders beside an imported cursor. An empty blob is ignored (no regime carried),
-// and so is one CheckRegimeState refuses, which the caller must not adopt a snapshot
-// with.
+// holders beside an imported cursor. An empty blob is ignored (no regime carried). One
+// CheckRegimeState refuses changes nothing, and LoadError says why.
 func WithSyncedRegimeState(blob []byte) Option {
 	return func(d *DAG) {
 		if len(blob) == 0 {
 			return
 		}
 
-		d.applyRegimeState(blob)
+		d.loadErr = nil // what the local directory held is replaced whole
+		if err := d.applyRegimeState(blob); err != nil {
+			d.loadErr = fmt.Errorf("install the epoch state of the snapshot:\n%w", err)
+		}
 	}
 }
 
@@ -143,7 +144,9 @@ func WithSyncedRegimeState(blob []byte) Option {
 // Encoding the decoded state again covers every field at once.
 func CheckRegimeState(blob []byte) error {
 	probe := &DAG{}
-	probe.readRegimeState(blob)
+	if err := probe.readRegimeState(blob); err != nil {
+		return err
+	}
 
 	if !bytes.Equal(probe.encodeRegimeState(), blob) {
 		return errors.New("regime state is truncated or malformed")
@@ -154,14 +157,15 @@ func CheckRegimeState(blob []byte) error {
 
 // applyRegimeState installs the epoch state a snapshot carries, replacing whatever
 // restoreEpochState loaded. A refused blob changes nothing.
-func (d *DAG) applyRegimeState(blob []byte) {
+func (d *DAG) applyRegimeState(blob []byte) error {
 	if err := CheckRegimeState(blob); err != nil {
-		logger.Error("synced regime state refused", "error", err)
-		return
+		return err
 	}
 
 	d.clearAccumulators()
-	d.readRegimeState(blob)
+	if err := d.readRegimeState(blob); err != nil {
+		return err
+	}
 
 	// None of this is on this node's disk yet, and an ordinary round only rewrites
 	// what it changes: the first round committed here must take the whole state with
@@ -172,23 +176,25 @@ func (d *DAG) applyRegimeState(blob []byte) {
 	// (see WithSyncedRegimeState), strictly before the commit loop or any
 	// other goroutine starts, so there is nothing to race.
 	d.publishEpochMirror()
+
+	return nil
 }
 
-// readRegimeState decodes a blob into d, field by field. It adopts the source's
-// committed member set at any epoch, so the joiner freezes the same committee as the
-// network instead of rebuilding a partial set locally. A blob too short to hold the
-// epoch counter leaves d untouched.
-func (d *DAG) readRegimeState(blob []byte) {
+// readRegimeState decodes a blob into d, field by field, or fails on a committee it
+// cannot read whole. It adopts the source's committed member set at any epoch, so the
+// joiner freezes the same committee as the network instead of rebuilding a partial set
+// locally. A blob too short to hold the epoch counter leaves d untouched.
+func (d *DAG) readRegimeState(blob []byte) error {
 	if len(blob) < 8 {
-		return
+		return errHolderRecord
 	}
 
 	d.setCurrentEpoch(binary.BigEndian.Uint64(blob))
 
-	rest := blob[8:]
-	d.epochHolders, rest = readHolderBlob(rest)
-	d.prevEpochHolders, rest = readHolderBlob(rest)
-	d.nextEpochHolders, rest = readHolderBlob(rest)
+	rest, err := d.readCommittees(blob[8:])
+	if err != nil {
+		return err
+	}
 
 	d.producedMembers, rest = readMemberBlob(rest)
 	d.eligibleHolders, rest = readMemberBlob(rest)
@@ -203,6 +209,24 @@ func (d *DAG) readRegimeState(blob []byte) {
 	// Install the carried settlement accumulators so the joiner mints identically at
 	// the next boundary.
 	d.readEpochAccumulators(rest)
+
+	return nil
+}
+
+// readCommittees installs the two frozen committees at the head of data and returns
+// the bytes after them.
+func (d *DAG) readCommittees(data []byte) (rest []byte, err error) {
+	if d.epochHolders, data, err = readHolderBlob(data); err != nil {
+		return nil, fmt.Errorf("current epoch:\n%w", err)
+	}
+
+	if d.prevEpochHolders, data, err = readHolderBlob(data); err != nil {
+		return nil, fmt.Errorf("previous epoch:\n%w", err)
+	}
+
+	d.inferNextCommittee()
+
+	return data, nil
 }
 
 // appendHolderBlob appends a length-prefixed encoded holder snapshot to buf. A nil
@@ -241,24 +265,20 @@ func readMemberBlob(data []byte) (map[Hash]bool, []byte) {
 }
 
 // readHolderBlob reads one length-prefixed holder snapshot and returns it with the
-// remaining bytes. An empty (count-0) snapshot restores as nil, not a non-nil empty
-// set, so an absent snapshot never reads as "resolved with zero holders".
-func readHolderBlob(data []byte) (*ValidatorSet, []byte) {
+// remaining bytes. An empty snapshot restores as nil (see decodeHolderSnapshot); one
+// that is absent or cut short is an error.
+func readHolderBlob(data []byte) (*ValidatorSet, []byte, error) {
 	if len(data) < 4 {
-		return nil, nil
+		return nil, nil, errHolderRecord
 	}
 
-	n := binary.BigEndian.Uint32(data)
+	n := uint64(binary.BigEndian.Uint32(data))
 	data = data[4:]
-	if uint32(len(data)) < n {
-		return nil, nil
+	if uint64(len(data)) < n {
+		return nil, nil, errHolderRecord
 	}
 
-	set := decodeHolderSnapshot(data[:n])
-	rest := data[n:]
-	if set.Len() == 0 {
-		return nil, rest
-	}
+	set, err := decodeHolderSnapshot(data[:n])
 
-	return set, rest
+	return set, data[n:], err
 }

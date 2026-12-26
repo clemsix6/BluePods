@@ -89,22 +89,31 @@ func (n *Node) initNetwork() error {
 
 // resumeConsensus builds and starts the engine of a node over the state its data
 // directory already holds.
-func (n *Node) resumeConsensus() {
-	n.buildConsensus()
+func (n *Node) resumeConsensus() error {
+	if err := n.buildConsensus(); err != nil {
+		return err
+	}
+
 	n.dag.Start()
+
+	return nil
 }
 
 // foundConsensus builds the engine of a founder over an empty data directory, writes
 // the state the network file describes and starts. The genesis comes after the build,
 // which wires the coin store it goes through, and before any loop runs.
-func (n *Node) foundConsensus() {
-	n.buildConsensus()
+func (n *Node) foundConsensus() error {
+	if err := n.buildConsensus(); err != nil {
+		return err
+	}
 
 	is := n.cfg.Network.InitialState()
 	n.dag.SeedGenesis(is, n.cfg.Network.ID())
 	logger.Info("seeded genesis state", "coins", len(is.Coins), "supply", is.Supply, "bonded", is.Bonded)
 
 	n.dag.Start()
+
+	return nil
 }
 
 // buildConsensus builds the consensus engine and everything it is wired to, and leaves
@@ -112,7 +121,7 @@ func (n *Node) foundConsensus() {
 // included: a listener produces nothing, but it commits the same ordered log, and any
 // setting or wiring it lacked would lead it to a state no validator holds. own describes
 // the state this start brings with it, when it does not come from the data directory.
-func (n *Node) buildConsensus(own ...consensus.Option) {
+func (n *Node) buildConsensus(own ...consensus.Option) error {
 	n.dag = consensus.New(
 		n.storage,
 		n.cfg.Network.Validators(),
@@ -123,6 +132,9 @@ func (n *Node) buildConsensus(own ...consensus.Option) {
 		n.state,
 		append(n.consensusOptions(), own...)...,
 	)
+	if err := n.dag.LoadError(); err != nil {
+		return fmt.Errorf("load consensus state:\n%w", err)
+	}
 	go n.processCommitted()
 
 	// Without missing-ancestor recovery, a decided anchor whose ancestry never
@@ -131,6 +143,8 @@ func (n *Node) buildConsensus(own ...consensus.Option) {
 
 	n.setupValidatorCallback()
 	n.initAggregation()
+
+	return nil
 }
 
 // deriveOwner returns the 32-byte owner pubkey from an Ed25519 private key.

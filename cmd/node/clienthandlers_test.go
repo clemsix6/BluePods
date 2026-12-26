@@ -90,7 +90,7 @@ func submitTestNode(t *testing.T) *Node {
 func TestHandleSubmitTx_RawTx_EmitsIngressTxReceived(t *testing.T) {
 	n := submitTestNode(t)
 
-	rawTx := genesis.BuildDeregisterValidatorRawTx(n.cfg.PrivateKey, n.systemPod)
+	rawTx := genesis.BuildDeregisterValidatorRawTx(n.cfg.PrivateKey, n.systemPod, genesis.Terms{})
 	req := network.EncodeSubmitTx(&network.SubmitTxRequest{Body: rawTx})
 
 	buf := captureEvents(t)

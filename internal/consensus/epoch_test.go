@@ -187,9 +187,8 @@ func TestTransitionEpoch_FreezesValidatorSet(t *testing.T) {
 }
 
 // TestTransitionEpoch_CarriesStake checks that the epoch holder snapshot (and the
-// grace-window prevEpochHolders built by snapshotOf at the first boundary) carry
-// each validator's self-stake, delegated total, and jail flag. Batch 5 reads this
-// snapshot for the stake-weighted quorum, so dropping stake here would regress it.
+// grace-window prevEpochHolders built at the first boundary) carry each validator's
+// self-stake, delegated total, and jail flag. Batch 5 reads this snapshot for the stake-weighted quorum, so dropping stake here would regress it.
 func TestTransitionEpoch_CarriesStake(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(3)
@@ -219,7 +218,7 @@ func TestTransitionEpoch_CarriesStake(t *testing.T) {
 		t.Fatalf("epochHolders dropped jail/stake for v2: %+v", v2)
 	}
 
-	// The grace-window snapshot (built by snapshotOf) must also carry stake.
+	// The grace-window snapshot (built at the boundary) must also carry stake.
 	prev := dag.prevEpochHolders
 	if prev == nil {
 		t.Fatal("prevEpochHolders not set at first boundary")
@@ -249,12 +248,18 @@ func TestTransitionEpoch_AppliesPendingRemovals(t *testing.T) {
 
 	dag.transitionEpoch(10)
 
-	// Validator 3 should be removed from both validators and epoch holders
+	// Validator 3 loses its seat at the first boundary, and leaves the set at the
+	// next one, once its last epoch is settled.
+	if !dag.validators.Contains(validators[3].pubKey) {
+		t.Error("a leaving validator should stay a member until its last epoch is settled")
+	}
+	seated := dag.EpochHolders()
+	dag.transitionEpoch(20)
 	if dag.validators.Contains(validators[3].pubKey) {
 		t.Error("removed validator should not be in active set")
 	}
 
-	if dag.EpochHolders().Contains(validators[3].pubKey) {
+	if seated.Contains(validators[3].pubKey) {
 		t.Error("removed validator should not be in epoch holders")
 	}
 
@@ -394,12 +399,14 @@ func TestDeregister_RemovedAfterEpoch(t *testing.T) {
 	dag.pendingRemovals[validators[2].pubKey] = true
 	dag.transitionEpoch(10)
 
-	if dag.validators.Contains(validators[2].pubKey) {
-		t.Error("deregistered validator should be removed after epoch transition")
-	}
-
 	if dag.EpochHolders().Contains(validators[2].pubKey) {
 		t.Error("deregistered validator should not be in epoch holders")
+	}
+
+	dag.transitionEpoch(20)
+
+	if dag.validators.Contains(validators[2].pubKey) {
+		t.Error("deregistered validator should be removed once its last epoch is settled")
 	}
 }
 
@@ -420,8 +427,8 @@ func TestMultipleEpochTransitions(t *testing.T) {
 	if dag.Epoch() != 1 {
 		t.Fatalf("expected epoch 1, got %d", dag.Epoch())
 	}
-	if dag.validators.Len() != 4 {
-		t.Fatalf("expected 4 validators after epoch 1, got %d", dag.validators.Len())
+	if dag.EpochHolders().Len() != 4 {
+		t.Fatalf("expected 4 holders in epoch 1, got %d", dag.EpochHolders().Len())
 	}
 
 	// Epoch 2: add new validator, remove validator 3
@@ -433,8 +440,8 @@ func TestMultipleEpochTransitions(t *testing.T) {
 	if dag.Epoch() != 2 {
 		t.Fatalf("expected epoch 2, got %d", dag.Epoch())
 	}
-	if dag.validators.Len() != 4 {
-		t.Fatalf("expected 4 validators after epoch 2, got %d", dag.validators.Len())
+	if dag.EpochHolders().Len() != 4 {
+		t.Fatalf("expected 4 holders in epoch 2, got %d", dag.EpochHolders().Len())
 	}
 
 	// Epoch 3: no changes
@@ -524,25 +531,27 @@ func TestChurnLimit_CapsRemovals(t *testing.T) {
 
 	dag.transitionEpoch(10)
 
-	// Only 2 should have been removed (max churn = 2)
-	if dag.validators.Len() != 4 {
-		t.Fatalf("expected 4 validators (6 - 2 churn), got %d", dag.validators.Len())
-	}
-
-	// 2 should remain in pending removals
-	if len(dag.pendingRemovals) != 2 {
-		t.Fatalf("expected 2 deferred removals, got %d", len(dag.pendingRemovals))
+	// Only 2 should have lost their seat (max churn = 2)
+	if got := dag.EpochHolders().Len(); got != 4 {
+		t.Fatalf("expected 4 holders (6 - 2 churn), got %d", got)
 	}
 
 	// Second epoch transition should apply 2 more
 	dag.transitionEpoch(20)
 
+	if got := dag.EpochHolders().Len(); got != 2 {
+		t.Fatalf("expected 2 holders after second transition, got %d", got)
+	}
+
+	// Third transition: every leaver's last epoch is settled, so all are gone
+	dag.transitionEpoch(30)
+
 	if dag.validators.Len() != 2 {
-		t.Fatalf("expected 2 validators after second transition, got %d", dag.validators.Len())
+		t.Fatalf("expected 2 validators once the departures complete, got %d", dag.validators.Len())
 	}
 
 	if len(dag.pendingRemovals) != 0 {
-		t.Fatalf("expected 0 deferred removals after second transition, got %d", len(dag.pendingRemovals))
+		t.Fatalf("expected 0 deferred removals once the departures complete, got %d", len(dag.pendingRemovals))
 	}
 }
 
@@ -627,9 +636,9 @@ func TestChurnLimit_NoLimitWhenDisabled(t *testing.T) {
 
 	dag.transitionEpoch(10)
 
-	// All should be removed at once
-	if dag.validators.Len() != 0 {
-		t.Fatalf("expected 0 validators with unlimited churn, got %d", dag.validators.Len())
+	// All should lose their seat at once
+	if got := dag.EpochHolders().Len(); got != 0 {
+		t.Fatalf("expected 0 holders with unlimited churn, got %d", got)
 	}
 }
 
@@ -869,10 +878,10 @@ func TestChurnLimit_DeterministicOrder(t *testing.T) {
 
 		dag.transitionEpoch(10)
 
-		// Collect which were removed (not in validators anymore)
+		// Collect which lost their seat
 		var removed []Hash
 		for _, pk := range pubkeys[2:] {
-			if !dag.validators.Contains(pk) {
+			if !dag.EpochHolders().Contains(pk) {
 				removed = append(removed, pk)
 			}
 		}
@@ -923,31 +932,18 @@ func TestChurnLimit_DeferredAppliedNextEpoch(t *testing.T) {
 	dag.pendingRemovals[pubkeys[3]] = true
 	dag.pendingRemovals[pubkeys[4]] = true
 
-	// Epoch 1: remove 1
-	dag.transitionEpoch(10)
-	if dag.validators.Len() != 4 {
-		t.Fatalf("epoch 1: expected 4 validators, got %d", dag.validators.Len())
-	}
-	if len(dag.pendingRemovals) != 2 {
-		t.Fatalf("epoch 1: expected 2 deferred, got %d", len(dag.pendingRemovals))
-	}
-
-	// Epoch 2: remove 1 more
-	dag.transitionEpoch(20)
-	if dag.validators.Len() != 3 {
-		t.Fatalf("epoch 2: expected 3 validators, got %d", dag.validators.Len())
-	}
-	if len(dag.pendingRemovals) != 1 {
-		t.Fatalf("epoch 2: expected 1 deferred, got %d", len(dag.pendingRemovals))
+	// One seat is lost per boundary, and the last leaver is gone one boundary later.
+	for epoch, wantHolders := range []int{4, 3, 2} {
+		dag.transitionEpoch(uint64(epoch+1) * 10)
+		if got := dag.EpochHolders().Len(); got != wantHolders {
+			t.Fatalf("epoch %d: expected %d holders, got %d", epoch+1, wantHolders, got)
+		}
 	}
 
-	// Epoch 3: remove last one
-	dag.transitionEpoch(30)
-	if dag.validators.Len() != 2 {
-		t.Fatalf("epoch 3: expected 2 validators, got %d", dag.validators.Len())
-	}
-	if len(dag.pendingRemovals) != 0 {
-		t.Fatalf("epoch 3: expected 0 deferred, got %d", len(dag.pendingRemovals))
+	dag.transitionEpoch(40)
+	if dag.validators.Len() != 2 || len(dag.pendingRemovals) != 0 {
+		t.Fatalf("expected 2 validators and no pending removal, got %d and %d",
+			dag.validators.Len(), len(dag.pendingRemovals))
 	}
 }
 
@@ -1741,26 +1737,26 @@ func TestRewardWeight(t *testing.T) {
 	produced := map[Hash]uint64{pk: 2}
 
 	v := dag.validators.Get(pk)
-	if got := dag.rewardWeight(v, produced); got != 200 {
+	if got := rewardWeight(v, produced).Uint64(); got != 200 {
 		t.Fatalf("weight (stake 100 × rounds 2) = %d, want 200", got)
 	}
 
 	produced[pk] = 5
 	v = dag.validators.Get(pk)
-	if got := dag.rewardWeight(v, produced); got != 500 {
+	if got := rewardWeight(v, produced).Uint64(); got != 500 {
 		t.Fatalf("weight (stake 100 × rounds 5) = %d, want 500", got)
 	}
 
 	// Equal rounds (5), more stake (300) → weight ∝ stake.
 	dag.validators.SetSelfStake(pk, 300)
 	v = dag.validators.Get(pk)
-	if got := dag.rewardWeight(v, produced); got != 1500 {
+	if got := rewardWeight(v, produced).Uint64(); got != 1500 {
 		t.Fatalf("weight (stake 300 × rounds 5) = %d, want 1500", got)
 	}
 
 	// Zero rounds → zero weight (no liveness, no reward). A nil bucket reads as zero.
 	v = dag.validators.Get(pk)
-	if got := dag.rewardWeight(v, nil); got != 0 {
+	if got := rewardWeight(v, nil).Uint64(); got != 0 {
 		t.Fatalf("weight with zero rounds = %d, want 0", got)
 	}
 }
@@ -1780,7 +1776,7 @@ func TestRewardWeight_LivenessCountsDistinctRounds(t *testing.T) {
 	produced := map[Hash]uint64{pk: 3} // three distinct rounds
 
 	v := dag.validators.Get(pk)
-	if got := dag.rewardWeight(v, produced); got != 30 {
+	if got := rewardWeight(v, produced).Uint64(); got != 30 {
 		t.Fatalf("weight = %d, want 30 (one weight unit per distinct round)", got)
 	}
 }
@@ -1820,7 +1816,7 @@ func TestRewardCrediting(t *testing.T) {
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 5}
 	dag.epochFees[0] = 1000
 
-	dag.distributeEpochRewards(0, 0) // epoch 0, issuance 0; pool = epochFees[0] = 1000
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0) // epoch 0, issuance 0; pool = epochFees[0] = 1000
 
 	// Expected split: share = 1000 (single producer). splitValidatorReward(1000,
 	// self 100, commission 10%, dels [{d2,100}]) → validator 550, delegator 450.
@@ -1884,7 +1880,7 @@ func TestRewardCrediting_RemainderToTopValidator(t *testing.T) {
 	dag.epochRoundsProduced[0] = map[Hash]uint64{top: 1, low: 1}
 	dag.epochFees[0] = 101
 
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	topBal := coinBalance(t, store, topCoin)
 	lowBal := coinBalance(t, store, lowCoin)
@@ -1931,7 +1927,7 @@ func TestRewardCrediting_CoinlessValidatorCompoundsIntoSelfStake(t *testing.T) {
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 5}
 	dag.epochFees[0] = 1000
 
-	leftover := dag.distributeEpochRewards(0, 0) // epoch 0, issuance 0; pool = epochFees[0] = 1000
+	leftover := dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0) // epoch 0, issuance 0; pool = epochFees[0] = 1000
 
 	if leftover != 0 {
 		t.Errorf("leftover = %d, want 0 (the coinless validator's share is credited, not deferred into the pool)", leftover)
@@ -1975,6 +1971,7 @@ func TestRewardConservation(t *testing.T) {
 	dag.validators.SetSelfStake(pk, 10_000) // 1% ratio → rate rises, issuance > 0
 	dag.validators.AddDelegated(pk, 100)
 	dag.validators.SetRewardCoin(pk, rewardCoin)
+	dag.prevEpochHolders = dag.freezeHolders(dag.validators.All()) // the committee epoch 0 ran with
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 5}
 	dag.epochFees[0] = 1234
 
@@ -2052,6 +2049,7 @@ func TestRunThermostat_MintsWhenDistributable(t *testing.T) {
 	// boundary, so drive it from epoch 1 with epoch 0's bucket pending.
 	dag.setCurrentEpoch(1)
 	dag.validators.SetSelfStake(pk, 10_000) // 1% ratio
+	dag.prevEpochHolders = dag.freezeHolders(dag.validators.All())
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 5}
 
 	rateBefore := dag.issuanceRateMicro // 18 (genesis)
@@ -2085,6 +2083,7 @@ func TestRunThermostat_ZeroFeeStillMints(t *testing.T) {
 
 	dag.setCurrentEpoch(1)
 	dag.validators.SetSelfStake(pk, 10_000)
+	dag.prevEpochHolders = dag.freezeHolders(dag.validators.All())
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 3} // no fees this epoch, only issuance
 
 	supplyBefore := store.TotalSupply()
@@ -2105,6 +2104,7 @@ func TestRunThermostat_ZeroWeightMintsNothing(t *testing.T) {
 
 	dag.setCurrentEpoch(1)
 	dag.validators.SetSelfStake(pk, 10_000)
+	dag.prevEpochHolders = dag.freezeHolders(dag.validators.All())
 	// No rounds produced in the settled epoch → totalRewardWeight == 0.
 	dag.epochRoundsProduced = make(map[uint64]map[Hash]uint64)
 
@@ -2146,6 +2146,7 @@ func TestRunThermostat_OffByDefaultMintsNothing(t *testing.T) {
 
 	dag.setCurrentEpoch(1)
 	dag.validators.SetSelfStake(pk, 10_000)
+	dag.prevEpochHolders = dag.freezeHolders(dag.validators.All())
 	dag.epochRoundsProduced[0] = map[Hash]uint64{pk: 5}
 
 	supplyBefore := store.TotalSupply()

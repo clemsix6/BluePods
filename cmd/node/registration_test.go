@@ -24,7 +24,9 @@ func TestJoinerCountsItselfWithItsPeers(t *testing.T) {
 	joiner := newFetchTestNode(t)
 	joiner.cfg.Network = founder.cfg.Network
 	joiner.cfg.BootstrapAddr = founder.network.Addr()
-	joiner.resumeConsensus()
+	if err := joiner.resumeConsensus(); err != nil {
+		t.Fatalf("open the joiner: %v", err)
+	}
 	defer joiner.dag.Close()
 
 	if err := joiner.registerAsValidator(); err != nil {

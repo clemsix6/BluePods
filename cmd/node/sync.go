@@ -238,13 +238,15 @@ func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
 
 	// The import reads the round the snapshot was cut at, so that option comes first.
-	n.buildConsensus(
+	if err := n.buildConsensus(
 		consensus.WithLastCommittedRound(result.lastCommittedRound),
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
 		consensus.WithSyncedValidators(result.validators),
-	)
+	); err != nil {
+		return err
+	}
 
 	// Before the loops run: they decide the rounds imported and replayed, and may
 	// leave the epoch of the snapshot behind at any moment.

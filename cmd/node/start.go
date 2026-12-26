@@ -101,7 +101,9 @@ func (n *Node) runFound() error {
 		return fmt.Errorf("start from the network file:\n%w", err)
 	}
 
-	n.foundConsensus()
+	if err := n.foundConsensus(); err != nil {
+		return err
+	}
 	n.setupMessageHandlers()
 	n.setupRequestHandlers()
 	n.connectToExistingValidators()

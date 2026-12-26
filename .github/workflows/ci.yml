@@ -18,44 +18,65 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: pods
+    env:
+      DOCUMENTS_ONLY: ${{ needs.pods.outputs.documents_only }}
 
     steps:
       - uses: actions/checkout@v4
+        if: ${{ !env.DOCUMENTS_ONLY }}
 
       - name: Set up Go
+        if: ${{ !env.DOCUMENTS_ONLY }}
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
 
       - name: Build
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go build ./...
 
       - name: Vet
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go vet ./...
 
       # Several tests run real pod code and skip themselves without it.
       - name: Download system pod
+        if: ${{ !env.DOCUMENTS_ONLY }}
         uses: actions/download-artifact@v4
         with:
           name: pod-wasm
           path: pods/pod-system/build
 
       - name: Unit tests
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: .github/scripts/unit-tests.sh
 
   pods:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      documents_only: ${{ steps.changes.outputs.documents_only }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # A pull request that only touches documents has nothing to build: every job still
+      # answers under its own name, with its steps left out. An answer that gets lost on
+      # its way to a job leaves everything running.
+      - name: Look for anything but documents
+        id: changes
+        run: .github/scripts/documents-only.sh >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust
+        if: ${{ !steps.changes.outputs.documents_only }}
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
       - name: Cache Rust dependencies
+        if: ${{ !steps.changes.outputs.documents_only }}
         uses: actions/cache@v4
         with:
           path: |
@@ -68,16 +89,24 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Check pod SDK
+        if: ${{ !steps.changes.outputs.documents_only }}
         run: cargo check --target wasm32-unknown-unknown --manifest-path pods/pod-sdk/Cargo.toml
 
       # Whatever the instrumenter leaves unmetered, a pod runs for free.
       - name: Test the gas instrumenter
+        if: ${{ !steps.changes.outputs.documents_only }}
         run: cargo test --manifest-path wasm-gas/Cargo.toml
 
       - name: Build instrumented system pod
+        if: ${{ !steps.changes.outputs.documents_only }}
         run: cd pods/pod-system && make release
 
+      # Nodes run on different processors and must agree on the result of every call.
+      - name: Check the system pod holds nothing a processor decides
+        run: cargo test --manifest-path wasm-gas/Cargo.toml --test system_pod -- --ignored
+
       - name: Upload system pod
+        if: ${{ !steps.changes.outputs.documents_only }}
         uses: actions/upload-artifact@v4
         with:
           name: pod-wasm
@@ -90,17 +119,22 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: unit
+    needs: [pods, unit]
+    env:
+      DOCUMENTS_ONLY: ${{ needs.pods.outputs.documents_only }}
 
     steps:
       - uses: actions/checkout@v4
+        if: ${{ !env.DOCUMENTS_ONLY }}
 
       - name: Set up Go
+        if: ${{ !env.DOCUMENTS_ONLY }}
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
 
       - name: Download system pod
+        if: ${{ !env.DOCUMENTS_ONLY }}
         uses: actions/download-artifact@v4
         with:
           name: pod-wasm
@@ -110,33 +144,43 @@ jobs:
       # quic-go asks for, causing packet loss under multi-node load — exactly
       # the delivery skew the scenarios are sensitive to.
       - name: Raise UDP buffer limits
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 
       # The harness tests spawn real node processes and need the built pod,
       # which is why they live here rather than in the unit job.
       - name: Harness tests
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/harness/ -count=1 -timeout 10m
 
       - name: Bootstrap
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioBootstrap$' -v -count=1 -timeout 8m
 
       - name: Objects
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioObjects$' -v -count=1 -timeout 8m
 
       - name: Stress
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioStress$' -v -count=1 -timeout 8m
 
       - name: Fees
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioFees$' -v -count=1 -timeout 8m
 
       - name: Stake
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioStake$' -v -count=1 -timeout 8m
 
       - name: Consensus basics
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioConsensusBasics$' -v -count=1 -timeout 8m
 
       - name: Crash
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioCrash$' -v -count=1 -timeout 8m
 
       - name: Churn
+        if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/scenarios/ -run '^TestScenarioChurn$' -v -count=1 -timeout 8m

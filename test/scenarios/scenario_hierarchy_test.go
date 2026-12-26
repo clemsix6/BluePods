@@ -333,11 +333,7 @@ func testSponsoredHierarchyTransfer(t *testing.T, c *harness.Cluster, node0 *har
 		MutableRefs: []genesis.ObjectRefData{{ID: objID, Version: obj.Version}},
 	}
 
-	// Comfortably beyond any epoch this scenario could reach, mirroring
-	// testSponsoredSuccess in scenario_sponsored_test.go.
-	const farFutureEpoch = uint64(1_000_000)
-
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, farFutureEpoch)
+	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, genesis.MaxTxLifetime)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)

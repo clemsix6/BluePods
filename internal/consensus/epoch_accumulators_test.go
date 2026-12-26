@@ -114,7 +114,7 @@ func TestSettlementAccumulatorsSurviveRestart(t *testing.T) {
 	coins := seedRewardCoins(dag2, coinStore, vals)
 
 	dag2.commitMu.Lock()
-	dag2.distributeEpochRewards(0, 0)
+	dag2.distributeEpochRewards(0, dag2.freezeHolders(dag2.validators.All()), 0)
 	dag2.commitMu.Unlock()
 
 	credited := sumRewardBalances(coinStore, coins)
@@ -169,7 +169,7 @@ func TestSyncBlobCarriesSettlementAccumulators(t *testing.T) {
 	coins := seedRewardCoins(joiner, coinStore, vals)
 
 	joiner.commitMu.Lock()
-	joiner.distributeEpochRewards(0, 0)
+	joiner.distributeEpochRewards(0, joiner.freezeHolders(joiner.validators.All()), 0)
 	joiner.commitMu.Unlock()
 
 	if credited := sumRewardBalances(coinStore, coins); credited != feePool {
