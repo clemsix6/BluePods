@@ -74,6 +74,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 	dag.SetDomainStore(st)
 	dag.SetATXProofVerifier(verifyRigProofs)
 	st.SetStorageFees(params.StorageFee, params.IndexEntryFee, params.StorageRefundBPS, vs.Len())
+	st.SetInstructionsPerGas(params.InstructionsPerGas)
 
 	return &commitRig{dag: dag, st: st, pod: pod}
 }
@@ -138,6 +139,7 @@ type rigTx struct {
 	fn      string                  // fn is the pod function, empty for declared operations
 	args    []byte                  // args are the Borsh-encoded arguments
 	reps    []uint16                // reps are the created objects' replication factors
+	maxGas  uint64                  // maxGas is the declared gas budget, zero for the client library's
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	mutable []genesis.ObjectRefData // mutable lists the mutable references
 	relayed []genesis.ObjectRefData // relayed replaces mutable once the sender has signed, nil to send what was signed
@@ -219,7 +221,11 @@ func (r *commitRig) sign(spec rigTx) []byte {
 		pod = r.pod
 	}
 
-	const maxGas = 1000
+	maxGas := spec.maxGas
+	if maxGas == 0 {
+		maxGas = 1000
+	}
+
 	body := genesis.BuildUnsignedTxBytesSponsored(sender, pod, spec.fn, spec.args, spec.reps, maxGas,
 		spec.gasCoin, spec.mutable, spec.read, genesis.Sponsorship{}, spec.deleted, spec.ops)
 	hash := blake3.Sum256(body)

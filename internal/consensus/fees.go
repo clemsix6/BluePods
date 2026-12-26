@@ -12,6 +12,8 @@ import (
 type FeeParams struct {
 	GasPrice           uint64 // GasPrice is the price per unit of gas
 	MinGas             uint64 // MinGas is the minimum gas per transaction (anti-spam), and the flat compute a declared-operation transaction pays for running no metered code
+	MaxGas             uint64 // MaxGas is the largest gas budget a transaction may declare, which bounds what any one of them makes a node execute
+	InstructionsPerGas uint64 // InstructionsPerGas is how many WASM instructions one unit of gas buys
 	TransitFee         uint64 // TransitFee is the fixed fee per standard object in the ATX
 	StorageFee         uint64 // StorageFee is the fixed fee per created object (flat 4 KB)
 	RentalRatePerEpoch uint64 // RentalRatePerEpoch is what one epoch of a domain lease costs; a register or renew pays it times the term declared in the header
@@ -52,6 +54,8 @@ func DefaultFeeParams() FeeParams {
 	return FeeParams{
 		GasPrice:           1,
 		MinGas:             100,
+		MaxGas:             10_000,
+		InstructionsPerGas: 1000,
 		TransitFee:         10,
 		StorageFee:         1000,
 		RentalRatePerEpoch: 100,
@@ -115,11 +119,11 @@ type HolderFunc func(objectID [32]byte, replication int) []Hash
 
 // ReplicationRatio computes the proportion of validators that execute the tx.
 // Returns numerator and denominator to avoid floating-point arithmetic.
-// If any mutable is singleton or tx creates objects: ratio = 1/1. Domain
-// creation used to force the same (a pod-executed registration needed every
-// node to observe it), but the pod domain write path is retired: domain
-// registration is a declared operation, priced by declaredOpsFee instead of
-// this ratio, so no term for it remains here.
+// If any mutable is singleton, the tx creates objects or it names no mutable
+// object by ID: ratio = 1/1. Domain creation used to force the same (a
+// pod-executed registration needed every node to observe it), but the pod domain
+// write path is retired: domain registration is a declared operation, priced by
+// declaredOpsFee instead of this ratio, so no term for it remains here.
 func ReplicationRatio(
 	mutableRefs []ObjectRef,
 	createdObjectsCount int,
@@ -135,9 +139,9 @@ func ReplicationRatio(
 		return 1, 1
 	}
 
-	// No mutable refs: ratio is 0 (read-only tx still pays transit)
+	// No holder to pick, so nothing narrows the price.
 	if len(mutableRefs) == 0 {
-		return 0, 1
+		return 1, 1
 	}
 
 	// Check for singletons: if any mutable is singleton, all validators execute
