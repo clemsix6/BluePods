@@ -9,6 +9,12 @@ import (
 // Hash is a 32-byte identifier for vertices and validators.
 type Hash [32]byte
 
+// Delegation is one delegator's stake behind a validator.
+type Delegation struct {
+	Delegator Hash   // Delegator is the owner of the position
+	Amount    uint64 // Amount is the stake the position holds
+}
+
 // ValidatorInfo holds information about a validator.
 type ValidatorInfo struct {
 	Pubkey         Hash     // Pubkey is the validator's Ed25519 public key
@@ -18,6 +24,10 @@ type ValidatorInfo struct {
 	DelegatedTotal uint64   // DelegatedTotal is the aggregate stake delegated to this validator
 	Jailed         bool     // Jailed, when true, zeroes the validator's effective stake (no quorum weight, no reward)
 	RewardCoin     Hash     // RewardCoin is the coin the validator's liquid epoch reward is credited to (zero = unset)
+
+	// Delegations are the positions behind DelegatedTotal. Only a frozen holder
+	// snapshot carries them; the live set tracks the total alone. Read-only once set.
+	Delegations []Delegation
 }
 
 // ValidatorSet holds the active validators with their network addresses.
@@ -180,6 +190,7 @@ func (vs *ValidatorSet) Get(pubkey Hash) *ValidatorInfo {
 			DelegatedTotal: info.DelegatedTotal,
 			Jailed:         info.Jailed,
 			RewardCoin:     info.RewardCoin,
+			Delegations:    info.Delegations,
 		}
 	}
 
@@ -205,6 +216,17 @@ func (vs *ValidatorSet) SetRewardCoin(pubkey Hash, coin Hash) {
 
 	if idx, exists := vs.index[pubkey]; exists {
 		vs.validators[idx].RewardCoin = coin
+	}
+}
+
+// SetDelegations records the positions that make up a frozen validator's delegated
+// total. The slice must not be modified afterwards. No-op if the validator is absent.
+func (vs *ValidatorSet) SetDelegations(pubkey Hash, delegations []Delegation) {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+
+	if idx, exists := vs.index[pubkey]; exists {
+		vs.validators[idx].Delegations = delegations
 	}
 }
 
@@ -317,6 +339,7 @@ func (vs *ValidatorSet) All() []*ValidatorInfo {
 			DelegatedTotal: v.DelegatedTotal,
 			Jailed:         v.Jailed,
 			RewardCoin:     v.RewardCoin,
+			Delegations:    v.Delegations,
 		}
 	}
 

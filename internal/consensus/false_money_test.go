@@ -396,7 +396,7 @@ func TestFakeMoney_ObjectShapedLikeAPosition(t *testing.T) {
 	content := append(binary.LittleEndian.AppendUint32(nil, uint32(len(metadata))), metadata...)
 	rig.store(objectWithContent(Hash{0x71}, owner, 0, content))
 
-	if got := rig.st.DelegationsFor(Hash(content[:32])); len(got) != 0 {
+	if got := rig.st.Delegations()[Hash(content[:32])]; len(got) != 0 {
 		t.Fatalf("an object counts as a delegation of %d", got[0].Amount)
 	}
 }

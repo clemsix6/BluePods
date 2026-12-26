@@ -134,8 +134,8 @@ func TestSyncAdoptsFullCommitteePastBoundary(t *testing.T) {
 
 	src.commitMu.Lock()
 	src.setCurrentEpoch(1)
-	src.epochHolders = snapshotOf(src.validators)
-	src.prevEpochHolders = snapshotOf(src.validators)
+	src.epochHolders = src.freezeHolders(src.validators.All())
+	src.prevEpochHolders = src.freezeHolders(src.validators.All())
 	src.strictLatched = true
 	src.strictStartRound = 2
 	committeeSource := sortedSetKeys(src.epochHolders)

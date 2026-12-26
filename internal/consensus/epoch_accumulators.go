@@ -171,7 +171,9 @@ func decodePerEpochCounters(data []byte) map[uint64]map[Hash]uint64 {
 		return nil
 	}
 
-	m := make(map[uint64]map[Hash]uint64, count)
+	// The count is not trusted as a size hint: the bytes may come from a peer's
+	// snapshot, and only the records themselves prove how many there are.
+	m := make(map[uint64]map[Hash]uint64)
 	rest := data[4:]
 	for i := 0; i < count; i++ {
 		if len(rest) < 8 {

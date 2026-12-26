@@ -31,8 +31,8 @@ func (d *DAG) isEpochBoundary(round uint64) bool {
 
 // transitionEpoch handles the epoch boundary transition.
 // 1. Settles the epoch that closed one boundary ago (deferred reward mint)
-// 2. Applies pending removals (with churn limiting)
-// 3. Snapshots validators → epochHolders
+// 2. Forgets the departed validators whose last epoch is now paid
+// 3. Snapshots validators → epochHolders, without those leaving (with churn limiting)
 // 4. Clears epoch tracking state
 // 5. Increments epoch counter
 // 6. Fires epoch transition callback
@@ -47,17 +47,24 @@ func (d *DAG) isEpochBoundary(round uint64) bool {
 func (d *DAG) transitionEpoch(round uint64) {
 	prevEpoch := d.currentEpoch
 
+	// A committee that was never frozen tracked the live set, so freeze it here: the
+	// steps below all ask who held a seat in the epoch now closing.
+	if d.epochHolders == nil {
+		d.epochHolders = d.freezeHolders(d.validators.All())
+	}
+
 	// Mint and distribute the rewards of the epoch that closed one boundary ago, now
 	// that its bucket is complete on every node.
 	d.settleDeferredEpoch()
 
-	// Capture epochAdditions BEFORE clearEpochState wipes it, and the pubkeys
-	// applyPendingRemovals actually removed (churn-deferred ones are excluded),
-	// so the epoch.transitioned event below reports the real churn. added runs
-	// through the same churn filter snapshotEpochHolders applies, so the event
-	// never announces an addition that churn actually excluded from membership.
+	d.forgetDeparted()
+
+	// Capture both sides of the committee change BEFORE the snapshot and
+	// clearEpochState replace what they are read from. They run through the same
+	// churn filters snapshotEpochHolders applies, so the epoch.transitioned event
+	// below never announces a change that churn actually put off.
 	added := d.churnLimitedAdditions()
-	removed := d.applyPendingRemovals()
+	removed := d.churnLimitedRemovals()
 
 	// Sweep leases past their grace window, reading the committed domain
 	// registry — never any in-memory residue — so the swept set and its
@@ -70,13 +77,7 @@ func (d *DAG) transitionEpoch(round uint64) {
 	// Retain the outgoing epoch's snapshot for the grace window so an ATX
 	// collected late in the previous epoch still verifies shortly after the
 	// boundary. snapshotEpochHolders overwrites d.epochHolders, so capture first.
-	// The genesis epoch holds no frozen snapshot (it tracks the live set), so
-	// freeze the current validators as its retained snapshot at this first boundary.
-	if d.epochHolders != nil {
-		d.prevEpochHolders = d.epochHolders
-	} else {
-		d.prevEpochHolders = snapshotOf(d.validators)
-	}
+	d.prevEpochHolders = d.epochHolders
 
 	d.snapshotEpochHolders()
 
@@ -98,7 +99,7 @@ func (d *DAG) transitionEpoch(round uint64) {
 	// eligible set for the grace slot, freeze the new one from the produced set at
 	// this boundary (a member with no committed vertex here stays ineligible for the
 	// WHOLE incoming epoch), and reuse it as the forward proxy. The genesis fallback
-	// mirrors snapshotOf: an epoch-0 tail that never froze eligibility retains the
+	// mirrors the holders': an epoch-0 tail that never froze eligibility retains the
 	// produced set as observed now.
 	if d.eligibleHolders != nil {
 		d.prevEligibleHolders = d.eligibleHolders
@@ -134,39 +135,6 @@ func (d *DAG) transitionEpoch(round uint64) {
 	}
 }
 
-// settleDeferredEpoch mints and distributes the rewards of the epoch that closed one
-// boundary ago (currentEpoch-1, before the pending increment). By now the commit cursor
-// is a full epoch length past that epoch's last round, so every node has committed all
-// of its vertices and its liveness/fee bucket is complete and identical everywhere —
-// which is what makes the settlement insensitive to the per-node commit-vs-skip timing
-// at the boundary. The genesis epoch (currentEpoch 0) has no earlier epoch to settle.
-//
-// The thermostat runs here too, so an epoch's rate adjustment and mint happen together
-// with its distribution. Any share the pool could not credit anywhere folds into the
-// current, still-open epoch's bucket so it stays accounted in total_supply rather than
-// vanishing. Removing the settled epoch's buckets keeps the maps bounded to the one or
-// two epochs still in flight. The caller holds commitMu.
-func (d *DAG) settleDeferredEpoch() {
-	if d.currentEpoch == 0 {
-		return
-	}
-
-	epoch := d.currentEpoch - 1
-
-	// Mint only when the settled epoch has reward weight; the rate still adjusts either
-	// way, exactly as an at-boundary settlement did.
-	distributable := d.totalRewardWeight(d.epochRoundsProduced[epoch]) > 0
-	issuance := d.runThermostat(distributable)
-	leftover := d.distributeEpochRewards(epoch, issuance)
-
-	delete(d.epochFees, epoch)
-	delete(d.epochRoundsProduced, epoch)
-
-	if leftover > 0 {
-		d.epochFees[d.currentEpoch] = safeAdd(d.epochFees[d.currentEpoch], leftover)
-	}
-}
-
 // hexSlice hex-encodes a slice of hashes for event attributes.
 func hexSlice(hashes []Hash) []string {
 	out := make([]string, len(hashes))
@@ -174,318 +142,6 @@ func hexSlice(hashes []Hash) []string {
 		out[i] = hex.EncodeToString(h[:])
 	}
 	return out
-}
-
-// rewardWeight returns a validator's epoch reward weight: effective_stake ×
-// liveness, where liveness is the validator's rounds produced in the settled epoch
-// (one vertex per round, so equivocation cannot double it), read from that epoch's
-// produced bucket. A jailed or zero-stake validator, or one that produced no rounds,
-// has zero weight. Uses safeMul. Shares are this weight over the total weight, so no
-// epoch-wide round denominator is needed.
-func (d *DAG) rewardWeight(v *ValidatorInfo, produced map[Hash]uint64) uint64 {
-	return safeMul(EffectiveStake(v), produced[v.Pubkey])
-}
-
-// distributeEpochRewards credits epoch E's reward pool (E's pooled fees + issuance) to
-// validators in full. Each validator's share is effective_stake × E's liveness over
-// the total weight; the share is split with its delegators (creditDelegators) and
-// its own portion is auto-restaked and credited liquid (creditValidatorReward).
-// The integer-division remainder goes to the deterministic top-weight validator so
-// the whole pool lands in coins/stake (sum credited == pool, no orphaned tokens).
-// It returns the leftover amount that could not be credited anywhere (no fee
-// system wired, no reward weight to distribute to, or an uncreditable remainder
-// recipient), so the caller carries it into an open pool instead of losing it: the
-// epoch reward pool must never silently vanish. The stake is read from the live set at
-// settlement time, which is network-uniform at this deterministic cursor point.
-func (d *DAG) distributeEpochRewards(epoch, issuance uint64) (leftover uint64) {
-	produced := d.epochRoundsProduced[epoch]
-	pool := safeAdd(d.epochFees[epoch], issuance)
-
-	if d.coinStore == nil {
-		return pool // nowhere to credit it: carry the whole pool forward
-	}
-
-	totalWeight := d.totalRewardWeight(produced)
-	if pool == 0 || totalWeight == 0 {
-		return pool // no reward weight: carry the whole pool forward (harmless if 0)
-	}
-
-	d.mustFeeParams() // fail loud: see mustFeeParams; nothing is actually credited below without a governed schedule backing it
-
-	vals := d.validators.All()
-	weightOf := func(v *ValidatorInfo) uint64 { return d.rewardWeight(v, produced) }
-	top := pickRemainderRecipient(vals, weightOf)
-
-	var distributed uint64
-	for _, v := range vals {
-		share := safeMul(pool, d.rewardWeight(v, produced)) / totalWeight
-		distributed += d.creditShare(v, share)
-	}
-
-	distributed += d.creditRemainder(top, pool-distributed)
-
-	events.RewardsDistributed(epoch, pool, len(vals))
-
-	return pool - distributed
-}
-
-// creditShare credits one validator's epoch share: it splits the share with the
-// validator's delegators, credits each delegator's coin, then credits the
-// validator's own portion (auto-restake + liquid). It returns the total moved
-// into coins/stake for this validator.
-func (d *DAG) creditShare(v *ValidatorInfo, share uint64) uint64 {
-	dels := d.delegatorShares(v.Pubkey)
-	validatorAmount, delegatorPayouts := splitValidatorReward(share, v.SelfStake, d.commissionBPS, dels)
-
-	return d.creditDelegators(delegatorPayouts, v.Pubkey) +
-		d.creditValidatorReward(v, validatorAmount)
-}
-
-// pickRemainderRecipient returns the pubkey of the validator with the greatest
-// reward weight, breaking ties by the lower pubkey bytes, so the remainder is
-// awarded deterministically across all nodes. It returns the zero hash when no
-// validator has positive weight (the caller distributes nothing in that case).
-func pickRemainderRecipient(vals []*ValidatorInfo, weightOf func(*ValidatorInfo) uint64) Hash {
-	var best Hash
-	var bestWeight uint64
-
-	for _, v := range vals {
-		w := weightOf(v)
-		if w == 0 {
-			continue
-		}
-
-		if w > bestWeight || (w == bestWeight && bytes.Compare(v.Pubkey[:], best[:]) < 0) {
-			best, bestWeight = v.Pubkey, w
-		}
-	}
-
-	return best
-}
-
-// creditDelegators compounds each delegator's reward into its stake position: the
-// position's amount and the validator's delegated total both rise by the allotted
-// reward, so it is returned with the principal on undelegate (spec §2). It returns
-// the total credited. A position whose amount cannot be raised is logged and
-// skipped (its tokens flow to the remainder recipient), so it never fails the
-// epoch. The reward compounds into stake rather than a liquid coin because the
-// protocol tracks the delegator only by its position, not by a payout coin.
-func (d *DAG) creditDelegators(payouts []delegatorShare, validator Hash) uint64 {
-	var credited uint64
-	for _, del := range payouts {
-		if !d.compoundDelegation(del.Delegator, validator, del.Amount) {
-			continue
-		}
-		credited += del.Amount
-	}
-
-	return credited
-}
-
-// compoundDelegation raises a delegation position's amount and the validator's
-// delegated total by reward, persisting the rebuilt position. It returns false
-// (a no-op) when the reward is zero or the position is missing/malformed.
-func (d *DAG) compoundDelegation(delegator, validator Hash, reward uint64) bool {
-	if reward == 0 {
-		return false
-	}
-
-	posID := DelegationID(delegator, validator)
-	current, ok := d.readDelegationAmount(posID, validator)
-	if !ok {
-		logger.Warn("delegator reward skipped; position missing", "validator_prefix", validator[:4])
-		return false
-	}
-
-	d.coinStore.SetObject(buildDelegationObject(delegator, validator, safeAdd(current, reward)))
-	d.validators.AddDelegated(validator, reward)
-	return true
-}
-
-// creditValidatorReward credits a validator's own portion of its share: a
-// fraction is auto-restaked into its self-stake and the rest is credited liquid to
-// its reward coin. It returns the total moved into stake/coin.
-//
-// A validator that designates no reward coin cannot receive a liquid credit, so
-// its WHOLE portion compounds into self-stake instead of being skipped and left
-// to fold into the carried-over pool. That closes the fairness/liveness gap of a
-// coinless validator never being paid its share while the amount sits deferred in
-// the pool indefinitely: a set member always has a self-stake to receive it, and
-// it is recovered on unbond or deregistration once a coin is designated (the same
-// coinless-to-stake path the deregistration boundary already uses). The decision
-// is deterministic and network-uniform — every node carries the same self-stake
-// and reward coin for the validator, so all nodes compound or credit alike.
-func (d *DAG) creditValidatorReward(v *ValidatorInfo, amount uint64) uint64 {
-	if v.RewardCoin == (Hash{}) {
-		d.validators.SetSelfStake(v.Pubkey, safeAdd(v.SelfStake, amount))
-		return amount
-	}
-
-	restake := safeMul(amount, d.thermostat.AutoRestakeMille) / milleMax
-	liquid := amount - restake
-
-	if restake > 0 {
-		d.validators.SetSelfStake(v.Pubkey, safeAdd(v.SelfStake, restake))
-	}
-
-	if err := creditCoin(d.coinStore, v.RewardCoin, liquid); err != nil {
-		logger.Warn("validator reward credit failed", "error", err)
-		return restake
-	}
-
-	return restake + liquid
-}
-
-// creditRemainder credits the undistributed remainder to the top-weight
-// validator's reward coin so the full pool lands in coins. It returns the
-// credited amount: the whole remainder when credited, 0 when the remainder is
-// zero or the recipient designates no reward coin — the caller carries an
-// uncredited remainder forward into the next epoch's pool rather than losing it.
-func (d *DAG) creditRemainder(top Hash, remainder uint64) uint64 {
-	if remainder == 0 {
-		return 0
-	}
-
-	info := d.validators.Get(top)
-	if info == nil || info.RewardCoin == (Hash{}) {
-		logger.Warn("remainder undistributable; no reward coin on top validator", "remainder", remainder)
-		return 0
-	}
-
-	if err := creditCoin(d.coinStore, info.RewardCoin, remainder); err != nil {
-		logger.Warn("remainder credit failed", "error", err)
-		return 0
-	}
-
-	return remainder
-}
-
-// delegatorShares enumerates the delegation positions targeting a validator as
-// reward-split inputs. It returns nil when no enumerator is wired (some unit
-// tests) so the split treats the validator as having no delegators.
-func (d *DAG) delegatorShares(validator Hash) []delegatorShare {
-	if d.delegations == nil {
-		return nil
-	}
-
-	entries := d.delegations.DelegationsFor(validator)
-	dels := make([]delegatorShare, len(entries))
-	for i, e := range entries {
-		dels[i] = delegatorShare{Delegator: e.Delegator, Amount: e.Amount}
-	}
-
-	return dels
-}
-
-// applyPendingRemovals removes validators from the active set and returns the
-// pubkeys actually removed (respecting maxChurnPerEpoch; deferred removals are
-// not included). Removals are sorted by pubkey for deterministic ordering
-// across all validators.
-func (d *DAG) applyPendingRemovals() []Hash {
-	if len(d.pendingRemovals) == 0 {
-		return nil
-	}
-
-	// Sort by pubkey for deterministic order across all validators.
-	// Without sorting, Go map iteration is randomized and different
-	// validators would remove different sets when churn is limited.
-	sorted := sortedMemberKeys(d.pendingRemovals)
-
-	var removed []Hash
-
-	for _, pubkey := range sorted {
-		if d.maxChurnPerEpoch > 0 && len(removed) >= d.maxChurnPerEpoch {
-			break // defer remaining to next epoch
-		}
-
-		if d.hasBondedDelegations(pubkey) {
-			continue // delegated stake still bonded: keep it in total_bonded, retry next boundary
-		}
-
-		if !d.returnDeregisteredStake(pubkey) {
-			continue // bond has no coin to return to: keep it bonded, retry next boundary
-		}
-
-		d.validators.Remove(pubkey)
-		delete(d.pendingRemovals, pubkey)
-		removed = append(removed, pubkey)
-
-		logger.Info("validator removed at epoch boundary",
-			"pubkey_prefix", pubkey[:4],
-		)
-	}
-
-	return removed
-}
-
-// hasBondedDelegations reports whether a validator pending removal still carries
-// delegated stake bonded behind it. Its delegated total is capital its delegators
-// own, counted in total_bonded; removing the validator drops that total from the
-// active set while returnDeregisteredStake only recredits the self-stake, so the
-// supply identity coins_total + total_bonded + deposits + fees_in_flight ==
-// total_supply would turn deflationary by exactly the delegated amount. The removal
-// is therefore deferred until every delegator has withdrawn its position through
-// undelegate (the normal bonded→coins path), leaving only the self-stake to
-// re-home. It reads the committed DelegatedTotal, identical on every node, so the
-// deferral is network-uniform — the same liveness-for-supply-safety tradeoff the
-// self-stake refusal makes when a departing validator has no coin for its bond.
-func (d *DAG) hasBondedDelegations(pubkey Hash) bool {
-	info := d.validators.Get(pubkey)
-	return info != nil && info.DelegatedTotal > 0
-}
-
-// returnDeregisteredStake returns a departing validator's self-stake principal to
-// its reward coin as the boundary removes it from the active set, mirroring a full
-// unbond (a coin credit plus an event) performed automatically at deregistration.
-// The self-stake is the part of the validator's effective stake it bonded itself;
-// the delegated remainder stays with the delegation positions their delegators own
-// and is withdrawn through undelegate, so only the self-stake is re-homed here.
-//
-// It reports whether the removal may proceed: true when the principal is credited
-// (or there is nothing to credit), false when the validator designates no reward
-// coin or the credit fails, in which case the caller keeps the validator bonded so
-// no bond is ever released from total_bonded without landing in coins_total. That
-// keeps the protocol supply identity exact: coins_total grows by exactly the
-// self-stake that leaves total_bonded.
-//
-// The decision is deterministic and network-uniform: every node carries the same
-// reward coin and self-stake for the validator, so all nodes credit or refuse
-// alike. Refusal defers the departure to a later boundary (a liveness cost paid to
-// keep supply safety absolute), the same shape the reward split uses when a
-// validator has no coin to receive its liquid share.
-func (d *DAG) returnDeregisteredStake(pubkey Hash) bool {
-	principal := releasedSelfStake(d.validators.Get(pubkey))
-	if principal == 0 {
-		return true // nothing left total_bonded (zero or jailed stake): remove freely
-	}
-
-	info := d.validators.Get(pubkey)
-	if d.coinStore == nil || info.RewardCoin == (Hash{}) {
-		logger.Warn("deregistration deferred; validator has no reward coin for its bond",
-			"pubkey_prefix", pubkey[:4], "principal", principal)
-		return false
-	}
-
-	if err := creditCoin(d.coinStore, info.RewardCoin, principal); err != nil {
-		logger.Warn("deregistration bond credit failed; keeping validator bonded",
-			"error", err)
-		return false
-	}
-
-	events.StakeReleased(pubkey, info.RewardCoin, principal)
-	return true
-}
-
-// releasedSelfStake returns the self-stake principal that leaves total_bonded when
-// v is removed from the active set: the validator's own bonded self-stake, or zero
-// for a nil or jailed validator (a jailed validator already carries zero effective
-// stake, so its removal drops nothing from total_bonded and returns nothing).
-func releasedSelfStake(v *ValidatorInfo) uint64 {
-	if v == nil || v.Jailed {
-		return 0
-	}
-
-	return v.SelfStake
 }
 
 // sortedMemberKeys extracts the keys of a hash set and sorts them by pubkey bytes
@@ -509,7 +165,7 @@ func sortedMemberKeys(set map[Hash]bool) []Hash {
 // never of the live set's transient view. The stake, address, and jail fields are
 // read from the live set, which is already committed-deterministic for them (only
 // genesis, committed bonds, and epoch rewards move stake). Respects maxChurnPerEpoch
-// for additions: excess additions are excluded.
+// on both sides: excess additions are excluded, excess departures keep their seat.
 //
 // The membership filter matters because the live set is NOT network-uniform at every
 // instant: a joining node optimistically self-adds its own registration to the live
@@ -521,8 +177,7 @@ func sortedMemberKeys(set map[Hash]bool) []Hash {
 // sharding, routed reads, and BLS quorum resolution, that fork is durable. Freezing
 // from committed membership excludes the phantom on every node alike.
 func (d *DAG) snapshotEpochHolders() {
-	validators := d.validators.All()
-	d.epochHolders = NewValidatorSet(nil)
+	leaving := d.leavingMembers()
 
 	allowedSet := make(map[Hash]bool)
 	for _, h := range d.churnLimitedAdditions() {
@@ -541,17 +196,24 @@ func (d *DAG) snapshotEpochHolders() {
 	// founder, so the filter is active from the first boundary on.
 	tracked := len(d.committedMembers) > 0
 
-	for _, v := range validators {
+	var seated []*ValidatorInfo
+	for _, v := range d.validators.All() {
 		// Never freeze an uncommitted optimistic self-add into the epoch committee.
 		if tracked && !d.committedMembers[v.Pubkey] {
 			continue
 		}
 
+		if leaving[v.Pubkey] {
+			continue
+		}
+
 		// Include validator if it was NOT a new addition, or if churn allowed it in.
 		if !additionSet[v.Pubkey] || allowedSet[v.Pubkey] {
-			d.epochHolders.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
+			seated = append(seated, v)
 		}
 	}
+
+	d.epochHolders = d.freezeHolders(seated)
 }
 
 // churnLimitedAdditions returns this epoch's additions actually admitted:
@@ -560,22 +222,22 @@ func (d *DAG) snapshotEpochHolders() {
 // actual membership filter) and the epoch.transitioned event's "added"
 // attribute must agree on this set, or the event announces an addition churn
 // silently excluded from membership.
+//
+// A validator that joined and asked to leave within the epoch never takes a seat, so
+// it neither counts as an addition nor uses up the cap.
 func (d *DAG) churnLimitedAdditions() []Hash {
-	if d.maxChurnPerEpoch == 0 || len(d.epochAdditions) <= d.maxChurnPerEpoch {
-		return append([]Hash(nil), d.epochAdditions...)
+	var joining []Hash
+	for _, pubkey := range d.epochAdditions {
+		if d.validators.Contains(pubkey) && !d.pendingRemovals[pubkey] {
+			joining = append(joining, pubkey)
+		}
 	}
 
-	return sortedAdditions(d.epochAdditions, d.maxChurnPerEpoch)
-}
-
-// snapshotOf returns a frozen copy of a validator set's full membership.
-func snapshotOf(vs *validators.ValidatorSet) *validators.ValidatorSet {
-	frozen := NewValidatorSet(nil)
-	for _, v := range vs.All() {
-		frozen.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
+	if d.maxChurnPerEpoch == 0 || len(joining) <= d.maxChurnPerEpoch {
+		return joining
 	}
 
-	return frozen
+	return sortedAdditions(joining, d.maxChurnPerEpoch)
 }
 
 // sortedAdditions sorts additions by pubkey and returns the first `limit` entries.

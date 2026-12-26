@@ -1028,7 +1028,8 @@ func TestHandleDeregisterValidator_WrongFunction(t *testing.T) {
 }
 
 // TestDeregisterThenEpoch_FullPath tests the complete path:
-// deregister tx → pendingRemovals → epoch transition → validator removed.
+// deregister tx → pendingRemovals → seat lost at the boundary → validator removed at
+// the next one.
 func TestDeregisterThenEpoch_FullPath(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(4)
@@ -1053,15 +1054,15 @@ func TestDeregisterThenEpoch_FullPath(t *testing.T) {
 		t.Fatal("should be in pendingRemovals")
 	}
 
-	// Step 2: Epoch transition
+	// Step 2: the boundary takes the seat, the next one completes the departure
 	dag.transitionEpoch(10)
-
-	// Verify: now removed from both validators and epoch holders
-	if dag.validators.Contains(validators[3].pubKey) {
-		t.Fatal("should be removed from validators after epoch")
-	}
 	if dag.EpochHolders().Contains(validators[3].pubKey) {
 		t.Fatal("should be removed from epoch holders after epoch")
+	}
+
+	dag.transitionEpoch(20)
+	if dag.validators.Contains(validators[3].pubKey) {
+		t.Fatal("should be removed from validators once its last epoch is settled")
 	}
 	if len(dag.pendingRemovals) != 0 {
 		t.Fatal("pendingRemovals should be empty after epoch applied it")

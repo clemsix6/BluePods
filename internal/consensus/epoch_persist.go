@@ -170,11 +170,11 @@ func holderLen(set *ValidatorSet) int {
 	return set.Len()
 }
 
-// encodeHolderSnapshot serializes a holder set as exactly the fields AddWithStake
-// restores: per validator its pubkey, BLS key, self-stake, delegated total, jail
-// flag, and QUIC address. RewardCoin is omitted because holder snapshots are rebuilt
-// through AddWithStake, which does not carry it (matching snapshotEpochHolders and
-// snapshotOf). A nil set encodes as an empty snapshot.
+// encodeHolderSnapshot serializes a holder set as exactly what freezeHolders froze: per
+// validator its pubkey, BLS key, self-stake, delegated total, jail flag, QUIC address,
+// and the positions behind the delegated total. RewardCoin is omitted because a frozen
+// holder does not carry it: rewards go to the live validator's coin. A nil set encodes
+// as an empty snapshot.
 func encodeHolderSnapshot(set *ValidatorSet) []byte {
 	if set == nil {
 		return binary.BigEndian.AppendUint32(nil, 0)
@@ -184,6 +184,7 @@ func encodeHolderSnapshot(set *ValidatorSet) []byte {
 	buf := binary.BigEndian.AppendUint32(nil, uint32(len(all)))
 	for _, v := range all {
 		buf = appendValidatorRecord(buf, v)
+		buf = appendDelegations(buf, v.Delegations)
 	}
 
 	return buf
@@ -215,25 +216,33 @@ func decodeHolderSnapshot(data []byte) *ValidatorSet {
 	off := 4
 
 	for i := uint32(0); i < count; i++ {
-		n, ok := decodeValidatorRecord(data[off:], set)
+		pubkey, n, ok := decodeValidatorRecord(data[off:], set)
 		if !ok {
 			break
 		}
 		off += n
+
+		delegations, n, ok := decodeDelegations(data[off:])
+		if !ok {
+			break
+		}
+		off += n
+
+		set.SetDelegations(pubkey, delegations)
 	}
 
 	return set
 }
 
 // decodeValidatorRecord decodes one validator record from data into set and returns
-// the number of bytes consumed. ok is false when data is too short for the record.
-func decodeValidatorRecord(data []byte, set *ValidatorSet) (int, bool) {
+// its pubkey and the number of bytes consumed. ok is false when data is too short for
+// the record.
+func decodeValidatorRecord(data []byte, set *ValidatorSet) (pubkey Hash, n int, ok bool) {
 	const fixed = 32 + blsKeyLen + 8 + 8 + 1 + 2
 	if len(data) < fixed {
-		return 0, false
+		return pubkey, 0, false
 	}
 
-	var pubkey Hash
 	var bls [blsKeyLen]byte
 	copy(pubkey[:], data[:32])
 	copy(bls[:], data[32:32+blsKeyLen])
@@ -246,12 +255,12 @@ func decodeValidatorRecord(data []byte, set *ValidatorSet) (int, bool) {
 
 	off += 19
 	if len(data) < off+addrLen {
-		return 0, false
+		return pubkey, 0, false
 	}
 	quicAddr := string(data[off : off+addrLen])
 
 	set.AddWithStake(pubkey, quicAddr, bls, selfStake, delegated, jailed)
-	return off + addrLen, true
+	return pubkey, off + addrLen, true
 }
 
 // boolByte encodes a bool as one byte (1 for true, 0 for false).
@@ -313,7 +322,7 @@ func decodeLiveValidators(data []byte) []*ValidatorInfo {
 
 	count := binary.BigEndian.Uint32(data)
 	off := 4
-	infos := make([]*ValidatorInfo, 0, count)
+	infos := []*ValidatorInfo{} // grown record by record: a corrupt count must not size it
 
 	for i := uint32(0); i < count; i++ {
 		info, n, ok := decodeLiveValidatorRecord(data[off:])

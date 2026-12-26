@@ -31,6 +31,22 @@ func (s *store) isVertexCommitted(hash Hash) bool {
 	return s.committedVertices[hash]
 }
 
+// committedProducersAt returns the producers that already have a committed vertex at a
+// round.
+func (s *store) committedProducersAt(round uint64) map[Hash]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	producers := make(map[Hash]bool)
+	for _, hash := range s.byRound[round] {
+		if s.committedVertices[hash] {
+			producers[s.producerAt(round, hash)] = true
+		}
+	}
+
+	return producers
+}
+
 // markVertexCommitted records the vertex as committed, in memory and on disk, so
 // it is excluded from every future causal batch, including across restarts.
 func (s *store) markVertexCommitted(hash Hash) {

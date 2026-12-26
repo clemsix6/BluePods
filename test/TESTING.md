@@ -326,6 +326,13 @@ must be called out in the commit that does it.
 | `net.partition.applied` | blocked |
 | `net.partition.cleared` | (none) |
 
+`epoch.transitioned`'s `removed` attribute names the validators that lose their
+holder seat at that boundary, not the ones that leave the validator set: a
+departure takes two boundaries, and `stake.released` marks its end, once the
+leaver's last epoch is paid. `epoch.rewards.distributed` names the epoch it
+pays, which closed one boundary earlier, and counts the validators that held a
+seat in it.
+
 `tx.committed`'s `reason` attribute is always present: an empty string on
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,

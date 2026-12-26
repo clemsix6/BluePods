@@ -6,6 +6,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // delegationContentSize is the serialized length of a delegation position's
@@ -51,26 +52,59 @@ func decodeDelegationContent(content []byte) (validator [32]byte, amount uint64,
 	return validator, amount, true
 }
 
-// delegatorShare is one delegator's slice of an epoch reward.
-type delegatorShare struct {
-	Delegator [32]byte // Delegator is the position owner credited.
-	Amount    uint64   // Amount is the delegation amount (input) / credited tokens (output).
+// delegationRecordSize is the serialized length of one frozen delegation: the
+// delegator's pubkey, then the amount.
+const delegationRecordSize = 32 + 8
+
+// appendDelegations appends a count-prefixed list of frozen delegations to buf.
+func appendDelegations(buf []byte, delegations []validators.Delegation) []byte {
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(delegations)))
+	for _, del := range delegations {
+		buf = append(buf, del.Delegator[:]...)
+		buf = binary.BigEndian.AppendUint64(buf, del.Amount)
+	}
+
+	return buf
+}
+
+// decodeDelegations reads a list written by appendDelegations and returns the number
+// of bytes consumed. ok is false when data is too short for the count it announces,
+// which is checked before anything is allocated: a snapshot comes from a peer.
+func decodeDelegations(data []byte) (delegations []validators.Delegation, n int, ok bool) {
+	if len(data) < 4 {
+		return nil, 0, false
+	}
+
+	count := int(binary.BigEndian.Uint32(data))
+	n = 4 + count*delegationRecordSize
+	if len(data) < n {
+		return nil, 0, false
+	}
+
+	delegations = make([]validators.Delegation, count)
+	for i := range delegations {
+		record := data[4+i*delegationRecordSize:]
+		copy(delegations[i].Delegator[:], record[:32])
+		delegations[i].Amount = binary.BigEndian.Uint64(record[32:delegationRecordSize])
+	}
+
+	return delegations, n, true
 }
 
 // splitValidatorReward divides a validator's epoch reward between the validator
 // (its self-stake share plus a fixed commission on the delegated portion) and its
-// delegators (pro-rata to amount). It uses safeMul; the integer-division rounding
-// remainder goes to the validator so the split conserves the reward exactly.
-func splitValidatorReward(reward, selfStake, commissionBPS uint64, dels []delegatorShare) (validatorAmount uint64, delegatorAmounts []delegatorShare) {
+// delegators (pro-rata to amount). The products are exact; the integer-division
+// rounding remainder goes to the validator so the split conserves the reward exactly.
+func splitValidatorReward(reward, selfStake, commissionBPS uint64, dels []validators.Delegation) (validatorAmount uint64, delegatorAmounts []validators.Delegation) {
 	delegatedTotal := sumDelegations(dels)
 	total := safeAdd(selfStake, delegatedTotal)
 	if total == 0 || len(dels) == 0 {
 		return reward, nil
 	}
 
-	selfShare := safeMul(reward, selfStake) / total
+	selfShare := mulDiv(reward, selfStake, total)
 	delegatedPortion := reward - selfShare
-	commission := safeMul(delegatedPortion, commissionBPS) / bpsMax
+	commission := mulDiv(delegatedPortion, commissionBPS, bpsMax)
 	toDelegators := delegatedPortion - commission
 
 	delegatorAmounts = splitProRata(toDelegators, delegatedTotal, dels)
@@ -82,12 +116,12 @@ func splitValidatorReward(reward, selfStake, commissionBPS uint64, dels []delega
 // splitProRata distributes pool across dels in proportion to each delegation's
 // amount, truncating per delegator (the remainder is reclaimed by the caller for
 // the validator). delegatedTotal is the sum of input amounts and must be > 0.
-func splitProRata(pool, delegatedTotal uint64, dels []delegatorShare) []delegatorShare {
-	out := make([]delegatorShare, len(dels))
+func splitProRata(pool, delegatedTotal uint64, dels []validators.Delegation) []validators.Delegation {
+	out := make([]validators.Delegation, len(dels))
 	for i, d := range dels {
-		out[i] = delegatorShare{
+		out[i] = validators.Delegation{
 			Delegator: d.Delegator,
-			Amount:    safeMul(pool, d.Amount) / delegatedTotal,
+			Amount:    mulDiv(pool, d.Amount, delegatedTotal),
 		}
 	}
 
@@ -95,7 +129,7 @@ func splitProRata(pool, delegatedTotal uint64, dels []delegatorShare) []delegato
 }
 
 // sumDelegations sums the amounts over a set of delegation shares.
-func sumDelegations(dels []delegatorShare) uint64 {
+func sumDelegations(dels []validators.Delegation) uint64 {
 	var total uint64
 	for _, d := range dels {
 		total = safeAdd(total, d.Amount)

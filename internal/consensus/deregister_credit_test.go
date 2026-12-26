@@ -2,6 +2,17 @@ package consensus
 
 import "testing"
 
+// completeDeparture runs the last step of a departure for a validator whose seat is
+// already gone and whose epochs are all paid. It reports whether the validator was
+// forgotten.
+func completeDeparture(dag *DAG, validator Hash) bool {
+	dag.pendingRemovals[validator] = true
+	dag.epochHolders = NewValidatorSet(nil)
+	dag.forgetDeparted()
+
+	return !dag.validators.Contains(validator)
+}
+
 // TestDeregistrationCreditsRewardCoin_PreservesSupplyIdentity drives the
 // epoch-boundary removal path for a validator whose bond is released: the
 // released self-stake must land in the validator's reward coin so coins_total
@@ -29,13 +40,7 @@ func TestDeregistrationCreditsRewardCoin_PreservesSupplyIdentity(t *testing.T) {
 		t.Fatalf("totalBonded before removal = %d, want %d", got, selfStake)
 	}
 
-	dag.pendingRemovals[sender] = true
-	removed := dag.applyPendingRemovals()
-
-	if len(removed) != 1 {
-		t.Fatalf("removed count = %d, want 1", len(removed))
-	}
-	if dag.validators.Contains(sender) {
+	if !completeDeparture(dag, sender) {
 		t.Fatal("validator should be gone after removal")
 	}
 
@@ -53,7 +58,7 @@ func TestDeregistrationCreditsRewardCoin_PreservesSupplyIdentity(t *testing.T) {
 // TestDeregistrationNoRewardCoin_KeepsValidatorBonded checks the no-reward-coin
 // rule: a departing validator with a bonded self-stake but no reward coin cannot
 // re-home its principal, so the removal is refused this boundary. The validator
-// stays active and bonded, the deregistration stays pending for a later boundary,
+// stays a bonded member, the deregistration stays pending for a later boundary,
 // and the supply identity stays exact (no bond is dropped uncredited).
 func TestDeregistrationNoRewardCoin_KeepsValidatorBonded(t *testing.T) {
 	const (
@@ -70,14 +75,8 @@ func TestDeregistrationNoRewardCoin_KeepsValidatorBonded(t *testing.T) {
 	store.SetCoinsTotal(startBalance)
 	store.SetTotalSupply(startBalance + selfStake)
 
-	dag.pendingRemovals[sender] = true
-	removed := dag.applyPendingRemovals()
-
-	if len(removed) != 0 {
-		t.Fatalf("removed count = %d, want 0 (removal refused with no reward coin)", len(removed))
-	}
-	if !dag.validators.Contains(sender) {
-		t.Fatal("validator should stay active when its bond cannot be re-homed")
+	if completeDeparture(dag, sender) {
+		t.Fatal("validator should stay a member when its bond cannot be re-homed")
 	}
 	if !dag.pendingRemovals[sender] {
 		t.Fatal("deregistration should stay pending for a later boundary")
@@ -146,20 +145,16 @@ func TestDeregistrationWithDelegators_PreservesSupplyIdentity(t *testing.T) {
 		t.Fatalf("totalBonded before removal = %d, want %d", got, delegatedSelfStake+delegatedAmount)
 	}
 
-	dag.pendingRemovals[validator] = true
-	removed := dag.applyPendingRemovals()
+	gone := completeDeparture(dag, validator)
 
 	// The identity must hold immediately after the boundary, with the delegation
 	// still in place: the delegated stake stays bonded rather than vanishing.
 	requireSupplyIdentity(t, dag, store)
 
 	// It holds because the removal is deferred while delegated stake is bonded: the
-	// validator stays active and its deregistration stays pending for a later boundary.
-	if len(removed) != 0 {
-		t.Fatalf("removed count = %d, want 0 (removal deferred while delegated stake is bonded)", len(removed))
-	}
-	if !dag.validators.Contains(validator) {
-		t.Fatal("validator must stay active while it carries delegated stake")
+	// validator stays a member and its deregistration stays pending for a later boundary.
+	if gone {
+		t.Fatal("validator must stay a member while it carries delegated stake")
 	}
 	if !dag.pendingRemovals[validator] {
 		t.Fatal("deregistration must stay pending for a later boundary")
@@ -176,9 +171,8 @@ func TestDeregistrationCompletesAfterUndelegate(t *testing.T) {
 	dag, store, validator, delegator, delCoin := delegatedRemovalDAG(t)
 	defer dag.Close()
 
-	dag.pendingRemovals[validator] = true
-	if removed := dag.applyPendingRemovals(); len(removed) != 0 {
-		t.Fatalf("first boundary removed %d, want 0 (deferred while delegated)", len(removed))
+	if completeDeparture(dag, validator) {
+		t.Fatal("the departure completed while delegated stake was bonded")
 	}
 
 	// The delegator withdraws through the normal path while the deregistration is
@@ -194,11 +188,7 @@ func TestDeregistrationCompletesAfterUndelegate(t *testing.T) {
 
 	// With no delegated stake left, the next boundary completes the departure and
 	// returns the self-stake to the reward coin.
-	removed := dag.applyPendingRemovals()
-	if len(removed) != 1 {
-		t.Fatalf("second boundary removed %d, want 1 (departure completes once delegations clear)", len(removed))
-	}
-	if dag.validators.Contains(validator) {
+	if !completeDeparture(dag, validator) {
 		t.Fatal("validator should be gone once its delegations are withdrawn")
 	}
 	requireSupplyIdentity(t, dag, store)
@@ -215,4 +205,109 @@ func requireSupplyIdentity(t *testing.T, dag *DAG, store *mockCoinStore) {
 		t.Fatalf("supply identity broken: coins_total(%d)+total_bonded(%d)=%d != total_supply(%d)",
 			store.CoinsTotal(), dag.totalBonded(), sum, store.TotalSupply())
 	}
+}
+
+// TestDeparture_PaidForItsLastEpoch checks a validator that leaves is paid for the last
+// epoch it worked, then gets its stake back, and holds no seat in between.
+func TestDeparture_PaidForItsLastEpoch(t *testing.T) {
+	dag, store, vals := rewardsDAG(t, []uint64{1000, 1000})
+	leaver, coin := vals[1].pubKey, straddleRewardCoin(1)
+
+	dag.transitionEpoch(10)
+	fundReward(dag, store, vals, 1, 1000, 5)
+	dag.pendingRemovals[leaver] = true
+
+	dag.transitionEpoch(20)
+	if dag.EpochHolders().Contains(leaver) {
+		t.Error("the leaver still holds a seat after the boundary")
+	}
+	if got := coinBalance(t, store, coin); got != 0 {
+		t.Errorf("%d returned before the last epoch was paid", got)
+	}
+	requireValueConserved(t, dag, store)
+
+	dag.transitionEpoch(30)
+	if got := coinBalance(t, store, coin); got != 1500 {
+		t.Errorf("the leaver holds %d, want its 1000 of stake and the 500 it earned", got)
+	}
+	if dag.validators.Contains(leaver) || len(dag.pendingRemovals) != 0 {
+		t.Error("the departure is not complete once everything is paid")
+	}
+	requireValueConserved(t, dag, store)
+}
+
+// TestDeparture_DelayedStakeTakesNoSeatBack checks a leaver whose stake cannot be
+// returned yet stays out of every later committee, and earns nothing meanwhile.
+func TestDeparture_DelayedStakeTakesNoSeatBack(t *testing.T) {
+	dag, store, vals := rewardsDAG(t, []uint64{1000, 1000})
+	leaver := vals[1].pubKey
+	dag.validators.SetRewardCoin(leaver, Hash{})
+	dag.pendingRemovals[leaver] = true
+
+	for epoch := uint64(1); epoch <= 5; epoch++ {
+		dag.transitionEpoch(epoch * 10)
+		if dag.EpochHolders().Contains(leaver) {
+			t.Fatalf("epoch %d gave the leaver a seat back", epoch)
+		}
+		fundReward(dag, store, vals, epoch, 1000, 5)
+	}
+
+	if got := dag.validators.Get(leaver).SelfStake; got != 1000 {
+		t.Errorf("the leaver holds %d of stake, want its 1000: it worked in no epoch paid here", got)
+	}
+	requireValueConserved(t, dag, store)
+}
+
+// TestDeparture_CapKeepsTheSeatNotOnlyTheStake checks a departure put off by the cap
+// keeps its seat, so the committee shrinks by the cap at most.
+func TestDeparture_CapKeepsTheSeatNotOnlyTheStake(t *testing.T) {
+	dag, _, vals := rewardsDAG(t, []uint64{100, 100, 100, 100})
+	dag.maxChurnPerEpoch = 1
+	for _, v := range vals[1:] {
+		dag.pendingRemovals[v.pubKey] = true
+	}
+
+	for want := 3; want >= 1; want-- {
+		dag.transitionEpoch(uint64(4-want) * 10)
+		if got := dag.EpochHolders().Len(); got != want {
+			t.Fatalf("committee of %d, want %d: one seat lost per boundary", got, want)
+		}
+	}
+}
+
+// TestDeparture_WaitsForTheLastDelegatorReward checks what happens when a delegator
+// withdraws to let its validator go: its reward for the last epoch is still paid, in a
+// position that holds the departure until it is withdrawn too. Nothing is lost.
+func TestDeparture_WaitsForTheLastDelegatorReward(t *testing.T) {
+	dag, store, vals := rewardsDAG(t, []uint64{1000, 1000})
+	dag.commissionBPS = 0
+	leaver, delegator := vals[1].pubKey, Hash{0xD1}
+	coin := fundedCoin(t, store, Hash{0xE1}, delegator, 1000)
+
+	if !dag.handleDelegate(buildDelegateTx(t, delegator, coin, leaver, "delegate", 1000, true)) {
+		t.Fatal("setup: delegation refused")
+	}
+	dag.transitionEpoch(10)
+	fundReward(dag, store, vals, 1, 3000, 5)
+	dag.pendingRemovals[leaver] = true
+	dag.transitionEpoch(20)
+
+	for _, want := range []uint64{1000, 2000} {
+		if !dag.handleUndelegate(buildDelegateTx(t, delegator, coin, leaver, "undelegate", 0, false)) {
+			t.Fatal("withdrawal refused")
+		}
+		if got := coinBalance(t, store, coin); got != want {
+			t.Fatalf("the delegator holds %d, want %d: its stake, then its reward", got, want)
+		}
+		requireValueConserved(t, dag, store)
+		dag.transitionEpoch((dag.currentEpoch + 1) * 10)
+	}
+
+	if dag.validators.Contains(leaver) {
+		t.Error("the departure is not complete once the delegator took everything back")
+	}
+	if got := coinBalance(t, store, straddleRewardCoin(1)); got != 2000 {
+		t.Errorf("the leaver holds %d, want its 1000 of stake and the 1000 it earned", got)
+	}
+	requireValueConserved(t, dag, store)
 }

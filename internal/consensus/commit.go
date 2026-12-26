@@ -399,14 +399,6 @@ func (d *DAG) knownProducersAt(hashes []Hash) map[Hash]bool {
 	return producers
 }
 
-// producerRound keys liveness crediting by (producer, round) so an equivocating
-// producer's two vertices in the same round of one batch are credited once, while a
-// producer with vertices in several rounds of one batch is credited for each round.
-type producerRound struct {
-	producer Hash   // producer is the producing validator
-	round    uint64 // round is the vertex's round
-}
-
 // applyBatch applies every vertex of a committed anchor batch in the batch's
 // deterministic (round-then-hash) order, then marks each committed so no later batch
 // revisits it. commitRound is the deciding round, passed unchanged to the proof gate
@@ -416,7 +408,7 @@ type producerRound struct {
 // order, so the set of accepted ATXs is unchanged.
 func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 	verdicts := d.verifyRoundProofs(commitRound, batch)
-	credited := make(map[producerRound]bool)
+	credited := make(map[uint64]map[Hash]bool)
 
 	for _, h := range batch {
 		v := d.store.get(h)
@@ -446,19 +438,28 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 }
 
 // creditLiveness credits a vertex's producer one round of liveness in the given
-// epoch's bucket, deduped by (producer, round) within the batch so an equivocating
-// producer's same-round vertices count once. Liveness is per distinct round, not per
-// vertex; a double credit would inflate that producer's effective_stake x liveness
-// reward share. epoch is the round-owned epoch (commitEpochForRound), so the credit
-// lands in the same bucket regardless of which batch committed the vertex.
-func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[producerRound]bool) {
-	key := producerRound{producer: extractProducer(v), round: v.Round()}
-	if credited[key] {
+// epoch's bucket. Liveness is per distinct round, not per vertex: an equivocating
+// producer's vertices of one round count once, whether one batch commits them or
+// several, or that producer would inflate its effective_stake x liveness reward share.
+// epoch is the round-owned epoch (commitEpochForRound), so the credit lands in the same
+// bucket regardless of which batch committed the vertex.
+//
+// credited holds, per round this batch met, the producers already credited for it. A
+// round is first filled from the committed vertices, which the caller has not yet
+// extended with v.
+func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[uint64]map[Hash]bool) {
+	producer, round := extractProducer(v), v.Round()
+
+	if credited[round] == nil {
+		credited[round] = d.store.committedProducersAt(round)
+	}
+
+	if credited[round][producer] {
 		return
 	}
 
-	credited[key] = true
-	d.roundsProducedBucket(epoch)[key.producer]++
+	credited[round][producer] = true
+	d.roundsProducedBucket(epoch)[producer]++
 }
 
 // roundsProducedBucket returns epoch E's per-producer liveness map, creating an empty

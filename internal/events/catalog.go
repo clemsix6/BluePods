@@ -100,9 +100,9 @@ const (
 	EvEpochTransitioned = "epoch.transitioned"
 	// EvValidatorRegistered marks a validator (re-)registering.
 	EvValidatorRegistered = "epoch.validator.registered"
-	// EvValidatorDeregistered marks a validator scheduled for removal.
+	// EvValidatorDeregistered marks a validator asking to leave.
 	EvValidatorDeregistered = "epoch.validator.deregistered"
-	// EvRewardsDistributed marks an epoch's issuance pool credited.
+	// EvRewardsDistributed marks an epoch's reward pool credited.
 	EvRewardsDistributed = "epoch.rewards.distributed"
 	// EvValidatorsFrozen marks the index's validator tree rebuilt from an
 	// epoch's holder snapshot, publishing that epoch's validator-set root.
@@ -140,6 +140,7 @@ var Names = []string{
 	EvVertexReceived,
 	EvVertexRejected,
 	EvVertexQuarantined,
+	EvVertexCommitted,
 	EvRoundAdvanced,
 	EvAnchorCommitted,
 	EvRoundSkipped,

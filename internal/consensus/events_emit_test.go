@@ -817,7 +817,7 @@ func TestDistributeEpochRewards_EmitsRewardsDistributed(t *testing.T) {
 	dag.epochFees[0] = 1000
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	recs := eventsNamed(t, buf, events.EvRewardsDistributed)
 	if len(recs) != 1 {
@@ -846,7 +846,7 @@ func TestDistributeEpochRewards_NoFeeSystem_NoRewardsEvent(t *testing.T) {
 	// No SetFeeSystem call: feeParams and coinStore stay nil.
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	if recs := eventsNamed(t, buf, events.EvRewardsDistributed); len(recs) != 0 {
 		t.Fatalf("no fee system wired: want 0 %s events, got %d", events.EvRewardsDistributed, len(recs))
