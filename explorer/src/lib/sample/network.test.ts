@@ -220,6 +220,35 @@ test('names are taken, near their end, or past it', async () => {
   expect(await name('old-mill')).toBeNull();
 });
 
+test('a name stays taken until the epoch that follows its thirty days', async () => {
+  let time = start;
+  const sample = network({ now: () => time });
+  const epoch = async () => (await sample.status()).value.epoch;
+  const name = async () => (await sample.resolve('old-mill')).value;
+
+  const over = (await name())!.endsAt!.getTime() + 30 * DAY;
+  time = over;
+  const last = await epoch();
+  for (; (await epoch()) === last; time += 60_000) {
+    expect((await name())?.endsAt).toEqual(new Date(over - 30 * DAY));
+  }
+
+  expect(time - over).toBeGreaterThan(5 * 60_000);
+  expect(await name()).toBeNull();
+});
+
+test('the end of a name is judged in the time of the network', async () => {
+  let time = start;
+  const sample = network({ now: () => time, situation: 'late' });
+  const { endsAt } = (await sample.resolve('compass')).value!;
+
+  // The network is two hours behind.
+  time = endsAt!.getTime() + HOUR;
+  expect((await sample.resolve('compass')).value!.object).not.toBeNull();
+  time = endsAt!.getTime() + 3 * HOUR;
+  expect((await sample.resolve('compass')).value!.object).toBeNull();
+});
+
 test('an identifier is what it is, and nothing when nobody gave it', async () => {
   const sample = network();
   const { value: status } = await sample.status();

@@ -3,7 +3,7 @@ import { idOf } from './identity.ts';
 
 export const DAY = 24 * 60 * 60_000;
 
-/** After its end, how long a name can still be renewed by its owner alone. */
+/** After its end, how long a name can still be renewed by its owner alone. The next epoch then frees it. */
 const RENEWAL = 30 * DAY;
 
 export interface SampleName {
@@ -39,13 +39,21 @@ export const names: SampleName[] = list.map(([name, object, owner, left]) => ({
 /** Those that their owners keep renewing: the end of the others is near, or past, because nobody does. */
 export const renewed = names.filter((name) => name.left >= 20);
 
-/** A name as the network knows it, `null` when anyone can take it. */
-export function resolveName(name: string, builtAt: number, time: number): NameView | null {
+/**
+ * A name as the network knows it, `null` when anyone can take it. `time` is that of the network, and `epochAt`
+ * gives the epoch of any such time.
+ */
+export function resolveName(
+  name: string,
+  builtAt: number,
+  time: number,
+  epochAt: (time: number) => bigint,
+): NameView | null {
   const found = names.find((candidate) => candidate.name === name);
   if (found === undefined) return null;
 
   const endsAt = (Math.floor(builtAt / DAY) + found.left) * DAY;
-  if (time > endsAt + RENEWAL) return null;
+  if (epochAt(time) > epochAt(endsAt + RENEWAL)) return null;
 
   return {
     name,

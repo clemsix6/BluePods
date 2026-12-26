@@ -30,6 +30,7 @@ export interface CurvePoint {
   at: Date;
   /** Rounds decided during the stretch. */
   rounds: number;
+  /** Transactions that the rules let through, which never says that their programs succeeded. */
   applied: number;
   refused: number;
   /** Median, in milliseconds. */
@@ -110,7 +111,10 @@ export interface Round {
   decidedAt: Date | null;
   /** In milliseconds, measured by the node. */
   timeToFinal: number | null;
-  /** `null` until the round is final. A late vertex can still add a few. */
+  /**
+   * Transactions that the rules let through, which never says that their programs succeeded. `null` until the
+   * round is final. A late vertex can still add a few.
+   */
   applied: number | null;
   /** `null` until the round is final. A late vertex can still add a few. */
   refused: number | null;
@@ -189,7 +193,7 @@ export type TxDetail =
       pod: string | null;
       /**
        * Every object it modifies, when it succeeded and when it failed: the network counts one more version before
-       * the program runs. Empty when it was refused and while the outcome is not known.
+       * the program runs. This list and the two below are empty when it was refused, or its outcome is not known.
        */
       changed: { object: string; before: bigint; /** `null` once deleted. */ after: bigint | null }[];
       /** Empty unless it succeeded. No copies means that every node keeps it. */
@@ -221,10 +225,13 @@ export interface ObjectView {
 
 export interface NameView {
   name: string;
-  /** `null` once `endsAt` has passed: the network no longer follows the name. */
+  /** `null` when the name leads nowhere. It never says that the name is over: only `endsAt` does. */
   object: string | null;
   owner: string;
-  /** Network time. In the past while its owner alone can still renew it. */
+  /**
+   * Network time. Once it has passed the name is over, and still taken: its owner alone can renew it for a
+   * while, and the first epoch after that frees it.
+   */
   endsAt: Date | null;
 }
 

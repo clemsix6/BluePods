@@ -14,7 +14,7 @@ const curve = [3, 2, 1].map((minutes) => ({
   timeToFinal: null,
 }));
 
-const status = { decided: 1_000n, decidedAt: new Date(now), curve } as unknown as Status;
+const status = { since: 1n, decided: 1_000n, decidedAt: new Date(now), curve } as unknown as Status;
 
 function node(lastSigned: bigint | null, inCommittee = true): Validator {
   return { lastSigned, inCommittee } as Validator;
@@ -32,6 +32,17 @@ test('a node that has not joined yet is not silent', () => {
   expect(standing(node(null, false), status)).toBe('Joining');
   expect(standing(node(989n), status)).toBe('Silent');
   expect(standing(node(999n), status)).toBe('Active');
+});
+
+test('a node that has just started calls nobody silent', () => {
+  const young = (remembered: bigint) => ({ ...status, since: status.decided - remembered + 1n });
+
+  for (const remembered of [0n, 1n, 9n]) {
+    expect(silent(node(null), young(remembered))).toBe(false);
+    expect(standing(node(null), young(remembered))).toBe('Active');
+  }
+  expect(silent(node(null), young(10n))).toBe(true);
+  expect(standing(node(null), young(10n))).toBe('Silent');
 });
 
 test('the length of a silence is read from the curve', () => {

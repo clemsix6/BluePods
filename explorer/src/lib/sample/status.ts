@@ -53,7 +53,7 @@ export class Figures {
       decided: BigInt(decided),
       since: BigInt(since),
       decidedAt: rounds.dateOf(decided),
-      epoch: BigInt(Math.floor(decided / EPOCH_LENGTH)),
+      epoch: this.epochAt(time),
       epochLength: BigInt(EPOCH_LENGTH),
       systemPod: SYSTEM_POD,
       ...this.#pace(decided, time),
@@ -64,6 +64,10 @@ export class Figures {
       committee: nodes.length,
       curve: this.#curve(time),
     };
+  }
+
+  epochAt(time: number): bigint {
+    return BigInt(Math.floor(this.#parts.rounds.decidedAt(time) / EPOCH_LENGTH));
   }
 
   validators(since: number, time: number): Validator[] {

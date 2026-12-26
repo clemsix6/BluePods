@@ -157,7 +157,9 @@ export class SampleNetwork implements Chain {
   }
 
   async resolve(name: string): Promise<Answer<NameView | null>> {
-    return this.#answer('proved', (time) => resolveName(name, this.#builtAt, time));
+    const epochAt = (networkTime: number) => this.#figures.epochAt(networkTime + this.#lag);
+
+    return this.#answer('proved', (time) => resolveName(name, this.#builtAt, time - this.#lag, epochAt));
   }
 
   async identify(id: string): Promise<Answer<Kinds>> {

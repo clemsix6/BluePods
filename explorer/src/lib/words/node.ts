@@ -3,9 +3,13 @@ import type { Status, Validator } from '../chain/types.ts';
 /** Decided rounds a node can miss in a row, a slow vertex or two, before it is called silent. */
 const MISSES_ALLOWED = 10n;
 
-/** Whether a node that should sign has stopped. One that has not joined the committee yet is not silent. */
+/**
+ * Whether a node that should sign has stopped. One that has not joined the committee yet is not silent, and the
+ * node that answers cannot tell before it remembers enough rounds itself.
+ */
 export function silent(validator: Validator, status: Status): boolean {
   if (!validator.inCommittee) return false;
+  if (status.decided - status.since + 1n < MISSES_ALLOWED) return false;
 
   return validator.lastSigned === null || status.decided - validator.lastSigned > MISSES_ALLOWED;
 }

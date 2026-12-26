@@ -69,7 +69,12 @@
         <div class="squares">
           {#each nodes as node (node.key)}
             {const name = $derived(`${short(node.key)}, ${node.standing.toLowerCase()}`)}
-            <a class={['square', node.standing.toLowerCase()]} href={link(`/nodes/${node.key}`)} title={name} aria-label={name}>
+            <a
+              class={['square', node.standing.toLowerCase()]}
+              href={link(`/nodes/${node.key}`)}
+              title={name}
+              aria-label={name}
+            >
               {#if node.standing === 'Silent'}<Icon name="cross" stroke={2.6} />{/if}
             </a>
           {/each}
