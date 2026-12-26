@@ -30,6 +30,7 @@ func TestScenarioCheckpointLoop(t *testing.T) {
 					useless++
 					t.Logf("%v", err)
 				}
+				time.Sleep(300 * time.Millisecond) // the node limits how often one address may ask
 			}
 			t.Logf("measured: %s: %d checkpoints of %d cover no head", name, useless, tried)
 			if useless > 0 {
