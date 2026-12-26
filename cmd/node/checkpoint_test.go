@@ -116,8 +116,8 @@ func joinedNode(t *testing.T, src syncSource) *Node {
 	t.Helper()
 
 	n := syncedJoiner(t, src)
-	if err := n.initConsensusForValidator(src.result); err != nil {
-		t.Fatalf("initConsensusForValidator: %v", err)
+	if err := n.initSyncedConsensus(src.result); err != nil {
+		t.Fatalf("initSyncedConsensus: %v", err)
 	}
 	n.dag.Close()
 

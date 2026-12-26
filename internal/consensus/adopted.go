@@ -22,23 +22,36 @@ var stateAdoptedMark = []byte{1}
 // the node's own, so a later start resumes from it instead of re-adopting
 // state from a peer.
 //
-// It is called at exactly two points, both of them after the state has stopped
-// being anyone else's claim: in cmd/node's runBootstrap, gated on cfg.Bootstrap
-// so only a genuine genesis start marks — that function is also Run's general
-// fallthrough for any node with no upstream — neither --bootstrap nor
-// --bootstrap-addr — and no resumable local state, and marking on that
-// branch too would launder a refused join's residue into adopted state; and
-// in performSync, strictly after verifySyncedState returns nil, when a join
-// completes verification (the snapshot has been attested by a stake quorum
-// of the checkpointed validator set). A join the gate refuses never reaches
-// it, which is what keeps the unverified snapshot such a join leaves on disk
-// from being resumed as if it were the node's own.
+// It is for a node that originates its state: cmd/node's runBootstrap, gated on
+// cfg.Bootstrap so only a genuine genesis start marks. That function is also
+// Run's general fallthrough for any node with no upstream — neither --bootstrap
+// nor --bootstrap-addr — and no resumable local state, and marking on that
+// branch too would launder a refused join's residue into adopted state. A node
+// that joined goes through AdoptState.
 func MarkStateAdopted(db *storage.Storage) error {
 	if err := db.Set(stateAdoptedKey, stateAdoptedMark); err != nil {
 		return fmt.Errorf("persist adopted-state marker:\n%w", err)
 	}
 
 	return nil
+}
+
+// AdoptState makes the state this DAG was given the node's own, once the join has
+// proved it (the snapshot has been attested by a stake quorum of the checkpointed
+// validator set). A join the gate refuses never reaches it, which is what keeps
+// the unverified snapshot such a join leaves on disk from being resumed as if it
+// were the node's own.
+//
+// The mark lands together with the cursor, the epoch and the validators, which a
+// joined node otherwise holds only in memory until it commits a round. Everything
+// else the join wrote is already ahead of it in the log, so a directory that
+// carries the mark is complete, whatever moment the node dies at.
+func (d *DAG) AdoptState() {
+	d.commitMu.Lock()
+	defer d.commitMu.Unlock()
+
+	mark := storage.KeyValue{Key: stateAdoptedKey, Value: stateAdoptedMark}
+	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV(), mark))
 }
 
 // HasAdoptedState reports whether this data directory holds committed state the

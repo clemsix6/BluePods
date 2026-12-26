@@ -340,18 +340,18 @@ func assertSyncedIndex(t *testing.T, n *Node, frontier uint64, wantRoot [32]byte
 	}
 }
 
-// TestInitConsensusForValidator_RebuildsIndex is the sync-side twin of the
-// restart test above, for the active-participation construction path. A node
+// TestInitSyncedConsensus_RebuildsIndex is the sync-side twin of the
+// restart test above, for the construction path of a joining node. A node
 // that joined by sync produces vertices immediately, so an unwired index there
 // is not a silent gap: it anchors (0, zero root) in every vertex, and stage-1
 // ingress verification makes every indexed peer reject them the moment
 // commitEpochForRound(round) leaves the genesis epoch.
-func TestInitConsensusForValidator_RebuildsIndex(t *testing.T) {
+func TestInitSyncedConsensus_RebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
 	n := syncedJoiner(t, src)
-	if err := n.initConsensusForValidator(src.result); err != nil {
-		t.Fatalf("initConsensusForValidator: %v", err)
+	if err := n.initSyncedConsensus(src.result); err != nil {
+		t.Fatalf("initSyncedConsensus: %v", err)
 	}
 
 	// Stop the loops before asserting: the joiner's own commit loop would
@@ -361,15 +361,16 @@ func TestInitConsensusForValidator_RebuildsIndex(t *testing.T) {
 	assertSyncedIndex(t, n, src.frontier, src.root)
 }
 
-// TestInitConsensusForListener_RebuildsIndex covers the listener construction
-// path. A listener produces nothing, but it commits the same ordered log and
+// TestInitSyncedConsensus_ListenerRebuildsIndex covers the same path in listener
+// mode. A listener produces nothing, but it commits the same ordered log and
 // serves snapshots, so its index must track the network's just as exactly.
-func TestInitConsensusForListener_RebuildsIndex(t *testing.T) {
+func TestInitSyncedConsensus_ListenerRebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
 	n := syncedJoiner(t, src)
-	if err := n.initConsensusForListener(src.result); err != nil {
-		t.Fatalf("initConsensusForListener: %v", err)
+	n.cfg.Listener = true
+	if err := n.initSyncedConsensus(src.result); err != nil {
+		t.Fatalf("initSyncedConsensus: %v", err)
 	}
 
 	n.dag.Close()
@@ -377,7 +378,7 @@ func TestInitConsensusForListener_RebuildsIndex(t *testing.T) {
 	assertSyncedIndex(t, n, src.frontier, src.root)
 }
 
-// TestInitConsensusForValidator_DomainOwnerMutationChangesRoot is the domain
+// TestInitSyncedConsensus_DomainOwnerMutationChangesRoot is the domain
 // leg's discriminator. A joiner whose imported registry differs from the
 // source's by ONE lease owner must rebuild a different root: the owner is
 // hashed into the domain leaf, so a rebuild that ignored it (or a snapshot
@@ -385,7 +386,7 @@ func TestInitConsensusForListener_RebuildsIndex(t *testing.T) {
 // with the source anyway, and a lying bootstrap could hand a joiner a registry
 // whose names point at whatever keys it likes while the anchored root still
 // checked out.
-func TestInitConsensusForValidator_DomainOwnerMutationChangesRoot(t *testing.T) {
+func TestInitSyncedConsensus_DomainOwnerMutationChangesRoot(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
 	// One flipped owner byte in the imported state, nothing else touched.
@@ -396,8 +397,8 @@ func TestInitConsensusForValidator_DomainOwnerMutationChangesRoot(t *testing.T) 
 	src.result = &tampered
 
 	n := syncedJoiner(t, src)
-	if err := n.initConsensusForValidator(&tampered); err != nil {
-		t.Fatalf("initConsensusForValidator: %v", err)
+	if err := n.initSyncedConsensus(&tampered); err != nil {
+		t.Fatalf("initSyncedConsensus: %v", err)
 	}
 	n.dag.Close()
 

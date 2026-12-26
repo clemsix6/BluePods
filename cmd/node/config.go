@@ -110,7 +110,7 @@ func parseFlags() (*Config, error) {
 	flag.StringVar(&cfg.KeyPath, "key", "", "Ed25519 private key path (generates new if missing)")
 	networkPath := flag.String("network", "", "Network file naming the founders, starting coins and shared settings")
 	flag.BoolVar(&cfg.Bootstrap, "bootstrap", false, "Bootstrap mode (genesis validator)")
-	flag.BoolVar(&cfg.Listener, "listener", false, "Listener mode (observe only, no consensus)")
+	flag.BoolVar(&cfg.Listener, "listener", false, "Listener mode: follow the network and answer reads, without registering or producing (requires --bootstrap-addr)")
 	flag.StringVar(&cfg.BootstrapAddr, "bootstrap-addr", "", "Bootstrap node address to connect to (for sync)")
 	flag.StringVar(&cfg.RegistrationAddr, "registration-addr", "", "Address for validator registration (defaults to bootstrap-addr)")
 	flag.Uint64Var(&cfg.InitialMint, "initial-mint", 1_000_000_000, "Initial token mint amount")
@@ -137,6 +137,10 @@ func parseFlags() (*Config, error) {
 		return nil, err
 	}
 
+	if err := cfg.validateListener(); err != nil {
+		return nil, err
+	}
+
 	if err := cfg.validateTrustAnchor(); err != nil {
 		return nil, err
 	}
@@ -156,6 +160,16 @@ func (c *Config) loadNetwork(path string) error {
 	}
 
 	c.Network = network
+	return nil
+}
+
+// validateListener requires a listener to have a network to follow. Without an
+// upstream it would wait for ever, and a genesis it founded would never start,
+// having no other producer.
+func (c *Config) validateListener() error {
+	if c.Listener && (c.Bootstrap || c.BootstrapAddr == "") {
+		return fmt.Errorf("--listener follows an existing network: it requires --bootstrap-addr and excludes --bootstrap")
+	}
 
 	return nil
 }

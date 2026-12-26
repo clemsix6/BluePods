@@ -133,13 +133,18 @@ func (n *Node) founders() *consensus.ValidatorSet {
 	return set
 }
 
-// governedConsensusOpts returns the parameters shared by every construction path
-// that produces.
+// governedConsensusOpts returns what every construction path passes, synced or
+// built from local state: the network-wide parameters, and the listener mode,
+// which a restart must keep.
 func (n *Node) governedConsensusOpts() []consensus.Option {
 	var opts []consensus.Option
 
 	if n.cfg.GossipFanout > 0 {
 		opts = append(opts, consensus.WithGossipFanout(n.cfg.GossipFanout))
+	}
+
+	if n.cfg.Listener {
+		opts = append(opts, consensus.WithListenerMode())
 	}
 
 	return opts

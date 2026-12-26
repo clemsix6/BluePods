@@ -71,6 +71,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioJoinerStake` | 2+2 |
+| functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
@@ -149,6 +150,10 @@ Node verbs, used on `c.Node(i)` or through the cluster:
   nothing. This is the node's real recovery path, and what the harness tests.
 - `cluster.Spawn()`: starts a brand-new node that must register and sync,
   returning once it reports `sync.completed`.
+- `cluster.SpawnListener()`: starts a brand-new node with `--listener`, returning
+  once it reports `node.ready`. It joins and resumes like any other node, commits
+  the same log and answers the same requests, but never registers and never
+  produces a vertex. It counts among the nodes the teardown invariants compare.
 
 A node **syncs only when it holds nothing of its own**, and that is the join
 the **verified path** governs. The node binary refuses to sync without a trust
@@ -242,7 +247,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Node(i) *Node` / `Nodes() []*Node` / `Alive() []*Node` | Access started nodes |
 | `(*Cluster) Client(i) *client.Client` | Client connected to node `i`, the same code a real client runs |
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
-| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
+| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnListener() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
@@ -386,11 +391,16 @@ foreign. It is emitted just before `node.ready`, and never together with
 `sync.completed` in the same journal segment — a start does one or the other.
 
 `node.stopping`'s `reason` attribute is a signal name (`interrupt`,
-`terminated`) or `sync_unverified`: a joining node aborted rather than go live
-on a snapshot no stake quorum of its checkpointed validator set attested (a
-wrong or stale `--trust-checkpoint`, a tampered snapshot, or a network too
-silent to attest anything within the wait). Such a node never emits
-`sync.completed` and never joins the convergence set.
+`terminated`), `sync_unverified` or `storage_failed`.
+
+- `sync_unverified`: a joining node aborted rather than go live on a snapshot no
+  stake quorum of its checkpointed validator set attested (a wrong or stale
+  `--trust-checkpoint`, a tampered snapshot, or a network too silent to attest
+  anything within the wait). Such a node never emits `sync.completed` and never
+  joins the convergence set.
+- `storage_failed`: the disk refused a read or a write, and the process exited
+  with an error status, whatever it was doing. Writes reach the disk behind the
+  node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
