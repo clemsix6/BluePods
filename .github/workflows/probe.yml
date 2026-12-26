@@ -11,10 +11,31 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
-      - run: PODS_DIR=testdata/probe/ go test ./internal/podvm -run '^TestProbeFloat' -v -count=1 -timeout 8m
+          go-version: "1.27.x"
+      - name: Meter every module
+        working-directory: internal/podvm/testdata/passe
+        env:
+          GOWORK: "off"
+          GOTOOLCHAIN: auto
+        run: |
+          curl -sSL -o bruts/aurora.wasm https://github.com/aurora-is-near/aurora-engine/releases/download/3.9.2/aurora-mainnet.wasm
+          curl -sSL -o bruts/cw_protobuf_registry.wasm https://github.com/DA0-DA0/dao-contracts/releases/download/v2.8.0-alpha.5/cw_protobuf_registry.wasm
+          curl -sSL -o bruts/cw3_flex_multisig.wasm https://github.com/CosmWasm/cw-plus/releases/download/v2.0.0/cw3_flex_multisig.wasm
+          curl -sSL -o bruts/cw20_ics20.wasm https://github.com/CosmWasm/cw-plus/releases/download/v2.0.0/cw20_ics20.wasm
+          go build -o passe .
+          mkdir -p sortie sans_pile prix hostiles
+          ./passe sortie bruts/*.wasm
+          ./passe -sans-pile sans_pile bruts/*.wasm
+          ./passe prix prix_bruts/*.wasm > /dev/null
+          ./passe hostiles hostiles_bruts/*.wasm > /dev/null
+      - run: PASSE=testdata/passe go test ./internal/podvm -run '^TestPrice' -v -count=1 -timeout 12m
+      - run: |
+          for d in bruts sortie hostiles; do
+            echo "== $d"
+            PODS_DIR=testdata/passe/$d go test ./internal/podvm -run '^TestProbeCompile' -v -count=1 -timeout 8m
+          done
