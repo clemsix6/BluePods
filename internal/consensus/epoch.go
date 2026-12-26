@@ -539,15 +539,9 @@ func (d *DAG) snapshotEpochHolders() {
 		additionSet[a] = true
 	}
 
-	// An empty committedMembers means a unit test built the whole committee up front
-	// with no self-add to exclude (see freezeGenesis); treat every live validator as
-	// committed then. In production committedMembers always carries the genesis
-	// founder, so the filter is active from the first boundary on.
-	tracked := len(d.committedMembers) > 0
-
 	for _, v := range validators {
 		// Never freeze an uncommitted optimistic self-add into the epoch committee.
-		if tracked && !d.committedMembers[v.Pubkey] {
+		if !d.isCommittedMember(v.Pubkey) {
 			continue
 		}
 

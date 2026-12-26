@@ -411,10 +411,11 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 // producer's same-round vertices count once. Liveness is per distinct round, not per
 // vertex; a double credit would inflate that producer's effective_stake x liveness
 // reward share. epoch is the round-owned epoch (commitEpochForRound), so the credit
-// lands in the same bucket regardless of which batch committed the vertex.
+// lands in the same bucket regardless of which batch committed the vertex. A producer
+// that never registered has no share to earn and is not credited.
 func (d *DAG) creditLiveness(epoch uint64, v *types.Vertex, credited map[producerRound]bool) {
 	key := producerRound{producer: extractProducer(v), round: v.Round()}
-	if credited[key] {
+	if credited[key] || !d.isCommittedMember(key.producer) {
 		return
 	}
 
