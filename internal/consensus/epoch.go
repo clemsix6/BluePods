@@ -540,11 +540,7 @@ func (d *DAG) snapshotEpochHolders() {
 // attribute must agree on this set, or the event announces an addition churn
 // silently excluded from membership.
 func (d *DAG) churnLimitedAdditions() []Hash {
-	if d.maxChurnPerEpoch == 0 || len(d.epochAdditions) <= d.maxChurnPerEpoch {
-		return append([]Hash(nil), d.epochAdditions...)
-	}
-
-	return sortedAdditions(d.epochAdditions, d.maxChurnPerEpoch)
+	return sortedAdditions(d.epochAdditions, len(d.epochAdditions))
 }
 
 // snapshotOf returns a frozen copy of a validator set's full membership.
