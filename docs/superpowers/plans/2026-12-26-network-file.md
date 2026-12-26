@@ -115,12 +115,24 @@ Batch 1 fixes a file format and the constructor everything else calls. Batch 2 f
 - `func (d *DAG) SeedGenesis(is genesis.InitialState, network [32]byte)`, the same function with the adoption record added, called between `New` and `Start`: under `commitMu`, one `Begin` and one `Commit` of `store.ledger` around the coins, both counters, the tracker entries and the adoption record. It emits `genesis.seeded` after the write.
 - The adoption record: commit cursor, `epochStateKVs`, live validators, and one key holding the fingerprint. `AdoptState` already writes the first three with a mark in one batch at the end of a verified sync; it becomes `func (d *DAG) AdoptState(network [32]byte)`, the fingerprint takes the place of the mark, and genesis writes the same record. `ApplySnapshot` already replaces the whole storage in one write, so nothing written before it survives, a former fingerprint included: do not change that part, and write the record only after it and after `CheckRegimeState`, which runs on storage already replaced.
 - `func AdoptedNetwork(db *storage.Storage) (id [32]byte, ok bool)` replaces `HasAdoptedState` and `MarkStateAdopted`. The record is complete whenever the key is there, so nothing else is checked.
-- A way to tell an empty database, for Task 2.2.
+- `func (s *Storage) Empty() bool`: nothing at all is stored. A read error stops the node, it never passes for an empty directory.
 - The snapshot manager cuts nothing while no round is decided. Its format says "last decided round", and has no value for "none": a node that joined on such a snapshot would skip round 0 and pay other rewards at the first settlement. A joiner that finds no snapshot asks again, within its existing bound.
 
-- [ ] **Test:** genesis takes one write (reproduction) for one and for four founders; killed before it, the next start finds nothing and seeds everything; killed right after, before any committed round, it does not seed again, the founders are the live set and the counters are exact; the supply identity holds with coins and stakes; every coin is tracked and in the convergence fingerprint; a sync killed right after adoption resumes with the snapshot's live set and cursor; a refused sync leaves no fingerprint; no snapshot exists before the first decided round, and the first one counts round 0 in the rounds produced.
-- [ ] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `internal/consensus`, `internal/sync`, `cmd/node`).
-- [ ] **Commit:** `Genesis and adoption reach the disk as one write`. Body: `[!]` a node killed just after its genesis would have written it again over its state; `[!]` a node that joined before the first decided round skipped it.
+- [x] **Test:** genesis takes one write (reproduction) for one and for four founders; killed before it, the next start finds nothing and seeds everything; killed right after, before any committed round, it does not seed again, the founders are the live set and the counters are exact; the supply identity holds with coins and stakes; every coin is tracked and in the convergence fingerprint; a sync killed right after adoption resumes with the snapshot's live set and cursor; a refused sync leaves no fingerprint; no snapshot exists before the first decided round, and the first one counts round 0 in the rounds produced.
+- [x] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `internal/consensus`, `internal/sync`, `cmd/node`).
+- [x] **Commit:** `Genesis and adoption reach the disk as one write`. Body: `[!]` a node killed just after its genesis would have written it again over its state; `[!]` a node that joined before the first decided round skipped it.
+
+**As built:**
+- The key is `m:adoptedNetwork`, and only a value of exactly 32 bytes counts. `genesis.Config`, `BuildInitialState` and `foundingBLSKey` are gone.
+- `NewNode` already refuses to start without a network file. `(n *Node) seedGenesisState() error` seeds an empty directory, resumes an adopted one, and refuses one that holds state never adopted. Task 2.2 keeps these three outcomes in its table.
+- `--initial-mint` still parses and does nothing, until Task 2.2 removes it. `test/harness/setup.go` still assumes a founder's stake is a tenth of it.
+- A joiner whose peer has no snapshot asks again every second within its request timeout, and only when the peer closed the stream without an answer.
+
+### Added to this batch: two registration bugs found by reviews of other branches
+
+Both are on `main`. They are fixed here, each in its own commit, because the scenarios of this batch exercise them.
+- [x] `A registration the pod would fail no longer admits its sender`: a registration must declare exactly the one singleton it creates (`createsOneSingleton`), or it is refused as `malformed_args`.
+- [x] `A joining node counts itself when its peers do`: the node no longer adds itself to its own validator set when it submits its registration. `DAG.AddValidator` is gone. The node produces its first vertex once the round holding its registration is committed on its side.
 
 ### Task 2.2: A node starts from the file (complex, §2, §4)
 
