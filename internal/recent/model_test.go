@@ -1,0 +1,338 @@
+package recent
+
+import (
+	"cmp"
+	"math"
+	"slices"
+
+	"BluePods/internal/consensus"
+)
+
+// model is the plain counterpart of a window: it keeps everything it was told in slices, in
+// order, and computes each answer from scratch.
+type model struct {
+	start     uint64          // start is the first round decided; answers are cut to the window's own start
+	vertices  []toldVertex    // vertices holds every vertex told since the first decision
+	decided   []*decidedRound // decided holds every decided round
+	learned   []learned       // learned holds what the holders said
+	submitted []submitted     // submitted holds the transactions received
+	step      int             // step numbers what is told
+}
+
+// toldVertex is a vertex, with when it was told.
+type toldVertex struct {
+	consensus.StoredVertex     // StoredVertex is what was told of the vertex
+	step                   int // step is when it was told
+}
+
+// decidedRound is a decided round, with when it was told.
+type decidedRound struct {
+	*consensus.DecidedRound     // DecidedRound is what was told
+	step                    int // step is when it was told
+}
+
+// learned is what holders said of a transaction.
+type learned struct {
+	hash    consensus.Hash    // hash is the transaction
+	outcome consensus.Outcome // outcome is what they said
+	doubt   Doubt             // doubt is why they said nothing
+}
+
+// submitted is a transaction received, with when.
+type submitted struct {
+	hash consensus.Hash // hash is the transaction
+	step int            // step is when it was received
+}
+
+// store tells a vertex.
+func (m *model) store(v consensus.StoredVertex) {
+	m.step++
+	if len(m.decided) > 0 {
+		m.vertices = append(m.vertices, toldVertex{v, m.step})
+	}
+}
+
+// decide tells a decided round.
+func (m *model) decide(r *consensus.DecidedRound) {
+	m.step++
+	if len(m.decided) == 0 {
+		m.start = r.Round
+	}
+
+	m.decided = append(m.decided, &decidedRound{r, m.step})
+	for _, v := range r.Vertices {
+		m.vertices = append(m.vertices, toldVertex{v, m.step})
+	}
+}
+
+// round computes what is known of a round.
+func (m *model) round(number uint64) Round {
+	round := Round{Number: number, Vertices: m.verticesOf(number, m.step)}
+	weights := map[consensus.Hash]uint64{}
+
+	for _, v := range round.Vertices {
+		weights[v.Producer] = max(weights[v.Producer], v.Weight)
+		round.Total = max(round.Total, v.Total)
+	}
+	for _, weight := range weights {
+		round.Signed += weight
+	}
+	if with := m.finalizer(number); with != nil {
+		round.FinalWith, round.FinalAt = with.Round, with.At
+	}
+
+	for _, r := range m.decided {
+		if r.Round == number {
+			round.State = RoundSkipped
+			if r.Committed {
+				round.State, round.Clock = RoundCommitted, r.Clock
+			}
+		}
+		for _, tx := range r.Txs {
+			if tx.VertexRound == number && tx.Outcome == consensus.OutcomeRefused {
+				round.Refused++
+			} else if tx.VertexRound == number {
+				round.Executed++
+			}
+		}
+	}
+
+	return round
+}
+
+// finalizer returns the first committed round above a round, nil when there is none.
+func (m *model) finalizer(number uint64) *decidedRound {
+	for _, r := range m.decided {
+		if r.Committed && r.Round > number {
+			return r
+		}
+	}
+
+	return nil
+}
+
+// verticesOf returns the vertices of a round as they were known at a step.
+func (m *model) verticesOf(number uint64, step int) []consensus.StoredVertex {
+	var vertices []consensus.StoredVertex
+
+	for _, told := range m.vertices {
+		if told.Round != number || told.step > step {
+			continue
+		}
+
+		i := slices.IndexFunc(vertices, func(v consensus.StoredVertex) bool { return v.Hash == told.Hash })
+		if i < 0 {
+			vertices = append(vertices, told.StoredVertex)
+			continue
+		}
+
+		v := &vertices[i]
+		v.At, v.Weight, v.Total = cmp.Or(v.At, told.At), cmp.Or(v.Weight, told.Weight), cmp.Or(v.Total, told.Total)
+	}
+
+	return vertices
+}
+
+// txs returns the transactions decided from a round on, latest first, as they are known.
+func (m *model) txs(from uint64) []Tx {
+	var txs []Tx
+
+	for _, r := range m.decided {
+		for i, decided := range r.Txs {
+			if r.Round >= from {
+				tx := Tx{DecidedTx: decided, Position: Position{Round: r.Round, Index: uint32(i)}}
+				m.tellOutcome(&tx)
+				txs = append(txs, tx)
+			}
+		}
+	}
+	slices.Reverse(txs)
+
+	return txs
+}
+
+// tellOutcome gives a transaction the first outcome learned, or the last doubt before it.
+func (m *model) tellOutcome(tx *Tx) {
+	if tx.Scope != consensus.ScopeHolders || tx.Outcome != consensus.OutcomeUnknown {
+		return
+	}
+	if tx.AskReplication == 0 {
+		tx.Doubt = DoubtTooFew
+	}
+
+	for _, l := range m.learned {
+		if l.hash != tx.Hash {
+			continue
+		}
+		tx.Outcome, tx.Doubt = l.outcome, l.doubt
+		if l.outcome == consensus.OutcomeFailed {
+			tx.Reason = consensus.FailRevert
+		}
+		if l.outcome != consensus.OutcomeUnknown {
+			return
+		}
+	}
+}
+
+// presence returns the last round a producer signed, and how many, from a round on.
+func (m *model) presence(producer consensus.Hash, from uint64) (last uint64, signed uint32) {
+	var rounds []uint64
+
+	for _, v := range m.vertices {
+		if v.Producer == producer && v.Round >= from && !slices.Contains(rounds, v.Round) {
+			rounds = append(rounds, v.Round)
+			last = max(last, v.Round)
+		}
+	}
+
+	return last, uint32(len(rounds))
+}
+
+// pending returns whether a transaction is received and not decided, and why a copy was refused.
+func (m *model) pending(hash consensus.Hash) (reason consensus.FailReason, ok bool) {
+	i := slices.IndexFunc(m.submitted, func(s submitted) bool { return s.hash == hash })
+	if i < 0 {
+		return consensus.FailNone, false
+	}
+
+	for _, r := range m.decided {
+		if slices.ContainsFunc(r.Txs, func(tx consensus.DecidedTx) bool { return tx.Hash == hash }) {
+			return consensus.FailNone, false
+		}
+		if r.step < m.submitted[i].step {
+			continue
+		}
+		if slices.Contains(r.Repeated, hash) {
+			return consensus.FailNone, false
+		}
+		for _, refused := range r.Refused {
+			if refused.Hash == hash {
+				reason = refused.Reason
+			}
+		}
+	}
+
+	return reason, true
+}
+
+// beat is one decided round placed in network time.
+type beat struct {
+	clock    int64   // clock is the network time it is counted at, 0 when unknown
+	executed uint32  // executed counts its transactions not refused
+	refused  uint32  // refused counts the others
+	finals   []int32 // finals are the times to final it gave
+}
+
+// beats places every decided round in network time.
+func (m *model) beats() []beat {
+	var beats []beat
+	var clocks []int64
+	var clock int64
+
+	for _, r := range m.decided {
+		if r.Committed {
+			clocks = append(clocks, r.Clock)
+		}
+		if len(clocks) >= clockCount {
+			last := slices.Clone(clocks[len(clocks)-clockCount:])
+			slices.Sort(last)
+			clock = max(clock, last[clockCount/2])
+		}
+
+		b := beat{clock: clock, finals: m.finalsOf(r)}
+		for _, tx := range r.Txs {
+			if tx.Outcome == consensus.OutcomeRefused {
+				b.refused++
+			} else {
+				b.executed++
+			}
+		}
+		beats = append(beats, b)
+	}
+
+	return beats
+}
+
+// finalsOf returns the times to final of the rounds a decision made final.
+func (m *model) finalsOf(r *decidedRound) []int32 {
+	var finals []int32
+
+	for number := m.start; number < r.Round; number++ {
+		if m.finalizer(number) != r {
+			continue
+		}
+
+		arrival := int64(math.MaxInt64)
+		for _, v := range m.verticesOf(number, r.step) {
+			if v.At != 0 {
+				arrival = min(arrival, v.At)
+			}
+		}
+		if arrival <= r.At {
+			finals = append(finals, int32(r.At-arrival))
+		}
+	}
+
+	return finals
+}
+
+// status computes the rates, the median and the curve.
+func (m *model) status() Status {
+	status := Status{PublishedState: m.decided[len(m.decided)-1].State, Final: absent}
+	beats := m.beats()
+
+	var finals []int32
+	for _, b := range beats {
+		finals = append(finals, b.finals...)
+	}
+	status.Final = middle(finals[max(0, len(finals)-finalCount):])
+
+	known := slices.IndexFunc(beats, func(b beat) bool { return b.clock != 0 })
+	if known < 0 {
+		return status
+	}
+
+	first, last := beats[known].clock, beats[len(beats)-1].clock
+	status.Rated = last-first >= ratePeriod
+	for step := max(first/curveStep, last/curveStep-curvePoints+1); step <= last/curveStep; step++ {
+		status.Curve = append(status.Curve, pointOf(beats, step, curveStep))
+	}
+
+	if status.Rated {
+		const length = ratePeriod / rateSteps
+		for step := last/length - rateSteps + 1; step <= last/length; step++ {
+			point := pointOf(beats, step, length)
+			status.RoundsMilli += point.Rounds * 1_000 * 1_000 / ratePeriod
+			status.ExecutedMilli += point.Executed * 1_000 * 1_000 / ratePeriod
+		}
+	}
+
+	return status
+}
+
+// pointOf gathers the rounds of one step of network time.
+func pointOf(beats []beat, step, length int64) CurvePoint {
+	point := CurvePoint{At: step * length}
+	var finals []int32
+
+	for _, b := range beats {
+		if b.clock != 0 && b.clock/length == step {
+			point.Rounds++
+			point.Executed += b.executed
+			point.Refused += b.refused
+			finals = append(finals, b.finals...)
+		}
+	}
+	point.Final = middle(finals)
+
+	return point
+}
+
+// middle returns the median of values, absent when there is none.
+func middle(values []int32) int32 {
+	if len(values) == 0 {
+		return absent
+	}
+
+	return slices.Sorted(slices.Values(values))[len(values)/2]
+}
