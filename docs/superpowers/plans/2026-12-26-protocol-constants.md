@@ -24,11 +24,12 @@
 | 1 | Largest transaction | 3, 4 | Network | #27 | |
 | 2 | Largest vertex, largest committee | 3, 4 | Consensus | #71, batch 1 | |
 | 3 | Values written several times | 7 | Network | #27, #35 | |
-| 4 | Prices and shared settings in the network file | 7 | Validators | #33 whole, #40, #44, #54 | `review`, complex |
+| 4 | Prices and shared settings in the network file | 7 | Validators | #33 whole | `review`, complex |
 | 5 | New unit and new prices | 4 | Transactions | batch 4, in a quiet window | `review`, complex |
 | 6 | Minimum copies | 4 | Transactions | batch 5, the content hash in the state | |
 | 7 | Gas per validator and per round | 4 | Transactions, with Consensus | #16, batch 4 | own spec first |
 | 8 | Return of a stake after 21 days | 3, 4 | Validators | network time, staked entry | complex |
+| 9 | Issuance, in network time | 4 | Validators | Batch 4, network time | complex |
 
 Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batch 5 the amounts everything later is written with: in both, a wrong version still compiles and passes its own tests.
 
@@ -193,6 +194,23 @@ It is part of the staked entry work, whose section 11 left the delay open.
 
 ---
 
+# Batch 9: issuance
+
+### Task 9.1: A yearly rate, in the network file (integration, complex)
+
+**Files:** `internal/consensus/thermostat.go`, `internal/consensus/epoch_rewards.go`, `internal/genesis/network.go`, `cmd/cli/network.go`, `cmd/node/settings.go`, `test/harness/`.
+
+- [ ] The network file gains `issuance`, required: the rate at launch, 50, its bounds, 10 and 200, in thousandths a year, the band of the share staked, 250 and 350, and the largest change of the rate, 10 per 21 days. It also gains `test`, false by default.
+- [ ] A file without issuance, or with a rate that can only be zero, is refused by name unless `test` is true. `bpctl network new --test` writes such a file, for the harness and local networks.
+- [ ] An epoch mints `rate × supply × time of the epoch ÷ one year`, where its time is the network time between its two boundaries. The product goes through a wide integer. Nothing reads the clock of the machine.
+- [ ] The rate moves with the same time, so that it changes as fast on an idle network as on a busy one.
+- [ ] The settings of a node no longer carry any of this: two nodes set differently would diverge.
+- [ ] Relation tests: a year of idle rounds and a year of rounds at full speed mint the same amount, to one part in a thousand; the rate moves by one point at most while a stake leaves; the rate at launch is within its bounds.
+- [ ] Tests: a public network without issuance is refused, a test network is not; an epoch whose time does not move mints nothing; the supply stays exact at every round.
+- [ ] Whitepaper section 10: the rate is counted in network time, in place of the paragraph that ties it to epochs.
+
+---
+
 # What the other works have to satisfy
 
 | Work | Owner | The test to write with it |
@@ -219,7 +237,7 @@ These relations of §3 hold between values that are not in the code yet. The wor
 | A newcomer receives its share slower than it copies it, with the 21 days between two draws | The draw of the holders |
 | The shortest epoch leaves room for the draw, 100 rounds instead of 50 | Same |
 | Execution takes at most half a core | Batch 7 |
-| Updating the state tree takes at most half a core, at worst | Batch 7, or provable state (#58) if it lands after |
+| Updating the state tree takes under 20 ms of a round, on four cores, at worst | Batch 7, or provable state (#58) if it lands after |
 | The state changes slower than a newcomer downloads it, at worst | Same |
 
 ## Changing a rule on a running network
@@ -228,5 +246,5 @@ Approved, and a feature of its own, with its own spec and plan. Until it exists,
 
 ## Deployment notes
 
-- Batches 1, 2, 4, 5 and 6 change what a node accepts or the network file: every node of a network moves together, and test networks start again.
-- Breaking for clients: the prices, the unit and the smaller transaction. Breaking for operators: the network file changes in batches 4, 5 and 6, and an older file is refused by name.
+- Batches 1, 2, 4, 5, 6 and 9 change what a node accepts or the network file: every node of a network moves together, and test networks start again.
+- Breaking for clients: the prices, the unit and the smaller transaction. Breaking for operators: the network file changes in batches 4, 5, 6 and 9, and an older file is refused by name.

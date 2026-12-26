@@ -2,7 +2,7 @@
 
 **Goal:** Every value of the protocol has a written reason, and the values hold together: changing one that breaks another fails a test.
 
-**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-four relations between them, and sixteen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
+**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-five relations between them, and seventeen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
 
 **Guiding principle:** A few hypotheses, and everything else computed from them. The relations matter more than the values: a value can move, a relation has to survive the move.
 
@@ -73,6 +73,7 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | Drawing objects again takes under a hundredth of the link | Never drawn again | 43 KB per second, for 625 |
 | The price of a stored copy does not depend on the number of validators | Falls tenfold from 100 to 1,000 | Constant |
 | A coin costs no more than an object, which weighs more | Ten times more | Two thirds |
+| Issuance over a year is the same on an idle and on a busy network | Ten times more on a busy one, once turned on | Same |
 | A day of payments moves less than the whole supply | Ten times the supply | 0.02% of it |
 | Blocking payments for a day costs more than a third of consensus | No limit to fill | 21.8 million tokens, for 15 |
 
@@ -174,6 +175,17 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 | Minimum stake | 1,000,000 | 100,000 tokens, 0.1% of the supply | Same share as today. At most 0.15%, or 200 validators could not all meet it. At least a third of an average stake, or seats become too cheap |
 | Return of a stake | Two epochs | 21 days | At least twice the seven days of trust. Cosmos uses the same two figures. The delay covers every way out: departure, partial withdrawal, delegation taken back |
 
+**Issuance is off in the code, and counted by epoch.** No node turns it on, so a network started today would pay its validators with fees alone. Turned on as it is, it would depend on the pace: 5% a year at rest would become 33% under load, and 50% at full speed, because epochs follow each other faster. It has to be a yearly rate, counted in network time, and written in the network file.
+
+| Value | Figure | Calculation |
+|---|---|---|
+| Rate at launch | 5% a year | The dilution that section 2 counts, which pays for the disk behind each deposit |
+| Bounds | 1% and 20% a year | Already approved |
+| Share of the money staked that it aims at | 25 to 35% | Already approved |
+| Change of the rate | One point per 21 days at most | A stake takes 21 days to leave. A rate that moves faster than people can answer would swing |
+
+A network whose file sets no issuance is refused, unless the file says it is a test network.
+
 **The deposits follow a measure, not a figure.** A byte kept by 200 validators costs 3.19 units: the price of the disk, covered by the 5% a year of dilution. A deposit is the number of bytes measured times that price, rounded up to the next hundred.
 
 | What every node keeps | Bytes | Where the figure comes from |
@@ -249,7 +261,7 @@ Vertices, payments and object transactions all survive either one. A payment wou
 | Place | What goes there | Examples |
 |---|---|---|
 | Code | A rule that is the same on every network | Vertex and transaction sizes, quorum, common depth |
-| Network file | A value every node of a network shares, and that a test network may set differently | Epoch length, minimum copies, prices, gas per round, length of the line, supply, minimum stake, interval of cuts |
+| Network file | A value every node of a network shares, and that a test network may set differently | Epoch length, minimum copies, prices, gas per round, length of the line, supply, issuance, minimum stake, interval of cuts |
 | Node | A setting that agreement does not depend on | Timeouts, queues, limits per address, history kept above the minimum |
 
 A value defined twice is defined once and read by its name: the largest message and the depth of an ancestry are each written three times today.
