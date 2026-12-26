@@ -72,7 +72,7 @@ It would be a failure, even if everything else worked, that:
 | Going through all names at each request | Nothing stored, but the cost of a question grows with the number of names, and anyone can ask it |
 | Not answering | A wallet would only know the names it registered itself, on this device |
 
-This record is the only thing a validator keeps in addition.
+This record is the only thing a validator keeps on disk in addition.
 
 ## 4. The objects of a key
 
@@ -225,7 +225,7 @@ No answer exceeds 100 KB. A node that gives more is refused by the library.
 **Unit**
 
 - Pages: an empty parent, one child, exactly the maximum and one more; identifiers that share a long start; a parent of 600,000 children read to the end; the pages put together give what the whole list gave, for random sets.
-- A lying node: a child left out, added, or given twice; a page for another position; a path one level too short; a next position that skips a part; a root from another parent. All refused.
+- A lying node: a child left out, added, or given twice; a page for another position; a path one level too short; pages without end; a root from another parent. All refused.
 - A list read while children come and go: an object that stays is seen once and only once.
 - Summaries: a coin, a delegation, a replicated object held and not held, an object deleted since the list.
 - Names: registered, renewed, handed over, deleted, expired then removed; a node that joins from a snapshot has the same records as the others; two owners whose names start alike.
