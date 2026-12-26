@@ -335,19 +335,29 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
-are not a registration's: a length the bytes do not back, a missing field, or
-anything after the reward coin. It is failed whole, like `bls_pop_invalid` below,
-because a validator nobody can reach would still be elected to hold objects.
+are not a registration's: a length the bytes do not back, a missing field,
+anything after the reward coin, or an address that is empty or longer than an
+address can be. It is failed whole, like `bls_pop_invalid` below, because a
+validator nobody can reach would still be elected to hold objects.
 
 `bls_pop_invalid` is the verdict on a `register_validator` transaction that
-claims a BLS public key without a valid proof of possession of it. The claim is
-all such a transaction does, so it is failed whole, before any state is touched
-and without joining the validator set: an unproven key admitted into the
-attestation aggregate is forgeable by whoever chose it.
+carries no valid proof of possession of a BLS public key, whether the key is
+unproven, null or absent. It is failed whole, before any state is touched and
+without joining the validator set: an unproven key admitted into the attestation
+aggregate is forgeable by whoever chose it, and a validator without a key would be
+elected to hold objects it can never attest.
+
+`proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
+or attached objects that are not exactly the replicated objects the transaction
+names, in reference order, each under its own proof. The sender does not sign the
+wrapper, so nothing is charged and the hash is not recorded: the same transaction
+can commit later under an honest wrapper, and a journal then holds two
+`tx.committed` events for it.
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, or an operation list past its bound. Client
+`created_objects_replication`, an operation list past its bound, or references
+that are too many, malformed, or repeated. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.

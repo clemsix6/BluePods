@@ -16,10 +16,6 @@ import (
 // protocol constant and not a setting of a network.
 const MinValidatorStake uint64 = 1_000_000
 
-// MaxAddressLength bounds a validator address: it fits the longest DNS name
-// with its port.
-const MaxAddressLength = maxHostNameLength + len(":65535")
-
 const (
 	// maxHostNameLength is the longest DNS name in text form (RFC 1035).
 	maxHostNameLength = 253

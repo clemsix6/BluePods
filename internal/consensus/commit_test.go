@@ -1982,9 +1982,16 @@ func buildTestATXWithObjects(t *testing.T, funcName string, mutRefs []objectRef,
 	}
 	objVec := builder.EndVector(len(objOffsets))
 
-	// Empty proofs
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOffsets := make([]flatbuffers.UOffsetT, len(objects))
+	for i, obj := range objects {
+		proofOffsets[i] = buildProof(builder, obj.id, nil)
+	}
+
+	types.AttestedTransactionStartProofsVector(builder, len(proofOffsets))
+	for i := len(proofOffsets) - 1; i >= 0; i-- {
+		builder.PrependUOffsetT(proofOffsets[i])
+	}
+	prfVec := builder.EndVector(len(proofOffsets))
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)

@@ -25,8 +25,8 @@ func TestCheckAddress(t *testing.T) {
 		longest + "a:65535", longest + ":065535",
 	}
 
-	if len(longest+":65535") != MaxAddressLength {
-		t.Fatalf("longest address has %d bytes, want %d", len(longest+":65535"), MaxAddressLength)
+	if len(longest+":65535") > MaxAddressLength {
+		t.Fatalf("longest address has %d bytes, over the protocol limit of %d", len(longest+":65535"), MaxAddressLength)
 	}
 
 	for _, address := range valid {

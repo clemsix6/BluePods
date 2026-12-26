@@ -153,22 +153,27 @@ func TestRegisterValidator_AbsentProofRejected(t *testing.T) {
 	}
 }
 
-// TestRegisterValidator_NoBLSClaimNeedsNoProof covers the re-registration that
-// claims no BLS key at all (the shape that only designates a reward coin): it
-// carries no attestation weight, so there is nothing to prove and it is admitted.
-func TestRegisterValidator_NoBLSClaimNeedsNoProof(t *testing.T) {
+// TestRegisterValidator_SecondRegistrationNeedsTheKeyToo covers a validator that
+// registers again, as one does to designate a reward coin. Without its key it is
+// refused like a first registration, and what the validator already published stays.
+func TestRegisterValidator_SecondRegistrationNeedsTheKeyToo(t *testing.T) {
 	dag := registrationDAG(t)
-	newVal := newTestValidator()
+	val := newTestValidator()
 
-	atxBytes := buildRegisterATX(t, newVal.pubKey, testSystemPod, "quic://new:9090", nil, nil)
-
-	info := commitRegistration(t, dag, newVal.pubKey, atxBytes)
-	if info == nil {
-		t.Fatal("a registration claiming no BLS key must still be admitted")
+	first := commitRegistration(t, dag, val.pubKey, buildValidRegisterATX(t, val.pubKey, testSystemPod, "quic://val:9090"))
+	if first == nil {
+		t.Fatal("a registration with a valid proof of possession must be admitted")
 	}
 
-	if info.BLSPubkey != [48]byte{} {
-		t.Fatalf("no key was claimed, stored BLS key = %x", info.BLSPubkey)
+	keyless := buildRegisterATX(t, val.pubKey, testSystemPod, "quic://val:9090", nil, nil)
+	tx := types.GetRootAsAttestedTransaction(keyless, 0).Transaction(nil)
+
+	if got := dag.handleRegisterValidator(tx); got != reasonBLSPoPInvalid {
+		t.Fatalf("a second registration without a key: reason %q, want %q", got, reasonBLSPoPInvalid)
+	}
+
+	if after := dag.validators.Get(val.pubKey); after == nil || after.BLSPubkey != first.BLSPubkey {
+		t.Fatal("the refused registration changed the validator")
 	}
 }
 

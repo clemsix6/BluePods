@@ -54,7 +54,7 @@ func TestHandlerHashAgreement(t *testing.T) {
 	// The handler must hash the content bytes, not the full object bytes, and
 	// bind the object's owner.
 	fbObj := types.GetRootAsObject(objData, 0)
-	expected := attest.ComputeObjectHash(fbObj.ContentBytes(), version, fbObj.OwnerBytes())
+	expected := attest.ComputeObjectHash(fbObj)
 	if resp.Hash != expected {
 		t.Fatalf("handler hash mismatch:\n got %x\nwant %x", resp.Hash, expected)
 	}

@@ -69,10 +69,6 @@ func ValidateTx(data []byte) (retErr error) {
 		return err
 	}
 
-	if err := validateObjectRefs(tx); err != nil {
-		return err
-	}
-
 	if err := validateHash(tx); err != nil {
 		return err
 	}
@@ -107,13 +103,17 @@ func validateFieldSizes(tx *types.Transaction) error {
 	return nil
 }
 
-// ValidateShape enforces the shape rules a declared-operation transaction must
-// satisfy WHEREVER it is seen. It is the single gate two sites run: client
+// ValidateShape enforces the shape rules a transaction must satisfy WHEREVER it is
+// seen. It is the single gate two sites run: client
 // ingress, before a submission is wrapped and gossiped, and the commit path,
 // on every node, for every transaction a vertex carries. Ingress alone binds
 // only polite clients — a byzantine producer includes what it likes and a
 // forged submission arrives wrapped in an ATX — so a rule that costs value
 // when broken has to be re-checked where every node agrees.
+//
+// The references are bounded, well-formed and unique: each one costs every node a
+// lookup, and a repeated one would make "the object this reference names"
+// ambiguous for every rule built on it.
 //
 // A transaction is either declared operations or a pod call, never both: that
 // is what keeps a transaction's semantics atomic without asking non-holders to
@@ -125,9 +125,13 @@ func validateFieldSizes(tx *types.Transaction) error {
 // caps the leaf-rewriting work one transaction imposes on every node, and that
 // work is done before any fee is charged.
 //
-// A transaction that declares no operations is left alone: it is a pod call,
-// whose replication entries are exactly the objects it creates.
+// A transaction that declares no operations answers to the reference rules only: it
+// is a pod call, whose replication entries are exactly the objects it creates.
 func ValidateShape(tx *types.Transaction) error {
+	if err := validateObjectRefs(tx); err != nil {
+		return err
+	}
+
 	count := tx.OperationsLength()
 	if count == 0 {
 		return nil
