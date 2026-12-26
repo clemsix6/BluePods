@@ -1,7 +1,6 @@
 package state
 
 import (
-	"bytes"
 	"encoding/binary"
 
 	"BluePods/internal/types"
@@ -13,14 +12,6 @@ import (
 // mirrors the consensus codec layout.
 const delegationContentSize = 32 + 8
 
-// consensusKeyPrefixes are the storage prefixes that hold non-object data and
-// must be skipped when scanning for delegation-position objects. Objects use a
-// bare 32-byte key, so a key is an object candidate only when it is 32 bytes
-// long and carries none of these prefixes.
-var consensusKeyPrefixes = [][]byte{
-	[]byte("v:"), []byte("r:"), []byte("m:"), []byte("t:"), []byte("d:"), []byte("objsig:"),
-}
-
 // Delegations returns every delegation position, grouped by the validator it
 // targets. It scans the object store once, in key order, so each group is in the
 // same order on every node. It satisfies the consensus DelegationEnumerator contract
@@ -29,12 +20,8 @@ var consensusKeyPrefixes = [][]byte{
 func (s *State) Delegations() map[validators.Hash][]validators.Delegation {
 	groups := make(map[validators.Hash][]validators.Delegation)
 
-	_ = s.db.Iterate(func(key, value []byte) error {
-		if !isObjectKey(key) {
-			return nil
-		}
-
-		if validator, position, ok := decodeDelegationPosition(value); ok {
+	_ = IterateObjects(s.db, func(_ [32]byte, data []byte) error {
+		if validator, position, ok := decodeDelegationPosition(data); ok {
 			groups[validator] = append(groups[validator], position)
 		}
 
@@ -42,22 +29,6 @@ func (s *State) Delegations() map[validators.Hash][]validators.Delegation {
 	})
 
 	return groups
-}
-
-// isObjectKey reports whether a storage key addresses an object (a bare 32-byte
-// key with no consensus-data prefix).
-func isObjectKey(key []byte) bool {
-	if len(key) != 32 {
-		return false
-	}
-
-	for _, prefix := range consensusKeyPrefixes {
-		if bytes.HasPrefix(key, prefix) {
-			return false
-		}
-	}
-
-	return true
 }
 
 // decodeDelegationPosition decodes a delegation position from serialized object

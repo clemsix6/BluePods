@@ -53,8 +53,7 @@ const (
 	deregWithDelegatorsEpochLength = 50
 
 	// rogueBLSKeySize is the BLS public key length a registration claims
-	// (attest.BLSPublicKeySize), the length the rogue-key check needs to reach the
-	// proof-of-possession verification rather than the "claims no key" path.
+	// (attest.BLSPublicKeySize), so the refusal is about the proof, not the length.
 	rogueBLSKeySize = 48
 
 	// rogueQUICAddr is the address the refused registrant declares. Nothing ever

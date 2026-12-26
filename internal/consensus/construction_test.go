@@ -7,12 +7,12 @@ import (
 )
 
 // TestWithIndexer_BackfillsAndSeedsBeforeTheLoopStarts is the construction
-// contract batch 5 replaces the post-construction SetIndexer wire with. The
-// index must be complete AND anchored at the right round by the time New
-// returns, because New starts the commit loop and the production loop: an
-// index wired a moment later loses every root the loop recorded in between
-// (the decide-before-wire window), and a d.indexer field written after those
-// goroutines started is read by them with no happens-before edge at all.
+// contract of wiring the index: it must be complete AND anchored at the right
+// round by the time New returns, because New starts the commit loop and the
+// production loop. An index wired a moment later loses every root the loop
+// recorded in between (the decide-before-wire window), and a d.indexer field
+// written after those goroutines started is read by them with no happens-before
+// edge at all.
 func TestWithIndexer_BackfillsAndSeedsBeforeTheLoopStarts(t *testing.T) {
 	validators, vs := newTestValidatorSet(3)
 

@@ -24,8 +24,8 @@ const (
 	// as a leaf with a zero owner and no expiry.
 	snapshotVersion = 16
 
-	// objectKeySize is the size of object keys (32 bytes for ID).
-	objectKeySize = 32
+	// objectIDSize is the size of an object ID in bytes.
+	objectIDSize = 32
 
 	// blsSignatureSize is the size of a stored BLS signature in bytes.
 	blsSignatureSize = 96
@@ -36,29 +36,17 @@ const (
 // local so sync does not import the aggregation package.
 var prefixObjectSig = []byte("objsig:")
 
-// Storage key prefixes used by consensus (must be skipped when iterating objects).
-var (
-	prefixVertex  = []byte("v:")
-	prefixRound   = []byte("r:")
-	prefixMeta    = []byte("m:")
-	prefixTracker = []byte("t:")
-	prefixDomain  = []byte("d:")
-)
-
 // keyIterator is the read surface CreateSnapshot needs to collect object and
-// signature state: whole-store and prefix iteration. Both *storage.Storage and
-// *storage.Snapshot satisfy it, so the snapshot manager can pass a consistent cut
-// (a storage snapshot taken inside the commit hold) instead of the live store.
+// signature state: prefix iteration. Both *storage.Storage and *storage.Snapshot
+// satisfy it, so the snapshot manager can pass a consistent cut (a storage
+// snapshot taken inside the commit hold) instead of the live store.
 type keyIterator interface {
-	// Iterate visits every key-value pair in lexicographic key order.
-	Iterate(fn func(key, value []byte) error) error
-
 	// IteratePrefix visits every key-value pair with the given prefix.
 	IteratePrefix(prefix []byte, fn func(key, value []byte) error) error
 }
 
 // CreateSnapshot creates a snapshot of the current committed state.
-// It iterates over all objects in src, excluding consensus data. src is a
+// It iterates over all objects in src. src is a
 // consistent read view (a storage snapshot taken inside the commit cut), so the
 // objects and signatures pair with the same committed frontier as the cursor and
 // vertices. totalSupply and coinsTotal are the protocol supply counters and
@@ -80,40 +68,16 @@ func CreateSnapshot(src keyIterator, lastCommittedRound uint64, validators []*co
 	return data, nil
 }
 
-// collectObjects iterates src and returns all objects (excluding consensus data).
+// collectObjects returns a copy of every object in src.
 func collectObjects(src keyIterator) ([]objectEntry, error) {
 	var objects []objectEntry
 
-	err := src.Iterate(func(key, value []byte) error {
-		if isConsensusKey(key) {
-			return nil
-		}
-
-		// Object keys are exactly 32 bytes
-		if len(key) != objectKeySize {
-			return nil
-		}
-
-		// Copy key and value to avoid iterator invalidation
-		keyCopy := make([]byte, len(key))
-		copy(keyCopy, key)
-
-		valueCopy := make([]byte, len(value))
-		copy(valueCopy, value)
-
-		objects = append(objects, objectEntry{
-			id:   keyCopy,
-			data: valueCopy,
-		})
-
+	err := state.IterateObjects(src, func(id [32]byte, data []byte) error {
+		objects = append(objects, objectEntry{id: id[:], data: bytes.Clone(data)})
 		return nil
 	})
 
-	if err != nil {
-		return nil, err
-	}
-
-	return objects, nil
+	return objects, err
 }
 
 // objectEntry holds an object's ID and serialized data.
@@ -163,15 +127,6 @@ func sortSignatures(sigs []sigEntry) {
 	sort.Slice(sigs, func(i, j int) bool {
 		return bytes.Compare(sigs[i].id[:], sigs[j].id[:]) < 0
 	})
-}
-
-// isConsensusKey returns true if the key belongs to consensus data.
-func isConsensusKey(key []byte) bool {
-	return bytes.HasPrefix(key, prefixVertex) ||
-		bytes.HasPrefix(key, prefixRound) ||
-		bytes.HasPrefix(key, prefixMeta) ||
-		bytes.HasPrefix(key, prefixTracker) ||
-		bytes.HasPrefix(key, prefixDomain)
 }
 
 // buildSnapshot creates the FlatBuffers snapshot with checksum.
@@ -597,17 +552,22 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 			return nil, fmt.Errorf("read object %d", i)
 		}
 
-		if err := checkObjectKey(obj.IdBytes()); err != nil {
-			return nil, fmt.Errorf("object %d: %w", i, err)
+		// The ID only ever becomes the end of an object key, so whatever it holds
+		// it cannot reach the consensus state of a node that has not verified a
+		// single byte of its snapshot yet. A malformed one refuses the snapshot
+		// rather than the entry: neither corruption nor hostility should be half
+		// applied.
+		if size := len(obj.IdBytes()); size != objectIDSize {
+			return nil, fmt.Errorf("object %d: ID is %d bytes, want %d", i, size, objectIDSize)
 		}
 
 		pairs[i] = storage.KeyValue{
-			Key:   obj.IdBytes(),
+			Key:   state.ObjectKey([32]byte(obj.IdBytes())),
 			Value: obj.DataBytes(),
 		}
 	}
 
-	// Append eager signatures to the same batch (objsig: keys, distinct from objects)
+	// Append eager signatures to the same batch
 	for _, s := range extractSignatures(snapshot) {
 		pairs = append(pairs, storage.KeyValue{
 			Key:   sigStorageKey(s.id),
@@ -621,30 +581,6 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 	}
 
 	return snapshot, nil
-}
-
-// checkObjectKey bounds what a snapshot is allowed to write, mirroring
-// collectObjects on the reading side: an object key is exactly 32 bytes and
-// carries no consensus prefix. An applied snapshot's object keys are used as
-// raw storage keys, so without this an entry could name ANY key in the
-// receiver's database — the commit cursor, an epoch's frozen holder snapshot,
-// the live validator set, the marker that tells a restart its state is its
-// own — and a source would be writing consensus state directly into a node
-// that has not verified a single byte of its snapshot yet. Refusing the whole
-// snapshot rather than skipping the entry is the fail-closed direction: a
-// snapshot shaped like this is corrupt or hostile, and neither should be half
-// applied. No honest snapshot can be rejected here, because CreateSnapshot
-// collects nothing else.
-func checkObjectKey(key []byte) error {
-	if len(key) != objectKeySize {
-		return fmt.Errorf("key is %d bytes, want %d: not an object key", len(key), objectKeySize)
-	}
-
-	if isConsensusKey(key) {
-		return fmt.Errorf("key %x is in the consensus namespace: a snapshot may not write consensus state", key[:4])
-	}
-
-	return nil
 }
 
 // sigStorageKey builds the objsig: storage key for an object ID.
