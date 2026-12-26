@@ -157,13 +157,20 @@ Both are on `main`. They are fixed here, each in its own commit, because the sce
 - `--faucet`, off by default. Without it `handleFaucet` signs nothing and answers with a fixed text saying that the faucet is disabled, which `bpctl` prints as it is. The harness and the README turn it on.
 - Without `--trust-checkpoint`, a join is judged by the founders as epoch 0. Whether that is allowed is decided on the epoch of the snapshot, read before the replay: with short epochs, a join begun in epoch 1 ends in epoch 2. A snapshot past epoch 1 is refused, and the refusal asks for a checkpoint.
 
-- [ ] **Test, start:** each row of the table, for a node and for a listener; the four paths give the engine the same epoch length, churn cap and fee schedule, read back from the built engine; each refusal.
+- [x] **Test, start:** each row of the table, for a node and for a listener; the four paths give the engine the same epoch length, churn cap and fee schedule, read back from the built engine; each refusal.
 - [ ] **Test, question:** a peer that holds this founder's vertex at round 0; one that holds it only past the first page; one running without round 0; one that has nothing yet; two founders asking each other at the same time, who both start; a peer that lies with a wrong signature or a malformed answer; one that accepts the connection and never answers; another key at the address; no peer at all. The error names the right peer among several. A client submission, a faucet request, a gossiped transaction and a gossiped vertex received during the question sign and write nothing, and a node killed during it starts normally afterwards.
-- [ ] **Test, faucet:** without the option, the request is refused with that text, nothing is submitted, and the node's coin keeps its version and balance; with it, the request is served as before.
+- [x] **Test, faucet:** without the option, the request is refused with that text, nothing is submitted, and the node's coin keeps its version and balance; with it, the request is served as before.
 - [ ] **Test, validators known to the network layer** (with the merge of `fix/mesh-limits`): the founders before the engine exists, the live validators after it, a founder that left included.
-- [ ] **Test, join:** without a checkpoint, a snapshot of epoch 0 and of epoch 1 (accepted, a replay that crosses a boundary included) and of epoch 2 (refused); a snapshot that claims another epoch 0 committee is joined with the founders; one that claims another epoch 1 committee is refused.
+- [x] **Test, join:** without a checkpoint, a snapshot of epoch 0 and of epoch 1 (accepted, a replay that crosses a boundary included) and of epoch 2 (refused); a snapshot that claims another epoch 0 committee is joined with the founders; one that claims another epoch 1 committee is refused.
 - [ ] **Run, expect FAIL → implement → PASS** (`cmd/node`, `test/harness`), then `go test -short ./... -timeout 300s`.
 - [ ] **Commit:** `Nodes start from the network file`. Body: `[!]` two nodes started with different flags split; `[!]` a listener crashed while joining; `[!]` anyone could empty a founder's coin through its own node; `[+]` `--faucet`, off by default (breaking); `[-]` the eight flags (breaking).
+
+**2.2a as built:**
+- `decideStart()` in `cmd/node/start.go` returns `startResume`, `startSync` or `startFound`, and `goLive()` calls `runResume`, `runJoin` or `runFound`. `NewNode` checks the BLS key and the pod before the data directory exists, and decides the start before the state is read or a socket opened.
+- `initConsensus` became `buildConsensus` (no loop runs), `resumeConsensus` and `foundConsensus` (build, genesis, `Start`). `enterMesh()` installs the handlers, listens, connects and cuts snapshots.
+- The epoch that allows a join without a checkpoint is read from the engine once the snapshot is installed and before its loops start. `verifySyncedState` and `verifyJoin` take it as first argument.
+- In the harness, `test/harness/network.go` writes the file, node 0 is its only founder, and every first joiner pins node 0's checkpoint: a founder alone cannot judge a late joiner when epochs are short. Task 2.3 removes both.
+- `TestScenarioDomains` fails until Task 2.3: it asks for epochs under the minimum of the file.
 
 ### Task 2.3: Harness, scenarios and documents (integration)
 
