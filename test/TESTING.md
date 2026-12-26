@@ -5,8 +5,8 @@ A scenario is an ordinary Go test in `test/scenarios/`, driving one or more
 real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
-every scenario ends with an automatic check of the three cardinal
-invariants (convergence, zero rollback, supply conservation) before the
+every scenario ends with an automatic check of the cardinal invariants
+(convergence, zero rollback, same verdicts, supply conservation) before the
 cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
@@ -80,6 +80,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioUntrustedBytes` | 5 |
 | adversarial | `TestScenarioFullDisk` | 5 |
+| adversarial | `TestScenarioLostHolder` | 8 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -238,8 +239,10 @@ it runs before the nodes stop, over the still-alive set: schema drift (an
 unparsable JSON line), convergence (all alive nodes reach the same committed
 round and the same state fingerprint, polled with a bounded wait for
 laggards), zero rollback (anchor rounds strictly increase within a process
-segment; a round committed twice never carries two different anchors), and
-supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
+segment; a round committed twice never carries two different anchors), same
+verdicts (every node decides each appearance of a transaction alike: accepted in
+the same vertex, refused elsewhere for the same reason; only a pod's own failure
+may differ, since only holders run it), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends

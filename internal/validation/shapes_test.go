@@ -13,7 +13,7 @@ var schemaShapes = map[string][]*tableShape{
 	"../../types/transaction.fbs": {objectRefShape, declaredOpShape, transactionShape},
 	"../../types/vertex.fbs":      {quorumProofShape, attestedTxShape, vertexLinkShape, feeSummaryShape, vertexShape},
 	"../../types/snapshot.fbs": {
-		snapshotObjectShape, snapshotVertexShape, objectVersionShape, objectSigShape, snapshotDomainShape, snapshotShape,
+		snapshotObjectShape, snapshotVertexShape, objectVersionShape, snapshotDomainShape, snapshotShape,
 	},
 }
 

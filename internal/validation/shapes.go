@@ -210,12 +210,6 @@ var objectVersionShape = &tableShape{name: "ObjectVersion", fields: []field{
 	scalar("child_count", 4),
 }}
 
-var objectSigShape = &tableShape{name: "ObjectSig", fields: []field{
-	blob("id"),
-	scalar("version", 8),
-	blob("sig"),
-}}
-
 var snapshotDomainShape = &tableShape{name: "SnapshotDomain", fields: []field{
 	blob("name"),
 	blob("object_id"),
@@ -232,7 +226,6 @@ var snapshotShape = &tableShape{name: "Snapshot", fields: []field{
 	tables("vertices", snapshotVertexShape),
 	tables("object_versions", objectVersionShape),
 	tables("domains", snapshotDomainShape),
-	tables("signatures", objectSigShape),
 	scalar("total_supply", 8),
 	scalar("coins_total", 8),
 	scalar("issuance_rate_micro", 8),
