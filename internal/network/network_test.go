@@ -386,7 +386,7 @@ func TestNodeReconnect(t *testing.T) {
 	// Update the known address in client (simulating address discovery)
 	client.knownAddrsMu.Lock()
 	for k := range client.knownAddrs {
-		client.knownAddrs[k] = newServerAddr
+		client.knownAddrs[k].addr = newServerAddr
 	}
 	client.knownAddrsMu.Unlock()
 

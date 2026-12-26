@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"BluePods/internal/network"
 	"BluePods/pkg/client"
 )
@@ -74,11 +76,7 @@ func TestUntrustedRequests_LeaveTheNodeServing(t *testing.T) {
 func sendAnonymously(ctx context.Context, t *testing.T, addr string, request []byte) {
 	t.Helper()
 
-	conn, err := network.Dial(ctx, addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{registrationALPN}}, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer conn.CloseWithError(0, "")
+	conn := dialClient(ctx, t, addr)
 
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -96,4 +94,56 @@ func sendAnonymously(ctx context.Context, t *testing.T, addr string, request []b
 	}
 
 	io.ReadAll(stream)
+}
+
+// dialClient opens a connection without a certificate, closed when the test ends.
+func dialClient(ctx context.Context, t *testing.T, addr string) *quic.Conn {
+	t.Helper()
+
+	conn, err := network.Dial(ctx, addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{registrationALPN}}, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.CloseWithError(0, "") })
+
+	return conn
+}
+
+// TestClientsPerIP_IsTheOperatorsChoice checks how many clients of one address a node serves
+// is what its configuration says.
+func TestClientsPerIP_IsTheOperatorsChoice(t *testing.T) {
+	for _, allowed := range []int{1, 20} {
+		_, key, _ := ed25519.GenerateKey(rand.Reader)
+		n := &Node{cfg: &Config{PrivateKey: key, QUICAddress: "127.0.0.1:0", ClientsPerIP: allowed}}
+		if err := n.initNetwork(); err != nil {
+			t.Fatalf("create the network: %v", err)
+		}
+		if err := n.network.Start(); err != nil {
+			t.Fatalf("start the network: %v", err)
+		}
+		t.Cleanup(func() { n.network.Close() })
+
+		var clients []*quic.Conn
+		for range allowed + 1 {
+			clients = append(clients, dialClient(t.Context(), t, n.network.Addr()))
+		}
+
+		refused := func() (count int) {
+			for _, conn := range clients {
+				if conn.Context().Err() != nil {
+					count++
+				}
+			}
+
+			return count
+		}
+		awaitRefusal := time.Now().Add(10 * time.Second)
+		for refused() == 0 && time.Now().Before(awaitRefusal) {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if got := refused(); got != 1 {
+			t.Errorf("%d clients allowed per IP: %d refused of %d, want 1", allowed, got, len(clients))
+		}
+	}
 }

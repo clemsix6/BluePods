@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"crypto/ed25519"
 	"sync"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ func TestPeerSendDoesNotBlockOnStalledReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create receiver: %v", err)
 	}
+
+	// A guest that leaves this many messages unfinished would be turned away.
+	receiver.SetValidatorPredicate(func(ed25519.PublicKey) bool { return true })
 
 	if err := receiver.Start(); err != nil {
 		t.Fatalf("start receiver: %v", err)
@@ -159,17 +163,28 @@ func TestGossip_WaitsForNoPeer(t *testing.T) {
 }
 
 // TestGossip_KeepsLittleForAPeerThatAcceptsNothing asserts that what waits for such a
-// peer is bounded however much is gossiped, and given up in the end.
+// peer is bounded however much is gossiped, and given up in the end. A guest is given less
+// than a validator.
 func TestGossip_KeepsLittleForAPeerThatAcceptsNothing(t *testing.T) {
+	t.Run("validator", func(t *testing.T) { requireBoundedWait(t, true, maxPendingSends) })
+	t.Run("guest", func(t *testing.T) { requireBoundedWait(t, false, maxGuestPendingSends) })
+}
+
+// requireBoundedWait gossips to a peer that accepts nothing, a validator or a guest, and
+// checks no more than limit messages wait for it, then none.
+func requireBoundedWait(t *testing.T, validator bool, limit int64) {
+	t.Helper()
+
 	source := startTestNode(t)
+	source.SetValidatorPredicate(func(ed25519.PublicKey) bool { return validator })
 	peer := connectClosedPeer(t, source)
 
 	for range 3 * maxPendingSends {
 		source.Broadcast([]byte("vertex"))
 	}
 
-	if waiting := peer.pending.Load(); waiting == 0 || waiting > maxPendingSends {
-		t.Errorf("%d messages wait for the peer, want some and at most %d", waiting, maxPendingSends)
+	if waiting := peer.pending.Load(); waiting == 0 || waiting > limit {
+		t.Errorf("%d messages wait for the peer, want some and at most %d", waiting, limit)
 	}
 
 	deadline := time.Now().Add(sendStreamTimeout + 5*time.Second)

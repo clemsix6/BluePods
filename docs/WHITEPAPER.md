@@ -655,6 +655,28 @@ Vertices are propagated through gossip rather than direct broadcast to avoid the
 
 With a production fanout of 40, a vertex reaches the entire network in approximately 3 hops: 40 → 400 → 4,000+. A deduplication cache with TTL prevents message amplification loops.
 
+The fanout is drawn among the validators. Guests, described below, receive the same messages in addition, drawn among themselves: were the two drawn together, enough free identities would take the place of the validators and cut a node off from the network.
+
+### Validators and guests
+
+Any connection that presents a certificate joins the mesh, because a node must hear the gossip before the network knows it as a validator. A certificate proves an identity and nothing else, and one machine can make thousands. The mesh therefore tells two kinds of peers apart:
+
+| | Validator | Guest |
+|---|---|---|
+| Who | has a stake, and is registered or holds objects in the current epoch | any other certificate |
+| Gossip and catch-up | served first | a few guests per message, never in the place of a validator |
+| Connections | never refused | capped per IP, and for all guests together |
+| Requests | not counted | capped and rate-limited per IP |
+| Messages still arriving | not counted | capped per IP, and for all guests together |
+| Memory held by its messages | capped per connection | capped per IP, and for all guests together |
+| Messages waiting to be sent to it | capped | capped much lower |
+
+A registered validator without stake is a guest: registration is free, so stake is what keeps the rank out of reach of an attacker who makes identities. A message or a request that never finishes arriving is given up after a delay, whoever sends it, and a guest whose messages do not end is disconnected.
+
+What all guests share cannot be taken by a few of them. When every place is held, a new guest takes the one of a guest from the IP that holds the most, so a node stays open to whoever wants to join. The part of the shared memory one IP may use shrinks as the others use theirs, so there is always some left for one more. The guests a node dialed itself are counted like the others, because registering a validator is enough to be dialed.
+
+A node that loses a peer looks for it again when it is a validator, and gives up on any other after a while.
+
 ### QUIC client surface
 
 There is no HTTP. Clients interact with the network over the same QUIC transport the validators use among themselves, through a small set of length-prefixed messages on the node's single listener:
@@ -675,7 +697,7 @@ There is no HTTP. Clients interact with the network over the same QUIC transport
 
 The index messages are what makes a single node's answer worth anything: a proved read carries the Merkle proof for its value, and the anchor bundle carries the quorum-attested root that proof is folded against (Section 5). Enumeration is complete rather than merely plausible, because the subtree root commits to exactly that child set; for a large set the node streams the raw leaves and the client rebuilds the subtree and checks it against the proven root, which keeps completeness without a proof per chunk. An ancestry walk provably terminates, because the parent kind lives inside the authenticated leaf, so a server cannot present an intermediate object as a root by withholding the edge above it.
 
-A connection that presents a validator certificate joins the trusted mesh; every other connection is served in an ephemeral, rate-limited client tier with per-IP caps and a QUIC Retry source-address check, separate from the mesh. Object retrieval includes transparent routing: if the queried validator is not a holder, it forwards the request to a computed holder over the QUIC mesh via Rendezvous Hashing. A local-only flag disables routing to prevent cascading queries. The operational messages replace the former REST API; HTTP liveness probes and metrics scraping are covered by a small CLI built on the client library, which also builds the declared-operation transactions for object and name management directly, with no pod involved.
+A connection that presents a certificate joins the mesh, as a validator or as a guest; every other connection is served in an ephemeral, rate-limited client tier with per-IP caps and a QUIC Retry source-address check, separate from the mesh. Object retrieval includes transparent routing: if the queried validator is not a holder, it forwards the request to a computed holder over the QUIC mesh via Rendezvous Hashing. A local-only flag disables routing to prevent cascading queries. The operational messages replace the former REST API; HTTP liveness probes and metrics scraping are covered by a small CLI built on the client library, which also builds the declared-operation transactions for object and name management directly, with no pod involved.
 
 ### Snapshot and synchronization
 
@@ -752,7 +774,7 @@ As a safety note: arithmetic overflow in fee computation is handled through `saf
 
 Moving collection to the client opens one new surface: any client can ask an object's holders for attestations without ever submitting a paid transaction. The primary defense is structural. An attestation signature is deterministic, so a holder computes it once, eagerly, at execution time and stores it next to the object; an attestation request is then a pure read of stored bytes, not fresh signing work. The current-version signature always exists by the time anyone could request it, because a version only becomes current after a holder has executed the transaction that produced it, so there is no cold window an attacker can exploit by enumerating object IDs. Negative and non-current requests are answered with a static error and never a signature, and that rejection sits before the read. A bounded fallback covers a crash or a holder-set reshuffle: on a store miss a holder signs and stores only for an object it actually holds at its current version, so the work stays bounded by the real, paid rate of state change.
 
-What remains is a generic network flood, handled by standard ingress hardening layered cheapest first: a QUIC Retry round-trip that validates the source address before any work, per-IP caps on connections, in-flight streams, and pending memory, and per-IP rate limiting. A cert-presenting validator joins the mesh; every certless client stays in this ephemeral tier. This is a filter, not a wall: IP-based limiting does not stop botnets or address rotation, and on-protocol punishment for a Byzantine holder awaits the slashing and fraud-proof systems.
+What remains is a generic network flood, handled by standard ingress hardening layered cheapest first: a QUIC Retry round-trip that validates the source address before any work, per-IP caps on connections, in-flight streams, and pending memory, and per-IP rate limiting. A connection with a certificate joins the mesh, where only a validator with a stake escapes these limits (Section 11); every certless client stays in this ephemeral tier. Pending memory is also capped for all sources together, since addresses are cheap. This is a filter, not a wall: IP-based limiting does not stop botnets or address rotation, and on-protocol punishment for a Byzantine holder awaits the slashing and fraud-proof systems.
 
 ---
 
