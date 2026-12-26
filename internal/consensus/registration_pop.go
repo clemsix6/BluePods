@@ -3,11 +3,12 @@ package consensus
 import "BluePods/internal/attest"
 
 // reasonBLSPoPInvalid is the tx.committed reason for a register_validator
-// transaction that claims a BLS public key without proving possession of it.
+// transaction that does not prove possession of a BLS public key.
 const reasonBLSPoPInvalid = "bls_pop_invalid"
 
 // reasonMalformedArgs is the tx.committed reason for a register_validator
-// transaction whose args do not decode as a registration's.
+// transaction whose args do not decode as a registration's, or whose address is
+// empty or too long.
 const reasonMalformedArgs = "malformed_args"
 
 // verifiedRegistrationBLSKey returns the BLS public key a register_validator
@@ -25,19 +26,15 @@ const reasonMalformedArgs = "malformed_args"
 // key can produce, which no attestation signature can stand in for, and which a
 // key derived from other members' keys cannot have at all.
 //
-// Args that carry no full-length key claim nothing and need no proof: the
-// validator is admitted with a zero BLS key, carries no attestation weight, and
-// can claim a key later by re-registering with a proof. This is the shape a
-// re-registration that only designates a reward coin has.
+// A registration without a key is refused like any other: a validator that cannot
+// sign attestations would still be elected to hold objects, and count in their
+// quorum. A second registration, to designate a reward coin for instance, carries
+// the key and its proof again.
 //
 // The check reads committed transaction bytes and the sender only, so every node
 // reaches the same verdict on the same registration.
 func verifiedRegistrationBLSKey(sender Hash, blsPubkey, pop []byte) ([48]byte, bool) {
 	var key [48]byte
-
-	if len(blsPubkey) != attest.BLSPublicKeySize {
-		return key, true
-	}
 
 	if !attest.VerifyKeyPossession(pop, sender, blsPubkey) {
 		return key, false

@@ -23,7 +23,7 @@ const (
 
 // State manages objects and transaction execution.
 type State struct {
-	db              *storage.Storage                                                                                     // db is the underlying storage, retained for protocol-counter persistence
+	db              *storage.Ledger                                                                                      // db is the ledger the state is stored in, retained for protocol-counter persistence
 	objects         *objectStore                                                                                         // objects is the object storage
 	domains         *domainStore                                                                                         // domains stores domain name → ObjectID mappings
 	pods            *podvm.Pool                                                                                          // pods is the WASM runtime pool
@@ -52,13 +52,15 @@ type State struct {
 	coinsTotal   uint64     // coinsTotal is the protocol-maintained sum of coin balances
 }
 
-// New creates a new State with the given storage and podvm pool.
-// The total-supply counter is loaded from storage so it survives a reopen.
+// New creates a new State with the given storage and podvm pool. Everything it
+// writes goes through the storage's ledger, so a round's effects land whole or
+// not at all. The supply counters are loaded back so they survive a reopen.
 func New(db *storage.Storage, pods *podvm.Pool) *State {
+	ledger := db.Ledger()
 	s := &State{
-		db:      db,
-		objects: newObjectStore(db),
-		domains: newDomainStore(db),
+		db:      ledger,
+		objects: newObjectStore(ledger),
+		domains: newDomainStore(ledger),
 		pods:    pods,
 	}
 

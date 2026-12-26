@@ -104,7 +104,13 @@ func (d *DAG) commitNextRound() bool {
 		return false
 	}
 
+	// From here to the cursor, everything the round writes lands at once. A round
+	// that turns out to be stalled has written nothing.
+	d.store.ledger.Begin()
+
 	if status.kind == anchorCommit && !d.commitAnchorBatch(round, status.anchor) {
+		d.store.ledger.Commit()
+
 		// Anchor decided, but its causal history is not fully local. Gossip and the
 		// pending buffer retry passively; after two consecutive stalled ticks, ask
 		// mesh peers for the missing ancestry.
@@ -118,6 +124,7 @@ func (d *DAG) commitNextRound() bool {
 
 	d.clearStall()
 	d.advanceCommitCursor(round)
+	d.store.ledger.Commit()
 	d.setIndexFrontier(round)
 	return true
 }
@@ -282,13 +289,11 @@ func (d *DAG) fetchMissing(hashes []Hash) {
 }
 
 // advanceCommitCursor moves the persisted commit cursor past the decided round and,
-// when that round is an epoch boundary, transitions the epoch and persists the new
-// epoch state atomically WITH the cursor in one batch. Bundling them closes the crash
-// window where a cursor advanced past the boundary would be restored beside a stale
-// holder set (cursor says epoch k, holders say k-1). Off a boundary the epoch state
-// is unchanged, so the cursor is written alone. A crash before the batch leaves the
-// old cursor and old epoch state; the decided round's committed vertices are already
-// flagged, so re-deciding it yields an empty (idempotent) batch and re-transitions.
+// when that round is an epoch boundary, transitions the epoch. It runs inside the
+// ledger round commitNextRound opened, so the cursor lands together with everything
+// the round changed: a crash leaves either the old cursor and the old state, or both
+// new ones, never a cursor in epoch k beside the holders of k-1. Off a boundary the
+// epoch state is unchanged, so it is not rewritten.
 func (d *DAG) advanceCommitCursor(round uint64) {
 	d.lastCommitted = round + 1
 
@@ -297,11 +302,12 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// collapsing to the founder's bare genesis self-stake. A committed bond or delegate
 	// off a boundary mutates the set on an ordinary round, so persisting it only at
 	// boundaries or on a regime change would lose those mutations across a restart.
-	live := d.liveValidatorsKV()
-
+	// It is encoded after the transition, which removes validators and restakes
+	// rewards: encoded before, a node restarting on the boundary would bring a
+	// removed validator back for good.
 	if d.isEpochBoundary(round) {
 		d.transitionEpoch(round)
-		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), live))
+		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV()))
 		d.regimeDirty = false
 		d.producedDirty = false
 		return
@@ -314,7 +320,7 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// would make the next freeze derive a different eligible set than the rest of
 	// the network.
 	if d.regimeDirty || d.producedDirty {
-		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), live))
+		d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV()))
 		d.regimeDirty = false
 		d.producedDirty = false
 		return
@@ -325,7 +331,7 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 	// and per-validator liveness, and committed flags prevent re-deriving them by
 	// replay, so persisting them with the cursor keeps a restart's reward mint exact
 	// (C-2). The holder snapshots are unchanged here, so they are not rewritten.
-	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.accumulatorKVs(), live))
+	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.accumulatorKVs(), d.liveValidatorsKV()))
 }
 
 // commitAnchorBatch applies the anchor's causal batch in deterministic order and
@@ -1540,11 +1546,13 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // Network addresses are parsed from tx.Args.
 //
 // It returns the reason the whole transaction must be failed for: args that are
-// not a registration's (the pod could not read them either, and a validator
-// nobody can reach would still be elected to hold objects), or a BLS public key
-// the sender does not prove possession of (verifiedRegistrationBLSKey). Every
-// other outcome, including "this is not a registration at all", returns an empty
-// reason and leaves the transaction's fate to the rest of the commit path.
+// not a registration's, or an address that is empty or too long (a validator
+// nobody can reach would still be elected to hold objects), or no BLS public key
+// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// the address is judged: how an address parses depends on the version of the
+// library, and every node must reach the same verdict. Every other outcome,
+// including "this is not a registration at all", returns an empty reason and leaves
+// the transaction's fate to the rest of the commit path.
 func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
@@ -1560,7 +1568,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
 	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-	if !wellFormed {
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
 		return reasonMalformedArgs
 	}
 
