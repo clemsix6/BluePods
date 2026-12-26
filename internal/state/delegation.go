@@ -9,7 +9,7 @@ import (
 
 // delegationContentSize is the serialized length of a delegation position's
 // content: validator pubkey (32) followed by the delegated amount (8 LE). It
-// mirrors the consensus codec layout; the exact length is the decode's filter.
+// mirrors the consensus codec layout.
 const delegationContentSize = 32 + 8
 
 // DelegationEntry is one delegator's stake position with a validator, as
@@ -21,28 +21,16 @@ type DelegationEntry struct {
 	Amount    uint64   // Amount is the delegated stake.
 }
 
-// consensusKeyPrefixes are the storage prefixes that hold non-object data and
-// must be skipped when scanning for delegation-position objects. Objects use a
-// bare 32-byte key, so a key is an object candidate only when it is 32 bytes
-// long and carries none of these prefixes.
-var consensusKeyPrefixes = [][]byte{
-	[]byte("v:"), []byte("r:"), []byte("m:"), []byte("t:"), []byte("d:"), []byte("objsig:"),
-}
-
 // DelegationsFor returns every delegation position targeting validator. It scans
-// the object store, decoding each 32-byte-keyed object whose content matches the
-// delegation layout and whose target is validator. It satisfies the consensus
-// DelegationEnumerator contract used by the epoch-boundary reward split.
+// the object store, decoding each object that is a delegation position and whose
+// target is validator. It satisfies the consensus DelegationEnumerator contract
+// used by the epoch-boundary reward split.
 // TODO: index per validator when delegation count grows.
 func (s *State) DelegationsFor(validator [32]byte) []DelegationEntry {
 	var entries []DelegationEntry
 
-	_ = s.db.Iterate(func(key, value []byte) error {
-		if !isObjectKey(key) {
-			return nil
-		}
-
-		if entry, ok := decodeDelegationPosition(value, validator); ok {
+	_ = IterateObjects(s.db, func(_ [32]byte, data []byte) error {
+		if entry, ok := decodeDelegationPosition(data, validator); ok {
 			entries = append(entries, entry)
 		}
 
@@ -52,30 +40,14 @@ func (s *State) DelegationsFor(validator [32]byte) []DelegationEntry {
 	return entries
 }
 
-// isObjectKey reports whether a storage key addresses an object (a bare 32-byte
-// key with no consensus-data prefix).
-func isObjectKey(key []byte) bool {
-	if len(key) != 32 {
-		return false
-	}
-
-	for _, prefix := range consensusKeyPrefixes {
-		if bytes.HasPrefix(key, prefix) {
-			return false
-		}
-	}
-
-	return true
-}
-
 // decodeDelegationPosition decodes a delegation position from serialized object
-// bytes, returning its entry when the content matches the layout and targets
-// validator. ok is false for any other object.
+// bytes, returning its entry when it targets validator. ok is false for any other
+// object, one shaped like a position included.
 func decodeDelegationPosition(value []byte, validator [32]byte) (DelegationEntry, bool) {
 	obj := types.GetRootAsObject(value, 0)
 
 	content := obj.ContentBytes()
-	if len(content) != delegationContentSize {
+	if obj.Kind() != types.ObjectKindDelegation || len(content) != delegationContentSize {
 		return DelegationEntry{}, false
 	}
 

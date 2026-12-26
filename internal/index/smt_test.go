@@ -44,6 +44,19 @@ func TestGetInsertOverwriteDelete(t *testing.T) {
 	}
 }
 
+// TestInsertKeepsItsOwnCopy writes over the bytes it inserted. The tree has already hashed
+// them, so it must go on holding what they were.
+func TestInsertKeepsItsOwnCopy(t *testing.T) {
+	tr := New()
+	value := []byte("1")
+	tr.Insert([]byte("x"), value)
+	value[0] = '2'
+
+	if v, ok := tr.Get([]byte("x")); !ok || string(v) != "1" {
+		t.Fatalf("the tree holds %q %v", v, ok)
+	}
+}
+
 // TestInsertionOrderIndependence builds the same set twice in different orders and
 // requires identical roots.
 func TestInsertionOrderIndependence(t *testing.T) {

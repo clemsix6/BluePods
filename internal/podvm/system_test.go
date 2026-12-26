@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"BluePods/internal/types"
@@ -540,7 +539,7 @@ func TestUnknownFunction(t *testing.T) {
 func loadSystemPod(t *testing.T) (*Pool, [32]byte) {
 	t.Helper()
 
-	wasmPath := findSystemWasm(t)
+	wasmPath := findPodSystemWasm(t)
 
 	wasmBytes, err := os.ReadFile(wasmPath)
 	if err != nil {
@@ -556,31 +555,6 @@ func loadSystemPod(t *testing.T) (*Pool, [32]byte) {
 	}
 
 	return pool, id
-}
-
-// findSystemWasm locates the pod-system WASM file.
-func findSystemWasm(t *testing.T) string {
-	t.Helper()
-
-	paths := []string{
-		"../../pods/pod-system/target/wasm32-unknown-unknown/debug/pod_system.wasm",
-		"pods/pod-system/target/wasm32-unknown-unknown/debug/pod_system.wasm",
-	}
-
-	for _, p := range paths {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			continue
-		}
-
-		if _, err := os.Stat(abs); err == nil {
-			return abs
-		}
-	}
-
-	t.Skip("pod_system.wasm not found, run: cd pods/pod-system && make build")
-
-	return ""
 }
 
 // =============================================================================
@@ -1041,6 +1015,7 @@ func buildCoinObjectWithOwner(builder *flatbuffers.Builder, balance uint64, owne
 	types.ObjectAddVersion(builder, 1)
 	types.ObjectAddOwner(builder, objOwner)
 	types.ObjectAddContent(builder, objContent)
+	types.ObjectAddKind(builder, types.ObjectKindCoin)
 
 	return types.ObjectEnd(builder)
 }

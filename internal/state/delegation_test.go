@@ -26,6 +26,7 @@ func buildPositionObject(id, delegator, validator [32]byte, amount uint64) []byt
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindDelegation)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 
@@ -48,6 +49,7 @@ func buildPlainCoin(id, owner [32]byte, balance uint64) []byte {
 	types.ObjectAddOwner(b, ownerVec)
 	types.ObjectAddReplication(b, 0)
 	types.ObjectAddContent(b, contentVec)
+	types.ObjectAddKind(b, types.ObjectKindCoin)
 	types.ObjectAddFees(b, 0)
 	b.Finish(types.ObjectEnd(b))
 
@@ -97,5 +99,24 @@ func TestDelegationsFor_Empty(t *testing.T) {
 
 	if entries := s.DelegationsFor([32]byte{0xAA}); len(entries) != 0 {
 		t.Fatalf("DelegationsFor on no-positions store = %d, want 0", len(entries))
+	}
+}
+
+// TestDelegationsForWhateverTheObjectID stores positions whose IDs begin like
+// the storage keys of other data. An ID is a hash its creator can pick by
+// retrying, and a position left out would lose its share of the rewards.
+func TestDelegationsForWhateverTheObjectID(t *testing.T) {
+	s := New(newTestStorage(t), nil)
+	validator := [32]byte{0xAA}
+
+	prefixes := []string{"v:", "r:", "m:", "t:", "d:", "c:", "o:", "vc/", "vq/", "fault/", "objsig:"}
+	for i, prefix := range prefixes {
+		var id [32]byte
+		copy(id[:], prefix)
+		s.SetObject(buildPositionObject(id, [32]byte{byte(i + 1)}, validator, 10))
+	}
+
+	if entries := s.DelegationsFor(validator); len(entries) != len(prefixes) {
+		t.Errorf("found %d positions, want %d", len(entries), len(prefixes))
 	}
 }

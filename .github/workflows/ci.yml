@@ -6,14 +6,18 @@ on:
   pull_request:
     branches: [main]
 
+# On a pull request only the last push matters, so it cancels the run before it. On main
+# every merge is checked to the end: a run cancelled by the next merge would hide which
+# one broke the build.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: pods
 
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +25,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
 
       - name: Build
         run: go build ./...
@@ -29,8 +33,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # Several tests run real pod code and skip themselves without it.
+      - name: Download system pod
+        uses: actions/download-artifact@v4
+        with:
+          name: pod-wasm
+          path: pods/pod-system/build
+
       - name: Unit tests
-        run: go test ./internal/... ./pkg/... ./cmd/... -count=1 -timeout 15m
+        run: .github/scripts/unit-tests.sh
 
   pods:
     runs-on: ubuntu-latest
@@ -59,6 +70,10 @@ jobs:
       - name: Check pod SDK
         run: cargo check --target wasm32-unknown-unknown --manifest-path pods/pod-sdk/Cargo.toml
 
+      # Whatever the instrumenter leaves unmetered, a pod runs for free.
+      - name: Test the gas instrumenter
+        run: cargo test --manifest-path wasm-gas/Cargo.toml
+
       - name: Build instrumented system pod
         run: cd pods/pod-system && make release
 
@@ -75,7 +90,7 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: [unit, pods]
+    needs: unit
 
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +98,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
 
       - name: Download system pod
         uses: actions/download-artifact@v4

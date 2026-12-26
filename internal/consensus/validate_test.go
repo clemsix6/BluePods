@@ -309,7 +309,7 @@ func TestValidateFeeSummary_Correct(t *testing.T) {
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
 	// Build a fee-test ATX with gas_coin and max_gas
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	maxGas := uint64(500)
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, maxGas, []uint16{0})
@@ -345,7 +345,7 @@ func TestValidateFeeSummary_WrongTotalFees(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 
@@ -383,7 +383,7 @@ func TestValidateFeeSummary_WrongBurned(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 
@@ -420,7 +420,7 @@ func TestValidateFeeSummary_WrongEpoch(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 
@@ -479,7 +479,7 @@ func TestValidateFeeSummary_NoSummaryWithTxs(t *testing.T) {
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
 	// Vertex with transactions but no fee summary
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 
@@ -529,7 +529,7 @@ func TestValidateFeeSummary_TxWithoutGasCoinSkipped(t *testing.T) {
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
 	// One ATX with gas_coin, one without
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxWithGas := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 	atxWithoutGas := buildTestATX(t, "no_gas_func", nil, nil, 0)

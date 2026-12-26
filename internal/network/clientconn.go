@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ const (
 	// maxClientStreamsPerIP caps concurrent in-flight request streams per IP.
 	maxClientStreamsPerIP = 64
 
-	// maxClientPendingBytesPerIP caps the unprocessed request bytes per IP.
+	// maxClientPendingBytesPerIP caps the memory the requests of one IP may hold.
 	maxClientPendingBytesPerIP = 8 << 20 // 8 MB
 
 	// clientRateBurst is the token-bucket burst size per IP.
@@ -27,6 +28,9 @@ const (
 
 	// clientRatePerSecond is the steady-state request rate per IP.
 	clientRatePerSecond = 32
+
+	// clientRefillTime is how long an empty allowance takes to be whole again.
+	clientRefillTime = clientRateBurst * time.Second / clientRatePerSecond
 
 	// clientIdleTimeout closes an ephemeral connection after this much silence.
 	clientIdleTimeout = 20 * time.Second
@@ -47,15 +51,16 @@ func (e *ResourceLimitError) Error() string {
 type ipScope struct {
 	conns        int       // conns is the number of live connections from this IP
 	streams      int       // streams is the number of in-flight request streams
-	pendingBytes int       // pendingBytes is unprocessed request bytes in flight
+	pendingBytes int       // pendingBytes is the memory held by requests in flight
 	tokens       float64   // tokens is the current token-bucket allowance
 	lastRefill   time.Time // lastRefill is when tokens were last replenished
 }
 
 // clientGate enforces per-IP ingress limits for ephemeral client connections.
 type clientGate struct {
-	mu     sync.Mutex          // mu protects the scopes map
-	scopes map[string]*ipScope // scopes maps source IP to its live usage
+	mu      sync.Mutex          // mu protects the other fields
+	scopes  map[string]*ipScope // scopes maps source IP to its live usage
+	sweptAt time.Time           // sweptAt is when the scopes nothing depends on were last dropped
 }
 
 // newClientGate creates a per-IP ingress gate.
@@ -67,11 +72,32 @@ func newClientGate() *clientGate {
 func (g *clientGate) scopeFor(ip string) *ipScope {
 	s := g.scopes[ip]
 	if s == nil {
-		s = &ipScope{tokens: clientRateBurst, lastRefill: time.Now()}
+		now := time.Now()
+		g.sweep(now)
+
+		s = &ipScope{tokens: clientRateBurst, lastRefill: now}
 		g.scopes[ip] = s
 	}
 
 	return s
+}
+
+// sweep drops the scopes that say nothing a fresh one would not: nothing is open from
+// the IP, and its allowance is whole. Dropping one as soon as nothing is open would give
+// its whole allowance back to a client that reconnects for each request. Going through
+// them all once per refill time is enough to keep only the recent ones. Caller holds mu.
+func (g *clientGate) sweep(now time.Time) {
+	if now.Sub(g.sweptAt) < clientRefillTime {
+		return
+	}
+	g.sweptAt = now
+
+	for ip, s := range g.scopes {
+		s.refill(now)
+		if s.conns <= 0 && s.streams <= 0 && s.tokens >= clientRateBurst {
+			delete(g.scopes, ip)
+		}
+	}
 }
 
 // admitConn reserves a connection slot for an IP.
@@ -90,25 +116,22 @@ func (g *clientGate) admitConn(ip string) error {
 	return nil
 }
 
-// releaseConn frees a connection slot and drops the scope when fully idle.
+// releaseConn frees a connection slot.
 func (g *clientGate) releaseConn(ip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	s := g.scopes[ip]
-	if s == nil {
-		return
-	}
-
-	s.conns--
-	if s.conns <= 0 && s.streams <= 0 && s.pendingBytes <= 0 {
-		delete(g.scopes, ip)
+	if s := g.scopes[ip]; s != nil {
+		s.conns--
 	}
 }
 
-// admitStream reserves a stream slot plus its pending-byte budget for an IP and
-// consumes one rate-limiter token. It returns a typed ResourceLimitError when
-// any cap or the rate limit is exceeded, before any handler work runs.
+// admitStream reserves a stream slot for an IP, for a request announcing size bytes,
+// and consumes one rate-limiter token. It returns a typed ResourceLimitError when a cap
+// or the rate limit is exceeded, or when the request could never fit in the byte budget.
+//
+// The announced bytes are not counted: four bytes would otherwise fill the budget every
+// client behind the same IP shares. reserveBytes counts those the request really holds.
 func (g *clientGate) admitStream(ip string, size int) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -119,49 +142,57 @@ func (g *clientGate) admitStream(ip string, size int) error {
 		return &ResourceLimitError{Resource: "streams-per-ip"}
 	}
 
-	if s.pendingBytes+size > maxClientPendingBytesPerIP {
+	if size > maxClientPendingBytesPerIP {
 		return &ResourceLimitError{Resource: "pending-bytes-per-ip"}
 	}
 
-	if !g.takeToken(s) {
+	if !s.takeToken() {
 		return &ResourceLimitError{Resource: "rate-limit-per-ip"}
 	}
 
 	s.streams++
+
+	return nil
+}
+
+// reserveBytes counts size more bytes held by a request of an IP. It returns a typed
+// ResourceLimitError when they exceed the IP's budget.
+func (g *clientGate) reserveBytes(ip string, size int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	s := g.scopeFor(ip)
+	if s.pendingBytes+size > maxClientPendingBytesPerIP {
+		return &ResourceLimitError{Resource: "pending-bytes-per-ip"}
+	}
+
 	s.pendingBytes += size
 
 	return nil
 }
 
-// releaseStream frees a stream slot and its pending-byte budget for an IP.
-func (g *clientGate) releaseStream(ip string, size int) {
+// releaseStream frees the stream slot of a request and the bytes it had reserved.
+func (g *clientGate) releaseStream(ip string, reserved int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	s := g.scopes[ip]
-	if s == nil {
-		return
-	}
-
-	s.streams--
-	s.pendingBytes -= size
-
-	if s.pendingBytes < 0 {
-		s.pendingBytes = 0
+	if s := g.scopes[ip]; s != nil {
+		s.streams--
+		s.pendingBytes -= reserved
 	}
 }
 
-// takeToken refills the bucket by elapsed time and consumes one token.
-// It returns false when the bucket is empty. Caller holds mu.
-func (g *clientGate) takeToken(s *ipScope) bool {
-	now := time.Now()
+// refill replenishes the token bucket for the time elapsed since the last refill.
+func (s *ipScope) refill(now time.Time) {
 	elapsed := now.Sub(s.lastRefill).Seconds()
 	s.lastRefill = now
+	s.tokens = min(s.tokens+elapsed*clientRatePerSecond, clientRateBurst)
+}
 
-	s.tokens += elapsed * clientRatePerSecond
-	if s.tokens > clientRateBurst {
-		s.tokens = clientRateBurst
-	}
+// takeToken refills the bucket and consumes one token. It returns false when the bucket
+// is empty.
+func (s *ipScope) takeToken() bool {
+	s.refill(time.Now())
 
 	if s.tokens < 1 {
 		return false
@@ -202,23 +233,40 @@ func (n *Node) handleClientConn(conn *quic.Conn) {
 	}
 }
 
-// serveClientStream reads one request, enforces the per-IP gates, dispatches it
-// through the request handler, and writes the response.
+// serveClientStream passes a request through the per-IP gates, reads it, dispatches it
+// through the request handler, and writes the response. A request is refused as soon as
+// a gate says so, whatever is left to read of it.
 func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
-	defer stream.Close()
+	defer releaseStream(stream)
 
 	stream.SetReadDeadline(time.Now().Add(clientIdleTimeout))
 
-	data, err := readMessage(stream)
+	length, err := readLength(stream)
 	if err != nil {
 		return
 	}
 
-	if err := n.clientGate.admitStream(ip, len(data)); err != nil {
+	if err := n.clientGate.admitStream(ip, length); err != nil {
 		logger.Debug("client request rejected", "ip", ip, "reason", err)
 		return
 	}
-	defer n.clientGate.releaseStream(ip, len(data))
+
+	reserved := 0
+	defer func() { n.clientGate.releaseStream(ip, reserved) }()
+
+	data, err := readPayload(stream, length, func(size int) error {
+		if err := n.clientGate.reserveBytes(ip, size); err != nil {
+			return err
+		}
+
+		reserved += size
+
+		return nil
+	})
+	if err != nil {
+		logger.Debug("client request abandoned", "ip", ip, "reason", err)
+		return
+	}
 
 	response, err := n.callOnRequest(nil, data)
 	if err != nil {
@@ -229,12 +277,26 @@ func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
 	writeMessage(stream, response)
 }
 
-// clientIP extracts the IP portion of a network address for per-IP accounting.
+// ipv6ClientPrefix is the length of the prefix an IPv6 client is counted by: the
+// smallest one a network is given (RFC 6177), within which it picks its addresses freely.
+const ipv6ClientPrefix = 64
+
+// clientIP returns what a client is counted by: its address in IPv4, its prefix in IPv6.
 func clientIP(addr net.Addr) string {
-	host, _, err := net.SplitHostPort(addr.String())
+	client, err := netip.ParseAddrPort(addr.String())
 	if err != nil {
 		return addr.String()
 	}
 
-	return host
+	ip := client.Addr().Unmap()
+	if ip.Is4() {
+		return ip.String()
+	}
+
+	prefix, err := ip.WithZone("").Prefix(ipv6ClientPrefix)
+	if err != nil {
+		return ip.String()
+	}
+
+	return prefix.String()
 }

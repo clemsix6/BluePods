@@ -20,7 +20,7 @@ import (
 //     from a peer. That is FOREIGN state, and adopting it is exactly what the
 //     checkpoint gate exists to police (see checkpoint.go): the source must not
 //     be allowed to supply both the state and the authority that judges it.
-//     runValidator, performSync, verifySyncedState — unchanged.
+//     runJoin, performSync, verifySyncedState — unchanged.
 //
 //   - ADOPTED STATE (consensus.HasAdoptedState): the node already owns the
 //     committed history in this directory, either because it originated it
@@ -80,14 +80,13 @@ func (n *Node) runResume() error {
 
 	// The mesh is rebuilt from the restored validator set's own addresses. No
 	// registration is submitted: this node is already a committed member, and
-	// re-registering would announce a membership change that never happened.
+	// re-registering would announce a membership change that never happened. A
+	// listener is not a member, and never registers.
 	n.connectToExistingValidators()
 
 	n.snapManager = sync.NewSnapshotManager(n.storage, n.dag)
 	n.snapManager.SetDomainExporter(n.state)
 	n.snapManager.Start()
-
-	go n.processCommitted()
 
 	events.NodeResumed(n.dag.LastCommittedRound())
 	events.NodeReady(n.dag.LastCommittedRound())

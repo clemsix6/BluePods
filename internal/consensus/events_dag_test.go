@@ -1,12 +1,12 @@
 package consensus
 
 import (
-	"bytes"
 	"encoding/hex"
 	"testing"
 	"time"
 
 	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/types"
 )
 
@@ -16,7 +16,7 @@ import (
 
 // assertSingleVertexRejected asserts exactly one consensus.vertex.rejected event
 // was captured, naming hash and reason.
-func assertSingleVertexRejected(t *testing.T, buf *bytes.Buffer, hash Hash, reason string) {
+func assertSingleVertexRejected(t *testing.T, buf *eventstest.Buffer, hash Hash, reason string) {
 	t.Helper()
 
 	recs := eventsNamed(t, buf, events.EvVertexRejected)
@@ -38,7 +38,7 @@ func assertSingleVertexRejected(t *testing.T, buf *bytes.Buffer, hash Hash, reas
 // paths, which must emit nothing: a buffered vertex may be accepted later, and
 // a rejected-then-received pair for the same hash would corrupt journal
 // semantics.
-func assertNoVertexEvents(t *testing.T, buf *bytes.Buffer) {
+func assertNoVertexEvents(t *testing.T, buf *eventstest.Buffer) {
 	t.Helper()
 
 	if recs := eventsNamed(t, buf, events.EvVertexRejected); len(recs) != 0 {
@@ -197,7 +197,7 @@ func TestAddVertex_TerminalRejection_FeeSummary(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoin, 500, []uint16{0})
 

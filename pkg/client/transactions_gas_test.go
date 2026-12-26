@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"testing"
 
+	"BluePods/internal/consensus"
 	"BluePods/internal/types"
 )
 
@@ -58,7 +59,7 @@ func TestSplitTxCarriesOperatedCoinAsGas(t *testing.T) {
 	w := newGasTestWallet(coinID)
 
 	var recipient [32]byte
-	txBytes, _ := w.buildCoinTx(testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3)
+	txBytes, _ := w.buildCoinTx(testTerms, testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3)
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -73,7 +74,7 @@ func TestTransferTxCarriesOperatedCoinAsGas(t *testing.T) {
 
 	var recipient [32]byte
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
-	txBytes, _ := w.buildOpsTx(buildMutableRef(coinID, 3), coinID, op)
+	txBytes, _ := w.buildOpsTx(testTerms, buildMutableRef(coinID, 3), coinID, op)
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -88,7 +89,7 @@ func TestCreateObjectTxUsesSuppliedGasCoin(t *testing.T) {
 	gasCoin[0] = 0x33
 
 	args := encodeCreateObjectArgs(w.Pubkey(), 5, []byte("meta"))
-	txBytes, _ := w.buildObjectTx(testPod(), "create_object", args, []uint16{5}, nil, gasCoin)
+	txBytes, _ := w.buildObjectTx(testTerms, testPod(), "create_object", args, []uint16{5}, nil, gasCoin)
 
 	assertGasCoinTx(t, txBytes, gasCoin)
 }
@@ -98,4 +99,21 @@ func testPod() [32]byte {
 	var pod [32]byte
 	copy(pod[:], []byte("system_pod_id_for_gas_testing_99"))
 	return pod
+}
+
+// TestClientBudgetIsAccepted checks what the client declares against the bounds the
+// network enforces, for a paid call and for a validator's free departure: a budget out
+// of bounds is refused at commit whoever pays.
+func TestClientBudgetIsAccepted(t *testing.T) {
+	w := newGasTestWallet([32]byte{0x11})
+	params := consensus.DefaultFeeParams()
+
+	paid, _ := w.buildCoinTx(testTerms, [32]byte{1}, "split", nil, []uint16{0}, [32]byte{0x11}, 3)
+	departure, _ := buildSignedTx(w.privKey, testTerms, [32]byte{1}, "deregister_validator", nil, nil, nil, nil)
+
+	for name, txBytes := range map[string][]byte{"split": paid, "departure": departure} {
+		if budget := types.GetRootAsTransaction(txBytes, 0).MaxGas(); budget < params.MinGas || budget > params.MaxGas {
+			t.Errorf("%s declares max_gas %d, the network accepts %d to %d", name, budget, params.MinGas, params.MaxGas)
+		}
+	}
 }

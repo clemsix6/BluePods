@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"math"
 
 	"BluePods/internal/index"
 	"BluePods/pkg/client"
@@ -52,6 +53,12 @@ func cmdObjectCreate(e *env, args []string) error {
 		return fmt.Errorf("--replication must be > 0 for a replicated object")
 	}
 
+	// The flag is wider than the field: a larger value would be cut down to another
+	// one, and the object created with far fewer holders than asked.
+	if *replication > math.MaxUint16 {
+		return fmt.Errorf("--replication must be at most %d", uint16(math.MaxUint16))
+	}
+
 	gasCoin, err := parseHash(*gasCoinHex)
 	if err != nil {
 		return fmt.Errorf("parse --gas-coin:\n%w", err)
@@ -67,8 +74,8 @@ func cmdObjectCreate(e *env, args []string) error {
 		return err
 	}
 
-	objectID, _, err := w.CreateObject(cli, uint16(*replication), []byte(*content), gasCoin)
-	if err != nil {
+	objectID, hash, err := w.CreateObject(cli, uint16(*replication), []byte(*content), gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("create object:\n%w", err)
 	}
 
@@ -102,6 +109,7 @@ func cmdObjectShow(e *env, args []string) error {
 	fmt.Printf("owner:       %s\n", hex.EncodeToString(obj.Owner[:]))
 	fmt.Printf("version:     %d\n", obj.Version)
 	fmt.Printf("replication: %d\n", obj.Replication)
+	fmt.Printf("kind:        %s\n", obj.Kind)
 	fmt.Printf("content:     %s\n", string(decodeObjectContent(obj.Content)))
 
 	return nil
@@ -135,7 +143,8 @@ func cmdObjectSet(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.SetObject(cli, id, []byte(args[1]), gasCoin); err != nil {
+	hash, err := w.SetObject(cli, id, []byte(args[1]), gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("set object:\n%w", err)
 	}
 
@@ -176,7 +185,8 @@ func cmdObjectTransfer(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.TransferObject(cli, id, recipient, gasCoin); err != nil {
+	hash, err := w.TransferObject(cli, id, recipient, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("transfer object:\n%w", err)
 	}
 
@@ -219,7 +229,8 @@ func cmdObjectReparent(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.Reparent(cli, id, newParent, gasCoin); err != nil {
+	hash, err := w.Reparent(cli, id, newParent, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("reparent object:\n%w", err)
 	}
 
@@ -257,7 +268,8 @@ func cmdObjectDelete(e *env, args []string) error {
 		return err
 	}
 
-	if _, err := w.DeleteObject(cli, id, gasCoin); err != nil {
+	hash, err := w.DeleteObject(cli, id, gasCoin)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("delete object:\n%w", err)
 	}
 

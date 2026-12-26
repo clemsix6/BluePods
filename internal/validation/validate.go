@@ -69,10 +69,6 @@ func ValidateTx(data []byte) (retErr error) {
 		return err
 	}
 
-	if err := validateObjectRefs(tx); err != nil {
-		return err
-	}
-
 	if err := validateHash(tx); err != nil {
 		return err
 	}
@@ -107,13 +103,19 @@ func validateFieldSizes(tx *types.Transaction) error {
 	return nil
 }
 
-// ValidateShape enforces the shape rules a declared-operation transaction must
-// satisfy WHEREVER it is seen. It is the single gate two sites run: client
+// ValidateShape enforces the shape rules a transaction must satisfy WHEREVER it is
+// seen. It is the single gate two sites run: client
 // ingress, before a submission is wrapped and gossiped, and the commit path,
 // on every node, for every transaction a vertex carries. Ingress alone binds
 // only polite clients — a byzantine producer includes what it likes and a
 // forged submission arrives wrapped in an ATX — so a rule that costs value
 // when broken has to be re-checked where every node agrees.
+//
+// Neither the sender nor the sponsor is a key anyone can sign for.
+//
+// The references are bounded, well-formed and unique, each by an ID or by a domain
+// name but never both: each one costs every node a lookup, and a repeated one would
+// make "the object this reference names" ambiguous for every rule built on it.
 //
 // A transaction is either declared operations or a pod call, never both: that
 // is what keeps a transaction's semantics atomic without asking non-holders to
@@ -125,9 +127,17 @@ func validateFieldSizes(tx *types.Transaction) error {
 // caps the leaf-rewriting work one transaction imposes on every node, and that
 // work is done before any fee is charged.
 //
-// A transaction that declares no operations is left alone: it is a pod call,
-// whose replication entries are exactly the objects it creates.
+// A transaction that declares no operations answers to the rules above only: it
+// is a pod call, whose replication entries are exactly the objects it creates.
 func ValidateShape(tx *types.Transaction) error {
+	if signedByNobody(tx) {
+		return fmt.Errorf("transaction is signed for a small-order key, which has no secret")
+	}
+
+	if err := validateObjectRefs(tx); err != nil {
+		return err
+	}
+
 	count := tx.OperationsLength()
 	if count == 0 {
 		return nil
@@ -143,6 +153,22 @@ func ValidateShape(tx *types.Transaction) error {
 
 	if count > maxDeclaredOps {
 		return fmt.Errorf("too many declared operations: %d (max %d)", count, maxDeclaredOps)
+	}
+
+	return nil
+}
+
+// ValidateWrapper bounds what a wrapper carries beside its transaction: at most one
+// object copy and one proof per reference. It runs where ValidateShape does and after
+// it, since that is what bounds the references. An entry repeated in the wrapper weighs
+// a few bytes while checking its signature is the most expensive thing a node does, so
+// the excess is refused before anyone looks at a proof.
+func ValidateWrapper(atx *types.AttestedTransaction) error {
+	tx := atx.Transaction(nil)
+	refs := tx.MutableRefsLength() + tx.ReadRefsLength()
+
+	if atx.ObjectsLength() > refs || atx.ProofsLength() > refs {
+		return fmt.Errorf("wrapper carries %d copies and %d proofs for %d references", atx.ObjectsLength(), atx.ProofsLength(), refs)
 	}
 
 	return nil
@@ -226,8 +252,15 @@ func checkRefDuplicates(tx *types.Transaction, mutable bool, seen map[[32]byte]b
 			tx.ReadRefs(&ref, i)
 		}
 
-		// Domain refs: check for duplicate domain names
+		// A reference names its object one way. Every reader takes the ID when there is
+		// one, so an ID beside a name would escape the uniqueness check: made-up names
+		// would hand one object to a pod several times. The signed body also leaves out
+		// an ID it reads as absent, so a relay could add one the sender never signed.
 		if len(ref.Domain()) > 0 {
+			if len(ref.IdBytes()) > 0 {
+				return fmt.Errorf("object ref in %s carries both an ID and a domain name", fieldName)
+			}
+
 			domain := string(ref.Domain())
 			if seenDomains[domain] {
 				return fmt.Errorf("duplicate domain ref: %q", domain)
@@ -272,7 +305,7 @@ func validateHash(tx *types.Transaction) error {
 }
 
 // rebuildUnsignedTx reconstructs the unsigned transaction bytes for hash verification.
-// Must match the client's BuildUnsignedTxBytesWithRefs construction order exactly.
+// Must match the client's BuildUnsignedTxBytesSponsored construction order exactly.
 func rebuildUnsignedTx(tx *types.Transaction) []byte {
 	mutableRefs := extractRefData(tx, true)
 	readRefs := extractRefData(tx, false)
@@ -288,7 +321,7 @@ func rebuildUnsignedTx(tx *types.Transaction) []byte {
 		tx.GasCoinBytes(),
 		mutableRefs,
 		readRefs,
-		genesis.Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()},
+		genesis.ExtractTerms(tx),
 		tx.DeletedObjectsBytes(),
 		genesis.ExtractOperations(tx),
 	)

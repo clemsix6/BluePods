@@ -13,6 +13,7 @@ import (
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
+	"BluePods/internal/sync"
 	"BluePods/internal/types"
 	"BluePods/internal/validation"
 )
@@ -27,8 +28,8 @@ const (
 )
 
 // handleClientMessage routes a tagged client message to its handler.
-// It is invoked for any request whose first byte is a client tag (>= 0x04),
-// from both ephemeral client connections and mesh peers (inter-node GetObject).
+// It is invoked for any request whose first byte is a client request tag, from
+// both ephemeral client connections and mesh peers.
 func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	tag, err := network.MessageTag(data)
 	if err != nil {
@@ -64,6 +65,8 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 		return n.handleGetAncestors(data)
 	case network.MsgTagGetValidatorTree:
 		return n.handleGetValidatorTree(data)
+	case network.MsgTagGetSnapshot:
+		return n.handleGetSnapshot()
 	case network.MsgTagStateFingerprint:
 		return n.handleStateFingerprint()
 	case network.MsgTagTestControl:
@@ -71,6 +74,15 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unhandled client message tag: 0x%02x", tag)
 	}
+}
+
+// handleGetSnapshot answers with the latest state snapshot this node serves.
+func (n *Node) handleGetSnapshot() ([]byte, error) {
+	if n.snapManager == nil {
+		return nil, fmt.Errorf("no snapshot manager")
+	}
+
+	return sync.HandleSnapshotRequest(n.snapManager)
 }
 
 // handleSubmitTx answers a submission request. The body is either a raw
@@ -164,7 +176,8 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
-// ValidateShape refusal — so every seam calling innerTx labels the same way.
+// ValidateShape or ValidateWrapper refusal — so every seam calling innerTx labels
+// the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -185,6 +198,10 @@ func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 
 	if err := validation.ValidateShape(tx); err != nil {
 		return nil, "malformed_shape", fmt.Errorf("attested transaction shape rejected:\n%w", err)
+	}
+
+	if err := validation.ValidateWrapper(parsed); err != nil {
+		return nil, "malformed_shape", fmt.Errorf("attested transaction wrapper rejected:\n%w", err)
 	}
 
 	return tx, "", nil
@@ -349,7 +366,7 @@ func encodeObjectResp(data []byte) []byte {
 // the persistent QUIC mesh. It asks each holder for the object locally (the
 // remote handler returns not-found rather than re-routing), preventing cascades.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.rendezvous == nil || n.dag == nil {
+	if n.dag == nil {
 		return nil
 	}
 
@@ -357,7 +374,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
 
-	for _, holder := range n.rendezvous.ComputeHolders(id, objectFetchProbeHolders) {
+	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
 		if holder == own {
 			continue
 		}
@@ -526,7 +543,7 @@ func (n *Node) buildFaucetTx(req *network.FaucetRequest) []byte {
 	reserveCoinID := genesis.GenesisCoinID(owner)
 	version := n.pickReserveVersion(n.reserveCoinVersion(reserveCoinID))
 
-	return genesis.BuildSplitTx(n.cfg.PrivateKey, n.systemPod, reserveCoinID, version, req.Pubkey, req.Amount)
+	return genesis.BuildSplitTx(n.cfg.PrivateKey, n.systemPod, reserveCoinID, version, req.Pubkey, req.Amount, genesis.NewTerms(n.dag.Epoch()))
 }
 
 // pickReserveVersion returns the reserve-coin version the next faucet split must

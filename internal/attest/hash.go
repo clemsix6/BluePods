@@ -4,30 +4,31 @@ import (
 	"encoding/binary"
 
 	"github.com/zeebo/blake3"
+
+	"BluePods/internal/types"
 )
 
-// ComputeObjectHash returns the canonical attestation hash for an object.
-// It is BLAKE3(content || version_u64_BE || owner), where content is the
-// object's content bytes (not the full FlatBuffer object bytes) and owner is the
-// object's owner public key. Binding the owner makes the quorum proof cover who
-// the holders attest the object belongs to: a proof collected for one owner no
-// longer verifies once the owner is rewritten, so a submitter cannot present a
-// legitimately-attested object under a forged owner. The owner is the only
-// variable-length trailer and the version is fixed 8 bytes, so the message
-// parses unambiguously. Signer and verifier must both call this so they always
-// agree on the message being signed.
-func ComputeObjectHash(content []byte, version uint64, owner []byte) [32]byte {
-	hasher := blake3.New()
-	hasher.Write(content)
+// ComputeObjectHash returns the message a holder signs to attest an object, and
+// the one a quorum proof is verified against. It covers every field of the
+// object: anything left out could be rewritten in the copy a transaction carries
+// without invalidating the proof, and that copy is what pods execute on. Binding
+// the identity stops a proof collected for one object from vouching for another.
+//
+// Every variable-length field is preceded by its length, so two different objects
+// never produce the same message. Signers and verifiers must all call this
+// function, on the object itself, so none of them can leave a field out.
+func ComputeObjectHash(obj *types.Object) [32]byte {
+	var msg []byte
 
-	var versionBytes [8]byte
-	binary.BigEndian.PutUint64(versionBytes[:], version)
-	hasher.Write(versionBytes[:])
+	for _, field := range [][]byte{obj.IdBytes(), obj.OwnerBytes(), obj.ContentBytes()} {
+		msg = binary.BigEndian.AppendUint32(msg, uint32(len(field)))
+		msg = append(msg, field...)
+	}
 
-	hasher.Write(owner)
+	msg = binary.BigEndian.AppendUint64(msg, obj.Version())
+	msg = binary.BigEndian.AppendUint16(msg, obj.Replication())
+	msg = binary.BigEndian.AppendUint64(msg, obj.Fees())
+	msg = append(msg, obj.ParentKind(), byte(obj.Kind()))
 
-	var hash [32]byte
-	hasher.Sum(hash[:0])
-
-	return hash
+	return blake3.Sum256(msg)
 }

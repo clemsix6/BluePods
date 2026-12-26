@@ -17,24 +17,19 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 	}
 
 	n.blsKey = blsKey
-	n.rendezvous = aggregation.NewRendezvous(validators)
 
 	// Initialize epoch holders and set epoch transition callback
 	if n.dag != nil {
 		n.dag.InitEpochHolders()
 
 		n.dag.OnEpochTransition(func(epoch uint64) {
-			// Rebuild Rendezvous with the new epoch holders
-			epochHolders := n.dag.EpochHolders()
-			n.rendezvous = aggregation.NewRendezvous(epochHolders)
-
-			logger.Info("rendezvous rebuilt for epoch",
+			logger.Info("holders changed for epoch",
 				"epoch", epoch,
-				"holders", epochHolders.Len(),
+				"holders", n.dag.EpochHoldersCount(),
 			)
 
 			// Background scan for object redistribution
-			go n.scanObjectsForEpoch()
+			n.scans.Go(n.scanObjectsForEpoch)
 		})
 	}
 
@@ -90,11 +85,11 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 
 	// Eager signing: at execution, a holder signs the persisted version and
 	// stores it durably next to the object so attestation requests are pure reads.
-	n.state.SetObjectSigner(func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte) {
-		hash := attest.ComputeObjectHash(content, version, owner)
+	n.state.SetObjectSigner(func(id [32]byte, obj *types.Object) {
+		hash := attest.ComputeObjectHash(obj)
 		sig := n.blsKey.Sign(hash[:])
 
-		if err := aggregation.PutObjectSig(n.storage, id, version, sig); err != nil {
+		if err := aggregation.PutObjectSig(n.storage, id, obj.Version(), sig); err != nil {
 			logger.Warn("store object signature failed", "id_prefix", id[:4], "error", err)
 		}
 	})
@@ -124,19 +119,14 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 // initFeeSystem configures protocol-level fee deduction and storage deposits.
 // The parameters themselves are already wired into consensus at construction
 // (committedStateOpts): what this adds is the coin store and the holder
-// computation, which only exist once the rendezvous does. Both sides read the
+// computation, which only exist once the DAG does. Both sides read the
 // SAME parameters — a second allocation here would let the deposit stamped on a
 // created object and the fee debited for it drift under any future change.
 func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
 	feeParams := n.feeParams()
 
-	// Build holder computation closure for replication ratio
-	computeHolders := func(objectID [32]byte, replication int) []consensus.Hash {
-		return n.rendezvous.ComputeHolders(objectID, replication)
-	}
-
 	// Wire into DAG for fee deduction at commit
-	n.dag.SetFeeSystem(n.state, feeParams, computeHolders)
+	n.dag.SetFeeSystem(n.state, feeParams, n.holdersOf)
 
 	// Wire into state for storage deposits on object creation/deletion
 	n.state.SetStorageFees(
@@ -146,10 +136,21 @@ func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
 		validators.Len(),
 	)
 
+	// Wire into state for the instructions a declared gas budget buys
+	n.state.SetInstructionsPerGas(feeParams.InstructionsPerGas)
+
 	// Bind the storage-deposit formula to the SAME live validator set consensus
 	// reads, so the deposit stamped on a created object always equals the storage
 	// fee debited at commit, across both validator-set growth and shrinkage.
 	n.state.SetValidatorCount(validators.Len)
+}
+
+// holdersOf returns the validators that hold an object. Fees depend on it, so it
+// reads the set frozen for the epoch, the one every node shares: the live set
+// already counts whoever registered since, and a node that restarted or joined in
+// between would charge other amounts than the rest of the network.
+func (n *Node) holdersOf(objectID [32]byte, replication int) []consensus.Hash {
+	return aggregation.NewRendezvous(n.dag.EpochHolders()).ComputeHolders(objectID, replication)
 }
 
 // buildIsHolder creates a closure that checks if this node is a holder for an object.
@@ -160,7 +161,7 @@ func (n *Node) buildIsHolder(myPubkey consensus.Hash) func(objectID [32]byte, re
 			return true
 		}
 
-		holders := n.rendezvous.ComputeHolders(objectID, int(replication))
+		holders := n.holdersOf(objectID, int(replication))
 		for _, h := range holders {
 			if h == myPubkey {
 				return true
@@ -185,15 +186,15 @@ func (n *Node) scanObjectsForEpoch() {
 
 	// Fetch objects we should hold but don't have, over the QUIC mesh.
 	for _, id := range result.NeedFetch {
-		go func(objectID [32]byte) {
-			data := n.fetchObjectFromHolder(objectID)
+		n.scans.Go(func() {
+			data := n.fetchObjectFromHolder(id)
 			if data == nil {
-				logger.Debug("epoch scan: fetch failed", "id_prefix", objectID[:4])
+				logger.Debug("epoch scan: fetch failed", "id_prefix", id[:4])
 				return
 			}
 
 			n.state.SetObject(data)
-		}(id)
+		})
 	}
 
 	// Objects to drop are handled lazily (not deleted immediately)

@@ -72,24 +72,6 @@ type indexer interface {
 	RootAt(round uint64) (root [32]byte, ok bool)
 }
 
-// SetIndexer wires the verifiable-index manager after construction. It is a
-// TEST-ONLY seam: package tests inject recording fakes and hand-built managers
-// into a DAG whose loops they control, which no construction option can do.
-// Production wires the index through WithIndexer instead — writing d.indexer
-// once the commit and production goroutines are already running publishes it
-// with no happens-before edge, and skips the construction backfill below, so
-// every root the loop records until the wire lands is computed over empty
-// trees.
-//
-// idx must never be a nil-typed concrete pointer (e.g. a nil *index.Manager)
-// wrapped in the interface: `d.indexer != nil` is a check on the interface
-// value, and an interface holding a nil concrete pointer is itself non-nil, so
-// every nil-guarded feed site would call through to a nil receiver and panic.
-// Only omitting the call at all leaves indexer correctly unset.
-func (d *DAG) SetIndexer(idx indexer) {
-	d.indexer = idx
-}
-
 // backfillIndex rebuilds the wired index from this DAG's committed state and
 // anchors it at the round that state describes. New calls it after every
 // option has been applied and BEFORE the commit and production goroutines
@@ -97,10 +79,10 @@ func (d *DAG) SetIndexer(idx indexer) {
 // index's only writer at a point where no other goroutine exists yet to race
 // it. It is not the trees' only out-of-loop writer overall, though: on a
 // fresh chain, SeedGenesisLedger (dag.go) feeds the reserve coin's edge into
-// the same trees while the commit loop is already running, and is ordered
-// against it not by construction timing but by holding d.commitMu for that
-// write — the same lock the commit loop's own writes serialize under (see
-// Manager's field comment in manager.go for both out-of-loop writers).
+// the same trees after New has returned. It holds d.commitMu for that write, the
+// lock the commit loop's own writes serialize under, so it is safe whether or not
+// that loop has started (see Manager's field comment in manager.go for both
+// out-of-loop writers).
 //
 // It covers all three boot paths uniformly, because each one installs its
 // committed state through options that ran above: a restart resumes the

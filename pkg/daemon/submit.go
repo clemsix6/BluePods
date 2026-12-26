@@ -86,7 +86,7 @@ func (d *Daemon) BuildATX(rawTx []byte, results []attestationResult) []byte {
 
 	objOffsets := make([]flatbuffers.UOffsetT, len(results))
 	for i := range results {
-		objOffsets[i] = rebuildObject(builder, results[i].ObjectData)
+		objOffsets[i] = types.GetRootAsObject(results[i].ObjectData, 0).UnPack().Pack(builder)
 	}
 
 	types.AttestedTransactionStartObjectsVector(builder, len(objOffsets))
@@ -116,25 +116,6 @@ func (d *Daemon) BuildATX(rawTx []byte, results []attestationResult) []byte {
 	builder.Finish(atxOffset)
 
 	return builder.FinishedBytes()
-}
-
-// rebuildObject copies an Object FlatBuffer into the builder.
-func rebuildObject(builder *flatbuffers.Builder, objData []byte) flatbuffers.UOffsetT {
-	obj := types.GetRootAsObject(objData, 0)
-
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version())
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-
-	return types.ObjectEnd(builder)
 }
 
 // buildProof builds a QuorumProof from a collected attestation result.

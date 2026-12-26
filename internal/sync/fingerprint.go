@@ -7,6 +7,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/logger"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 )
@@ -54,6 +55,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	hashEpochCounters(hasher, cut.CurrentEpoch, cut.IssuanceRateMicro)
 	hashSingletons(hasher, singletons)
 	hashSupplyTerms(hasher, cut.TotalSupply, cut.CoinsTotal, cut.EpochFees)
+	hashCommittedTxs(hasher, cut.DBSnapshot)
 
 	var checksum [32]byte
 	hasher.Sum(checksum[:0])
@@ -69,10 +71,21 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	}
 }
 
+// hashCommittedTxs folds in the transactions the node remembers having processed:
+// two nodes that differ here agree today and fork on the next replay.
+func hashCommittedTxs(hasher *blake3.Hasher, snap *storage.Snapshot) {
+	hashes, err := consensus.CommittedTxs(snap)
+	if err != nil {
+		logger.Error("fingerprint: read committed transactions", "error", err)
+	}
+
+	_, _ = hasher.Write(hashes)
+}
+
 // collectSingletons reads the full bytes of every singleton (replication == 0)
 // object from the cut's storage snapshot, sorted by ID. Tracker entries decide
-// which IDs are singletons; the snapshot is scanned once, skipping consensus
-// keys, to recover their stored bytes.
+// which IDs are singletons; the objects are scanned once to recover their stored
+// bytes.
 func collectSingletons(snap *storage.Snapshot, entries []consensus.ObjectTrackerEntry) []singletonEntry {
 	singletonIDs := make(map[[32]byte]bool, len(entries))
 	for _, e := range entries {
@@ -83,22 +96,10 @@ func collectSingletons(snap *storage.Snapshot, entries []consensus.ObjectTracker
 
 	var out []singletonEntry
 
-	_ = snap.Iterate(func(key, value []byte) error {
-		if len(key) != objectKeySize || isConsensusKey(key) {
-			return nil
+	_ = state.IterateObjects(snap, func(id [32]byte, data []byte) error {
+		if singletonIDs[id] {
+			out = append(out, singletonEntry{id: id, data: bytes.Clone(data)})
 		}
-
-		var id [32]byte
-		copy(id[:], key)
-
-		if !singletonIDs[id] {
-			return nil
-		}
-
-		data := make([]byte, len(value))
-		copy(data, value)
-
-		out = append(out, singletonEntry{id: id, data: data})
 
 		return nil
 	})

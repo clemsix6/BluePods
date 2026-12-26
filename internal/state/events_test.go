@@ -1,7 +1,6 @@
 package state
 
 import (
-	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
@@ -9,14 +8,16 @@ import (
 	"testing"
 
 	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
+	"BluePods/internal/types"
 )
 
 // captureEvents swaps the default slog logger for a JSON handler writing into a
 // fresh buffer, restoring the previous default on test cleanup.
-func captureEvents(t *testing.T) *bytes.Buffer {
+func captureEvents(t *testing.T) *eventstest.Buffer {
 	t.Helper()
 
-	var buf bytes.Buffer
+	var buf eventstest.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
@@ -26,7 +27,7 @@ func captureEvents(t *testing.T) *bytes.Buffer {
 
 // eventsNamed decodes one JSON object per captured line and returns those whose
 // reserved events.Key attribute equals name, in emission order.
-func eventsNamed(t *testing.T, buf *bytes.Buffer, name string) []map[string]any {
+func eventsNamed(t *testing.T, buf *eventstest.Buffer, name string) []map[string]any {
 	t.Helper()
 
 	var out []map[string]any
@@ -158,7 +159,8 @@ func TestApplyUpdatedObjects_EmitsObjectUpdated(t *testing.T) {
 	txHash := Hash{0xDD}
 	output := buildPodOutputWithUpdated(objID, 3, []byte("new content"))
 
-	s.applyUpdatedObjects(output, txHash)
+	input := types.GetRootAsObject(buildTestObject(objID, 3, []byte("old content")), 0)
+	s.applyUpdatedObjects(output, txHash, []*types.Object{input})
 
 	recs := eventsNamed(t, buf, events.EvObjectUpdated)
 	if len(recs) != 1 {

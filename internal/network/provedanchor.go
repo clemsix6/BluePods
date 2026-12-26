@@ -14,9 +14,9 @@ const provedAnchorSize = 1 + 8 + 5*32
 // FrontierRound is the committed round IndexRoot is anchored at and is
 // meaningful only when Anchored: verification runs by matching IndexRoot
 // against a GetIndexAnchor bundle, which exists only for a root some committed
-// frontier recorded. Anchored=false means the serving node's index currently
-// sits between a mutation and the commit that will record it — the answer is a
-// live unproven read and the client retries for a provable one.
+// frontier recorded. Anchored=false means the serving node has recorded no
+// committed round since it built its index — the answer is a live unproven read
+// and the client retries for a provable one.
 type ProvedIndexAnchor struct {
 	Anchored      bool     // Anchored reports whether IndexRoot is the root recorded at FrontierRound
 	FrontierRound uint64   // FrontierRound is the committed round IndexRoot anchors, when Anchored
