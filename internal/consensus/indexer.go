@@ -72,24 +72,6 @@ type indexer interface {
 	RootAt(round uint64) (root [32]byte, ok bool)
 }
 
-// SetIndexer wires the verifiable-index manager after construction. It is a
-// TEST-ONLY seam: package tests inject recording fakes and hand-built managers
-// into a DAG whose loops they control, which no construction option can do.
-// Production wires the index through WithIndexer instead — writing d.indexer
-// once the commit and production goroutines are already running publishes it
-// with no happens-before edge, and skips the construction backfill below, so
-// every root the loop records until the wire lands is computed over empty
-// trees.
-//
-// idx must never be a nil-typed concrete pointer (e.g. a nil *index.Manager)
-// wrapped in the interface: `d.indexer != nil` is a check on the interface
-// value, and an interface holding a nil concrete pointer is itself non-nil, so
-// every nil-guarded feed site would call through to a nil receiver and panic.
-// Only omitting the call at all leaves indexer correctly unset.
-func (d *DAG) SetIndexer(idx indexer) {
-	d.indexer = idx
-}
-
 // backfillIndex rebuilds the wired index from this DAG's committed state and
 // anchors it at the round that state describes. New calls it after every
 // option has been applied and BEFORE the commit and production goroutines
