@@ -73,6 +73,7 @@ func (w *Window) Learn(hash consensus.Hash, outcome consensus.Outcome, doubt Dou
 
 	tx.learn(outcome, doubt, holders)
 	w.replace(&tx)
+	w.draft.addOutcome(&tx)
 	w.trim(w.decided)
 }
 

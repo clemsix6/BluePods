@@ -21,14 +21,21 @@ const (
 
 // Config holds the bounds of a window.
 type Config struct {
-	Rounds      int // Rounds is the number of rounds held at most
-	Bytes       int // Bytes is the memory the rounds and transactions may take
-	Submissions int // Submissions is the number of undecided transactions held at most
+	Rounds      int                        // Rounds is the number of rounds held at most
+	Bytes       int                        // Bytes is the memory the rounds and transactions may take
+	Submissions int                        // Submissions is the number of undecided transactions held at most
+	Buffer      int                        // Buffer is the memory the encoded announcements may take
+	Encode      func(*Announcement) []byte // Encode gives the message readers get; it may be nil while nothing calls Flush or Snapshot
 }
 
-// Defaults returns the bounds a node runs with.
+// Defaults returns the bounds a node runs with. Encode is left to the caller.
 func Defaults() Config {
-	return Config{Rounds: defaultRounds, Bytes: defaultBytes, Submissions: defaultSubmissions}
+	return Config{
+		Rounds:      defaultRounds,
+		Bytes:       defaultBytes,
+		Submissions: defaultSubmissions,
+		Buffer:      defaultBuffer,
+	}
 }
 
 // Window holds the recent rounds and transactions in bounded memory.
@@ -39,6 +46,9 @@ func Defaults() Config {
 type Window struct {
 	cfg Config           // cfg holds the bounds
 	now func() time.Time // now is the clock of the machine, replaced by tests
+
+	flushMu sync.Mutex // flushMu is held from taking an announcement to numbering it, and is taken before mu
+	buffer  *buffer    // buffer holds the announcements, under its own lock
 
 	mu      sync.RWMutex                 // mu guards everything below
 	ring    []*roundEntry                // ring holds the entry of round n at n modulo its length
@@ -55,6 +65,8 @@ type Window struct {
 	holders map[uint64]*epochHolders     // holders keeps the validator set of each epoch held
 	pulse   pulse                        // pulse measures the pace of the network
 	pending submissions                  // pending holds the transactions received here and not decided
+	series  series                       // series numbers the producers
+	draft   *draft                       // draft is the announcement in progress
 }
 
 // New returns an empty window.
@@ -68,6 +80,9 @@ func New(cfg Config) *Window {
 		holders: make(map[uint64]*epochHolders),
 		pulse:   newPulse(),
 		pending: newSubmissions(cfg.Submissions),
+		buffer:  newBuffer(cfg.Buffer),
+		series:  newSeries(0),
+		draft:   newDraft(),
 	}
 }
 

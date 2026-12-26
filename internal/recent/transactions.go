@@ -168,6 +168,7 @@ func (w *Window) fileTransactions(round uint64, txs []*Tx, bytes int) {
 	entry.decided = txs
 	w.busy = append(w.busy, round)
 	w.charge(entry, bytes)
+	w.draft.addTxs(txs)
 
 	for _, tx := range txs {
 		if _, known := w.index[tx.Hash]; !known {
@@ -190,6 +191,7 @@ func (w *Window) carry(tx *Tx) {
 	}
 
 	entry.carried = append(entry.carried, tx.Position)
+	w.draft.addRound(entry.Number)
 	if tx.Outcome == consensus.OutcomeRefused {
 		entry.Refused++
 	} else {

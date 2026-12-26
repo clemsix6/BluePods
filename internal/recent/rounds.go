@@ -127,33 +127,48 @@ func (w *Window) fileRound(r *consensus.DecidedRound, set *epochHolders) {
 			w.addVertex(v)
 		}
 	}
+
+	w.draft.addRound(r.Round)
 }
 
-// addVertex records a vertex, or completes the one already recorded. A correction replaces
-// the slice, since readers may hold it.
+// addVertex records a vertex, or completes the one already recorded.
 func (w *Window) addVertex(v consensus.StoredVertex) {
 	entry := w.ensure(v.Round)
-	held := cap(entry.Vertices)
 	known, signed, weighed := entry.find(v)
-
 	if known >= 0 {
-		v = complete(entry.Vertices[known], v)
-		if v == entry.Vertices[known] {
-			return
-		}
-
-		entry.Vertices = slices.Clone(entry.Vertices)
-		entry.Vertices[known] = v
-	} else {
-		entry.Vertices = append(entry.Vertices, v)
+		w.completeVertex(entry, known, v, weighed)
+		return
 	}
+
+	held := cap(entry.Vertices)
+	entry.Vertices = append(entry.Vertices, v)
+	entry.weigh(v, weighed)
+	w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
 
 	if !signed {
 		w.countSigner(v.Producer, v.Round)
 	}
 
+	w.draft.addVertex(entry, VertexEntry{Producer: w.producerNumber(v.Producer), Txs: v.Txs, At: v.At})
+}
+
+// completeVertex fills what was not known of a recorded vertex. A correction replaces the
+// slice, since readers may hold it. Only what it changes of the round is announced.
+func (w *Window) completeVertex(entry *roundEntry, known int, told consensus.StoredVertex, weighed bool) {
+	v := complete(entry.Vertices[known], told)
+	if v == entry.Vertices[known] {
+		return
+	}
+
+	held, signed, total := cap(entry.Vertices), entry.Signed, entry.Total
+	entry.Vertices = slices.Clone(entry.Vertices)
+	entry.Vertices[known] = v
 	entry.weigh(v, weighed)
 	w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
+
+	if entry.Signed != signed || entry.Total != total {
+		w.draft.addRound(entry.Number)
+	}
 }
 
 // find returns the place of a vertex, -1 when it is new, whether its producer already
