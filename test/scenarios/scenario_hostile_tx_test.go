@@ -79,10 +79,10 @@ func testLyingRegistrationArgs(t *testing.T, c *harness.Cluster, cli *client.Cli
 	}
 
 	for i := 0; i < hostileScenarioSize; i++ {
-		validators, err := c.Client(i).Validators()
+		status, err := c.Client(i).Status()
 		requireNoErr(t, err)
-		if len(validators) != hostileScenarioSize {
-			t.Fatalf("node %d counts %d validators, want %d", i, len(validators), hostileScenarioSize)
+		if int(status.Validators) != hostileScenarioSize {
+			t.Fatalf("node %d counts %d validators, want %d", i, status.Validators, hostileScenarioSize)
 		}
 	}
 
