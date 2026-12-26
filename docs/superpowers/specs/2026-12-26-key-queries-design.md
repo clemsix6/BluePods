@@ -83,11 +83,12 @@ This record is the only thing a validator keeps in addition.
 - the identifiers of those children;
 - the hashes along the path from this subtree to the root of the parent's children;
 - the proof of that root in the index, with its round, as today;
-- where the next page starts;
 - how many children the parent has, on the word of the node;
 - if asked for, the summary of each child (section 5).
 
-The client rebuilds the subtree from the identifiers, climbs to the root, and checks it. An identifier left out or added changes the root. No child can be hidden inside a page, and since the client asks for each page from where the last one ended, none can be hidden between two.
+The client rebuilds the subtree from the identifiers, climbs to the root, and checks it. An identifier left out or added changes the root. No child can be hidden inside a page, and since the client computes from the path where the next page starts, none can be hidden between two.
+
+**A proof the client can check while the network moves.** Signatures always cover a round slightly in the past, and an answer at the latest round folds to a root that nobody has signed yet. So a request may name the round whose signatures the client has just checked. The node keeps the last 32 versions of its index for this: 11 MB more with a million objects when 100 of them change per round, 88 MB when 1,000 do, measured. The names of section 6 and the key of section 10 are asked for in the same way.
 
 **A list read while the network moves.** Each page is exact at its own round. The place of an object never changes, so an object that stays is seen once and only once. One that arrives or leaves during the reading may be missed or shown although it has just left. When all pages carry the same root for this parent, the list is exact at one round. The library says which of the two cases it is.
 
