@@ -40,7 +40,7 @@ func newTestStorage(t *testing.T) *storage.Storage {
 
 func TestObjectStore(t *testing.T) {
 	db := newTestStorage(t)
-	store := newObjectStore(db)
+	store := newObjectStore(db.Ledger())
 
 	id := Hash{0x01, 0x02, 0x03}
 	data := []byte("test object data")
