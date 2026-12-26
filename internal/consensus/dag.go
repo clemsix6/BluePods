@@ -92,8 +92,9 @@ type DAG struct {
 
 	// Pending vertices buffer for out-of-order arrival
 	pendingMu       sync.Mutex
-	pendingShares   pendingShares          // pendingShares records who names the waiting vertices and bounds what each producer holds
-	pendingVertices map[Hash]*pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingShares   pendingShares            // pendingShares records who names the waiting vertices and bounds what each producer holds
+	pendingVertices map[Hash]*pendingEntry   // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingChildren map[Hash][]*pendingEntry // pendingChildren are the waiting vertices each absent parent holds back
 
 	// onBodyCheck is called each time the body of a received vertex is about to be
 	// read. It lets a test count them and is nil otherwise.
@@ -425,6 +426,7 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 		pubKey:              pubKey,
 		committed:           make(chan CommittedTx, channelBuffer),
 		pendingVertices:     make(map[Hash]*pendingEntry),
+		pendingChildren:     make(map[Hash][]*pendingEntry),
 		pendingRemovals:     make(map[Hash]bool),
 		epochFees:           make(map[uint64]uint64),
 		epochRoundsProduced: make(map[uint64]map[Hash]uint64),
@@ -507,7 +509,7 @@ func (d *DAG) AddVertex(data []byte) bool {
 		// soon as a known producer's vertex names this one. The vertex set aside here
 		// may be that namer for others, which nothing else would then retry.
 		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-			if d.bufferPendingVertex(hash, data) {
+			if d.bufferPendingVertex(hash, data, err) {
 				d.processPendingVertices()
 			}
 			return false
@@ -553,8 +555,7 @@ func (d *DAG) AddVertex(data []byte) bool {
 	// divergence that forks the committed log.
 	d.onVertexAdded(round)
 
-	// Try to process any pending vertices that might now have their parents
-	d.processPendingVertices()
+	d.releaseChildren(hash)
 
 	return !quarantined
 }

@@ -20,12 +20,20 @@ const (
 // The order matters, since a fetcher may carry only the first ones: shares take turns,
 // each with its lowest rounds first, and another share starts at each call. Invented
 // parents therefore cost the share that names them its own turns and nothing else.
+//
+// It asks for nothing at some of the ticks, all the more often as there is more to read. The
+// requests sent before are still under way, or will be sent again.
 func (d *DAG) pendingMissingParents() []Hash {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
+	if d.pendingShares.rest > 0 {
+		d.pendingShares.rest--
+		return nil
+	}
+
 	// Shares are applied first: a request on behalf of a share needs every holder.
-	d.settlePendingShares()
+	d.pendingShares.rest = d.settlePendingShares() / namesPerTick
 
 	queues := d.requestsByShare()
 	if len(queues) == 0 {

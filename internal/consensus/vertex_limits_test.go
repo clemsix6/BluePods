@@ -236,7 +236,7 @@ func TestValidateParents_ReadsNoParentBody(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err := node.validateParents(child)
+	err := node.validateParents(child, 0)
 	runtime.ReadMemStats(&after)
 
 	if err != nil {

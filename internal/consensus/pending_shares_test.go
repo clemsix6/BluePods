@@ -3,6 +3,9 @@ package consensus
 import (
 	"sync"
 	"testing"
+	"time"
+
+	"BluePods/internal/types"
 )
 
 // linkTo returns a link to a serialized vertex that attributes it to the producer.
@@ -124,6 +127,25 @@ func TestPendingShares_FollowTheValidatorSet(t *testing.T) {
 	}
 }
 
+// TestPendingShares_ReturningProducerNamesAgain removes a producer while a vertex of its own
+// waits, then registers it again. What that vertex names must be named and asked for again.
+func TestPendingShares_ReturningProducerNamesAgain(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+	named := inventedLinks(1, 1, vals[0])
+	dag.AddVertex(buildTestVertexWithParentLinks(t, vals[1], 5, 0, named))
+
+	dag.validators.Remove(vals[1].pubKey)
+	dag.refreshPendingShares()
+	if dag.isNamed(named[0].hash, 4) {
+		t.Fatal("setup: the name survived the removal")
+	}
+
+	dag.AddValidator(vals[1].pubKey, "", [48]byte{})
+	if !dag.isNamed(named[0].hash, 4) {
+		t.Error("the producer came back and its waiting vertex names nothing")
+	}
+}
+
 // TestPendingShares_SlotIsNotInherited replaces a removed producer with another in a
 // committee wide enough to need several words. What the first one named alone must not
 // become the history of the second.
@@ -215,5 +237,49 @@ func TestPendingShares_ConcurrentUse(t *testing.T) {
 
 	if got := len(settledHashes(dag)); got != 4*99+1 {
 		t.Errorf("%d entries held, want %d", got, 4*99+1)
+	}
+}
+
+// TestShareRoom_KeepsTheStartOfTheOrder offers a share an item that does not fit, then a
+// smaller one that would. A share that took it would hold high rounds and lack a lower one.
+func TestShareRoom_KeepsTheStartOfTheOrder(t *testing.T) {
+	room := shareRoom{count: 10, bytes: 100}
+	holder := producerSet{}.with(reservedSlots)
+
+	for i, offer := range []struct {
+		size  int  // size is the size of the item offered
+		taken bool // taken is whether the share has to take it
+	}{{size: 60, taken: true}, {size: 50}, {size: 10}} {
+		if taken := !room.admit(holder, offer.size).empty(); taken != offer.taken {
+			t.Errorf("item %d of %d bytes: taken %v, want %v", i, offer.size, taken, offer.taken)
+		}
+	}
+}
+
+// TestPendingShares_RegistrationNamesAtOnce commits the registration of a producer whose
+// vertex waits and names a stranger's. That one waited for nothing but a name, and must be
+// stored without any other event.
+func TestPendingShares_RegistrationNamesAtOnce(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+	ingestRound(t, dag, vals, 0)
+
+	newcomer, stranger := newTestValidator(), newTestValidator()
+	named := buildTestVertexWithParentLinks(t, stranger, 1, 0, storedLinks(dag, 0))
+	dag.AddVertex(named)
+	dag.AddVertex(buildTestVertexWithParentLinks(t, newcomer, 2, 0, append(inventedLinks(1, 1, vals[0]), linkTo(named, stranger))))
+
+	key := testRegistrationBLSKey(t, newcomer.pubKey)
+	atx := buildRegisterATX(t, newcomer.pubKey, testSystemPod, "quic://newcomer:9090",
+		key.PublicKeyBytes(), key.ProveKeyPossession(newcomer.pubKey))
+	if !dag.handleRegisterValidator(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil), 1) {
+		t.Fatal("setup: the registration was refused")
+	}
+
+	deadline := time.Now().Add(livenessTimeout / 2)
+	for !dag.store.has(vertexHashOf(named)) {
+		if time.Now().After(deadline) {
+			t.Fatal("the named vertex still waits after the registration")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

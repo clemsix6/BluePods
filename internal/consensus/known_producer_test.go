@@ -158,7 +158,7 @@ func TestUnknownProducer_CopyCheckedWhileStoringNeverLingers(t *testing.T) {
 		t.Fatal("setup: the vertex was not stored")
 	}
 
-	node.bufferPendingVertex(vertex.hash, vertex.data)
+	node.bufferPendingVertex(vertex.hash, vertex.data, nil)
 	if load := node.pendingLoad(); load != (pendingLoad{}) {
 		t.Errorf("the buffer holds %+v after everything was stored", load)
 	}

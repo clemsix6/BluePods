@@ -187,6 +187,9 @@ func (s *ingressStorm) settle() {
 			s.step()
 		}
 		if missing, _ := s.missingHistory(); missing == 0 {
+			for _, node := range s.nodes {
+				requireChildrenIndexed(s.t, node.DAG)
+			}
 			return
 		}
 	}

@@ -49,6 +49,35 @@ func assertNoVertexEvents(t *testing.T, buf *bytes.Buffer) {
 	}
 }
 
+// TestPendingVertex_IsAnnouncedOnceItsFateIsKnown sets two vertices aside over the same
+// absent parent, one of which lies about its round. Nothing is said of them while they wait.
+// When the parent arrives, the honest one is announced like any stored vertex, and the other
+// like any refused one.
+func TestPendingVertex_IsAnnouncedOnceItsFateIsKnown(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+	buf := captureEvents(t)
+
+	parent := buildTestVertexWithParentLinks(t, vals[0], 0, 0, nil)
+	link := []parentLink{linkTo(parent, vals[0])}
+	honest := buildTestVertexWithParentLinks(t, vals[1], 1, 0, link)
+	liar := buildTestVertexWithParentLinks(t, vals[2], 2, 0, link)
+	dag.AddVertex(honest)
+	dag.AddVertex(liar)
+	assertNoVertexEvents(t, buf)
+
+	dag.AddVertex(parent)
+	assertSingleVertexRejected(t, buf, vertexHashOf(liar), "parent_round")
+
+	received := eventsNamed(t, buf, events.EvVertexReceived)
+	if len(received) != 2 {
+		t.Fatalf("%d %s events, want the parent's and its child's", len(received), events.EvVertexReceived)
+	}
+	want := vertexHashOf(honest)
+	if got := received[1]; got["vertex"] != hex.EncodeToString(want[:]) || got["round"] != float64(1) {
+		t.Errorf("announced %v, want the vertex that waited", got)
+	}
+}
+
 // TestAddVertex_EmitsVertexReceived checks a validly accepted vertex emits
 // consensus.vertex.received with its hash, producer, and round.
 func TestAddVertex_EmitsVertexReceived(t *testing.T) {
