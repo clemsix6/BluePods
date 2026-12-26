@@ -82,18 +82,18 @@ state(F) = blake3("bluepods/state/v1" || F || time(F) || objects || domains || t
 
 | Section | Leaf key | Leaf value |
 |---|---|---|
-| `objects` | object ID | version, replication, deposit, parent kind, parent, child count, content hash, two dates, draw |
+| `objects` | object ID | version, replication, deposit, parent kind, parent, child count, content hash, two dates, draw and its epoch |
 | `domains` | hash of the name | as in the existing domain tree |
 | `transactions` | last epoch, then transaction hash | status |
 | `record` | name of the entry | every other shared value (below) |
 
 - **Every object has a leaf**: every tracked object, and every stored singleton. Delegation positions have no tracking entry, so nothing would cover them, while rewards are shared out from them. Their leaf takes zeros for the tracking fields.
-- **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects and domains do not change, the tracking entry of a replicated object gains 56 bytes (below), and the whole family can be computed again from them.
+- **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects and domains do not change, the tracking entry of a replicated object gains 60 bytes (below), and the whole family can be computed again from them.
 - **Hash rules** are those of the existing trees, with one difference: an object ID and a transaction hash are already hash outputs, so they are the position themselves. Leaves are then stored in tree order. A domain's leaf also keeps its name, since its position is the hash of it.
 - **Content hash of a singleton:** `attest.ComputeObjectHash`. It covers the fields and not the bytes of their encoding, so a different layout cannot split the network.
 - **Content hash of a replicated object:** the hash of its kind and its content alone, for as long as it lives. A creation, or a call that every node runs, gives it at once. A call entrusted to a few validators sets it to zero until the call is settled, and every node then writes the hash it ended with, or the previous one if it failed. The rules are those of the content hash design (its sections 3 and 4). A transfer or a change of parent touches neither the kind nor the content, and the leaf already covers the version, the owner and the deposit.
 - **The two dates**, creation and last change, are in the leaf of a replicated object, 16 bytes. Those of a singleton stay in its body, which its content hash covers, and its leaf has zeros.
-- **The draw** is the value that designates the holders of a replicated object, 8 bytes, as the design of the draw defines it. It is zero until the object is drawn, some rounds after its creation, and always zero for a singleton.
+- **The draw** is the value that designates the holders of a replicated object, 8 bytes, and the epoch it was drawn in, 4 bytes, as the design of the draw defines them. Both are zero until the object is drawn, some rounds after its creation, and always zero for a singleton.
 - **These three fields sit at the end of the tracking entry**, for replicated objects only, since a node without the body could not find them again. They have their place from the first format, filled with zeros where nothing fills them yet, so the designs that do change no format.
 - **Transactions** form one tree per last epoch; the section root hashes the sorted list of (epoch, root). Forgetting an epoch drops one tree. An epoch is forgotten **one epoch after it ends**, not when it ends: a transaction applied in the last round of its last epoch would otherwise be in no signed root, and nobody could prove what became of it.
 
@@ -127,7 +127,7 @@ The other designs add their own entries. The record is an open list, so that cha
 | Design | Entries |
 |---|---|
 | Content hash | open calls, one entry per round that has any; validators set aside; known pods |
-| Draw | the current value; the last link shown by each member; the seeds of the leaders; the objects not drawn yet, one entry per round. Each member also carries the end of its chain and the value of its seat, here and in the frozen committees |
+| Draw | the current value; the last link shown by each member; the seeds of the leaders; the objects not drawn yet, one entry per round; how far the new draw of all objects has got. Each member of a frozen committee also carries the end of its chain and the first epoch of its presence |
 | Transaction line | the transactions that wait, the validators whose next ration is cut, the two prices |
 | Changing a rule | the version in force, the one accepted, the one decided, the announcements |
 | Object dates | the clock signed by the last anchor |
@@ -220,7 +220,7 @@ Simulated with one million coins and a source that lies in a quarter of its answ
 
 Their leaves are proven like the others; their bodies never travel in the state. What a node must hold follows from it:
 
-- **Which epoch and which holders.** The epoch of the cut, the draw in the leaf of each object, and the seats in the frozen committees of the record. Once the node has caught up, its own boundaries take over. A node that enters the committee later follows the ordinary path of a new holder.
+- **Which epoch and which holders.** The epoch of the cut, the draw in the leaf of each object, and the frozen committees of the record. Once the node has caught up, its own boundaries take over. A node that enters the committee later follows the ordinary path of a new holder.
 - **How a body is accepted.** One copy that matches the hash of the leaf is enough, whoever gives it. The node takes the kind and the content from the copy, and every other field from the leaf.
 - **While a change is being settled**, the leaf has no hash. The node waits for the few rounds this takes, then asks for the new content.
 - **When nobody gives it.** The join completes anyway, or one lost object would close the network to newcomers. The node records the object as missing, answers that it does not have it, and keeps asking. If the object changes in the meantime, it asks for the new content.

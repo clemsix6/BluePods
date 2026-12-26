@@ -137,7 +137,7 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, status
 func ContentHash(kind types.ObjectKind, content []byte) [32]byte // package attest: blake3(kind (1) || content)
 type tracked struct {                                        // package consensus: one tracking entry
 	version uint64; replication uint16; fees uint64; parentKind byte; parent Hash; childCount uint32
-	contentHash Hash; createdAt, modifiedAt, draw uint64     // replicated objects only
+	contentHash Hash; createdAt, modifiedAt, draw uint64; drawEpoch uint32 // replicated objects only
 }
 func (t tracked) encode() []byte
 func decodeTracked(value []byte) (tracked, error)            // refuses any length but the exact one
@@ -145,12 +145,12 @@ func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees 
 func (d *DAG) SetContentHash(id, hash [32]byte)              // called by the state layer when a pod changed a replicated object
 ```
 
-- The last four fields take 56 bytes at the end of the entry, there exactly when the replication is above zero. The dates and the draw stay at zero: nothing fills them yet, and the designs that do find their place ready.
+- The last five fields take 60 bytes at the end of the entry, there exactly when the replication is above zero. The dates and the draw stay at zero: nothing fills them yet, and the designs that do find their place ready.
 - The tracker reads and writes whole entries, so that changing one field cannot lose another. An entry that does not decode means a damaged directory: the node stops, as it does for a failing disk, and names the object.
 - `applyCreatedObjects` computes the content hash before it asks whether this node holds the object, and gives zeros for a singleton. `applyUpdatedObjects` gives the hash of the kind it keeps and of the content the pod returned, for each replicated object.
 - An entrusted call sets to zero the hash of every replicated object it references mutably, on every node, whatever the pod answered: a node that did not run it cannot tell a failure from a change. A holder that runs it must not write the hash it computed. The content hash design writes it back later, when the call is settled.
 - A call that every node runs keeps the hash of the objects its pod does not return, and all of them when it fails. A declared operation keeps it, as does a new or lost child.
-- The snapshot carries the 56 bytes as they are until Task 23 removes it.
+- The snapshot carries the 60 bytes as they are until Task 23 removes it.
 
 - [ ] **Test** `TestContentHashOutlivesATransfer`: a holder and a node that holds nothing write the same entry at the creation, then after a transfer, a reparent, a child gained and lost, a refused transaction and a refused list of operations: the hash stays, and it is the one of the kind and content the holder stores.
 - [ ] **Test** `TestContentHashFollowsAPodEveryoneRuns`: a transaction that modifies a singleton and two replicated objects, of which the pod returns one: that one has its new hash and the other keeps its own, on both nodes. When the pod fails, both keep theirs. A singleton never has one.
@@ -198,7 +198,7 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 | `v:` `r:` `vq/` `fault/` `objsig:` `signed/` (the last round signed, #16), `m:commitFloor` while it exists, `m:stateAdopted`, `m:syncing`, `aside/` | Local |
 | Anything else, an unlisted `m:` name included | Unknown |
 
-- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), creation date (8), date of the last change (8), draw (8), integers big-endian. They come from `t:`. For a singleton, the content hash is `attest.ComputeObjectHash` of its body, and the last three are zeros.
+- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), creation date (8), date of the last change (8), draw (8), epoch of the draw (4), integers big-endian. They come from `t:`. For a singleton, the content hash is `attest.ComputeObjectHash` of its body, and the last four are zeros.
 - A stored body without a `t:` entry has a leaf only when the body itself has a replication of zero: that is a delegation position, and its tracking fields are zeros. A replicated body without an entry is a leftover: former holders keep their copies, and a node that did not execute a deletion keeps the body. It has no leaf.
 - Leaf of a domain: `index` domain leaf bytes, under `blake3(name)`. Leaf of a transaction: its status byte, read from `c:` itself. A joiner refuses a leaf whose byte is not a status.
 - The `LeafSource` over `l:` and the one over `c:` compute the bounds of a prefix to the bit, not to the byte.
