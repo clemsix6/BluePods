@@ -57,7 +57,7 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **Why `review`:** batch 2's safety argument (L3) and every later test build on the predicate's exact semantics: which parents count (stored, round r - 1, producer read from the parent), what "not yet admissible" means, which weights. The same argument assumes that a vertex one honest node cited can be stored by every other. A wrong version still compiles and passes its own tests.
 
-**Nine tasks rather than five:** each is one commit with its own regression test, dispatched to a fresh subagent, and they share one review because the argument needs them all.
+**Nine tasks rather than five:** each is one commit with its own regression test, dispatched to a fresh subagent. Two reviewers read the batch once it is complete, one part each and both with the whole diff at hand: what a node accepts (Tasks 1.3 to 1.6), and what it sets aside, asks for again or receives in a snapshot (Tasks 1.1, 1.2, 1.7 to 1.9).
 
 **Context (verified on the branch base):** `AddVertex` (`dag.go:477`) validates, then buffers on a missing parent or an unknown producer; the retry pass revalidates the buffer after each stored vertex. `validateProducer` (`validate.go:197`) reads the live set. `validateParentsQuorum` (`validate.go:346`) is a one-known-parent check; `validateParentLink` (`validate.go:301`) skips parents of unknown producers. `HoldersForEpoch` is lock-free (`epoch.go:698`). The commit floor is set by a snapshot import alone (`store.go:387`). A range response carries `vertexRangeChunk` vertices (`cmd/node/vertexfetch.go:21`).
 
