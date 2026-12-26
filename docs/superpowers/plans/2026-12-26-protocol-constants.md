@@ -123,7 +123,8 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 | Merge | 65 for 2 coins, 100 for 4, 118 for 5, 625 for 40 | 100, plus 20 per coin past the second |
 | Everything else, object creation included | More than 100 for 4 KB | As today |
 
-- [ ] Test: each call succeeds within its budget with at least a quarter to spare, at 2, 5 and 40 coins for a merge. A budget too short loses its fee.
+- [ ] These budgets are for what runs. From task 5.3 on, the client adds the part of everyone, except for a payment: 100 covers both, 59 to run and 27 for everyone.
+- [ ] Test: each call succeeds within its budget with at least a fifth to spare, at 2, 5 and 40 coins for a merge. A budget too short loses its fee.
 
 ### Task 5.3: What the formula charges (complex)
 
@@ -134,17 +135,19 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
 - [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: the staked entry work gives it that of a coin, and settles it when the position is topped up, rewarded and taken back. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
-- [ ] **The part of everyone** is `leaf_gas` per object the transaction changes or creates, its gas coin included, plus 1 per `gas_bytes` bytes of the whole attested transaction, rounded up. One function computes it, and the client calls the same.
+- [ ] **The part of everyone** is `leaf_gas` per leaf of the state tree, plus 1 per `gas_bytes` bytes of the whole attested transaction, rounded up. The leaves: 1 per coin or object every node keeps, created or changed, the gas coin included; 2 per object kept by its holders; 1 for the result of the transaction, or 2 when holders run it. One function computes it, and the client calls the same.
+- [ ] What the code may run is the gas declared **less** the part of everyone: the same gas never pays for both. The file also moves `max_gas` from 10,000 to 2,500.
 - [ ] A transaction declares at least its part of everyone, and at least the minimum. Below, it is refused by name at submission, on gossip and at commit, never the vertex.
 - [ ] The fee is the part of everyone, whole, plus the rest of the gas declared times the share of the validators that run the call. The deposits and the flat fees come on top. How the share is computed belongs to the draw of the holders.
-- [ ] The client raises its budgets by itself for a call that names many objects or carries many bytes.
-- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, a call that changes 40 objects at least 320, and one of 256 KB at least 1,366; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
+- [ ] The client adds the part of everyone to its budgets by itself. A payment stays at the minimum, which covers both.
+- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, one that changes 40 coins at least 336 plus its bytes, one that changes 40 objects of 4 KB at least 1,560, and one of 256 KB at least 1,366; a call that uses more than the gas declared less its part of everyone fails; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
 ### Task 5.4: Relations of the prices, and the documents (integration)
 
 - [ ] In `internal/genesis`, on the default values:
   - one day of payments at 100 per second, deposits included, moves less than 1% of the supply;
-  - a payment costs the minimum: its part of everyone stays under it, with a signature of 2,420 bytes too.
+  - a payment costs the minimum: its part of everyone and what it runs fit in it;
+  - the largest useful transaction, 40 objects of 4 KB, pays its part of everyone and can still run an ordinary call within `max_gas`.
 - [ ] Whitepaper section 9, `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
 - [ ] Every scenario that moves money, on GitHub.
 
@@ -164,13 +167,15 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 # Batch 7: gas per validator and per round
 
-**This one has its own technical spec**, written by its owner: the transaction line design. It says where a transaction waits, when it pays, how long the line may grow, and what a client sees. It takes the limits, the 8 gas per object and the price of a busy round from the constants design.
+**This one has its own technical spec**, written by its owner: the transaction line design. It says where a transaction waits, when it pays, how long the line may grow, and what a client sees. It takes the limits, the part of everyone and the price of a place in line from the constants design.
 
 What it must satisfy, as tests:
 
-- [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects, except for one transaction that exceeds it alone and is paid back by the following rounds.
+- [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects. Relation test: `max_gas` is no more than half a round.
 - [ ] The part of everyone counts for every validator, holder or not. Relation test: full rounds at the fastest pace, each transaction in three vertices, fit in half of a 1 Gbit/s link with 200 validators.
-- [ ] The price of a busy round takes its three values from the network file: `price_rise` 15 and `price_fall` 60, in thousandths per round, and `price_ceiling` 10,000. Relation tests on the default values: raised at each round of a full line, the price stays under 2.2 times the normal one; at the ceiling, a day of full rounds costs more than half of the money staked.
+- [ ] Relation test: the worst round changes 625 leaves at most, `gas per round / leaf_gas`. The time of one leaf is measured by the provable state work, which keeps the worst round under 20 ms on four cores.
+- [ ] Three fields join the prices in the network file: `round_gas` 5,000, `line_rounds` 50, and `price_step` 200, the rise in thousandths per round of work ahead. Each half is `round_gas / 2`, and a file whose `max_gas` exceeds it is refused by name.
+- [ ] Relation test on the default values: the last place costs between 5,500 and 20,000 times the normal price. Under it, blocking payments for a day costs less than a third of consensus.
 - [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
 - [ ] Two transactions on the same object keep their order.
 - [ ] Every node runs the same transactions in the same rounds, after a restart and after a sync.
