@@ -3,6 +3,7 @@ package consensus
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1137,10 +1138,7 @@ func (d *DAG) produceVertex() [][]byte {
 		return d.frontierLeafToRebroadcast()
 	}
 
-	parents := d.collectParents(round)
-	txs := d.takePendingTxs()
-
-	data := d.buildVertex(round, parents, txs)
+	data, txs := d.fillVertex(round, d.collectParents(round))
 
 	// Validate our own vertex before accepting it
 	if !d.addOwnVertex(data, round) {
@@ -1153,7 +1151,7 @@ func (d *DAG) produceVertex() [][]byte {
 	if hashBytes := builtVertex.HashBytes(); len(hashBytes) == 32 {
 		copy(logHash[:], hashBytes)
 	}
-	logger.Info("produced vertex", "round", round, "txs", len(txs), "hash", hex.EncodeToString(logHash[:8]), "parents", len(parents))
+	logger.Info("produced vertex", "round", round, "txs", len(txs), "hash", hex.EncodeToString(logHash[:8]), "parents", builtVertex.ParentsLength())
 	events.VertexProduced(logHash, round, len(txs))
 
 	// Disable sync mode after first successful vertex production.
@@ -1305,20 +1303,15 @@ func (d *DAG) enterTransition(atRound uint64) {
 	}
 }
 
-// addOwnVertex validates and stores a locally produced vertex.
-// Unlike AddVertex, it skips parent validation (we just collected them)
-// and doesn't trigger recursive production attempts.
+// addOwnVertex validates and stores a locally produced vertex. It runs every check a peer
+// runs: a vertex the peers refuse for good silences its producer, because they refuse
+// everything built on it as well. Unlike AddVertex, it never sets the vertex aside and
+// doesn't trigger recursive production attempts.
 func (d *DAG) addOwnVertex(data []byte, round uint64) bool {
 	vertex := types.GetRootAsVertex(data, 0)
 
-	// Validate producer and signature (security checks)
-	if err := d.validateProducer(vertex); err != nil {
-		logger.Warn("own vertex rejected: invalid producer", "error", err)
-		return false
-	}
-
-	if err := d.validateSignature(vertex, data); err != nil {
-		logger.Warn("own vertex rejected: invalid signature", "error", err)
+	if err := d.validateVertex(vertex, data); err != nil {
+		logger.Warn("own vertex rejected", "round", round, "error", err)
 		return false
 	}
 
@@ -1450,13 +1443,6 @@ func (d *DAG) debugRoundVertices(round uint64) {
 	}
 }
 
-// takePendingTxs takes and clears pending transactions.
-func (d *DAG) takePendingTxs() [][]byte {
-	txs := d.pendingTxs
-	d.pendingTxs = nil
-	return txs
-}
-
 // sendVertex broadcasts a vertex to the network.
 func (d *DAG) sendVertex(data []byte) {
 	if d.broadcaster != nil {
@@ -1471,12 +1457,8 @@ func (d *DAG) sendVertex(data []byte) {
 // isMissingParentError checks if the error is due to missing parents.
 // These vertices should be buffered and retried when parents arrive.
 func (d *DAG) isMissingParentError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	errStr := err.Error()
-	return len(errStr) > 16 && errStr[:16] == "parent not found"
+	var absent *absentParent
+	return errors.As(err, &absent)
 }
 
 // isUnknownProducerError checks if the error is due to an unknown producer.

@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"errors"
 	"sort"
 
 	"BluePods/internal/logger"
@@ -31,19 +32,28 @@ func (d *DAG) tryProcessPending() int {
 }
 
 // retryPending validates one buffered vertex again and stores it when nothing blocks
-// it any more. Its identity and signature are not checked again: they were proven
-// before it was buffered. Returns true if the vertex was stored.
+// it any more. What its own bytes settle is not checked again: that was done before it
+// was buffered. Returns true if the vertex was stored.
 func (d *DAG) retryPending(entry *pendingEntry) bool {
+	if parent := entry.absent.Load(); parent != nil && !d.store.has(parent.hash) {
+		return false
+	}
+
 	vertex := types.GetRootAsVertex(entry.data, 0)
 
-	err := d.validateSignedVertex(vertex)
+	err := d.validateInContext(vertex)
 	quarantined := isQuarantineVerdict(err)
 
 	if err != nil && !quarantined {
 		// Keep in buffer if parents are missing or producer is unknown. These
 		// conditions resolve when the parents arrive, or when the producer registers
 		// or the vertex is named.
-		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
+		var absent *absentParent
+		if errors.As(err, &absent) {
+			entry.absent.Store(absent)
+			return false
+		}
+		if d.isUnknownProducerError(err) {
 			return false
 		}
 

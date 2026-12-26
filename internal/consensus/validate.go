@@ -2,18 +2,17 @@ package consensus
 
 import (
 	"crypto/ed25519"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
-	"BluePods/internal/logger"
 	"BluePods/internal/types"
 )
 
-// Sentinel errors for the non-buffer validateVertex failure paths.
+// Sentinel errors for the non-buffer validateVertex failure paths, with those of
+// vertex_limits.go.
 // classifyRejection maps each to its consensus.vertex.rejected reason code via
 // errors.Is, rather than fragile error-string prefix matching (which is used
-// only for the two BUFFER cases: isMissingParentError/isUnknownProducerError).
+// only for the BUFFER case isUnknownProducerError).
 //
 // errIndexRoot is the one sentinel that is NOT a rejection: it carries the
 // quarantine verdict (the vertex is stored, withheld from relay and reference),
@@ -24,7 +23,6 @@ var (
 	errWrongEpoch   = errors.New("wrong_epoch")
 	errParentRound  = errors.New("parent_round")
 	errNotCanonical = errors.New("not_canonical")
-	errParentCount  = errors.New("too_many_parents")
 	errIndexRoot    = errors.New("index_root")
 )
 
@@ -45,6 +43,10 @@ func classifyRejection(err error) string {
 		return "not_canonical"
 	case errors.Is(err, errParentCount):
 		return "too_many_parents"
+	case errors.Is(err, errRepeatedParent):
+		return "repeated_parent"
+	case errors.Is(err, errVertexSize):
+		return "too_large"
 	default:
 		return "unknown" // defensive fallback; unreachable in practice — a forgotten case must surface as "unknown", never masquerade as a real reason
 	}
@@ -53,51 +55,56 @@ func classifyRejection(err error) string {
 // validateVertex performs full validation of a vertex before accepting it.
 // This is the single entry point for all vertex validation (external and local).
 //
-// Identity and signature come first, because every later check can answer "wait":
-// a vertex set aside on such an answer must already be proven to be the one its
-// producer signed, or a corrupted copy could take the place of the genuine vertex.
+// What the vertex's own bytes settle comes first, because every later check can answer
+// "wait": a vertex set aside on such an answer must already be proven to be the one its
+// producer signed, or a corrupted copy could take the place of the genuine vertex, and to
+// be one that can be stored.
 func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
-	// 1. Identity, signature and form must be valid
+	// 1. No vertex may be too large to be served
+	if len(data) > maxVertexBytes {
+		return fmt.Errorf("vertex of %d bytes, at most %d:\n%w", len(data), maxVertexBytes, errVertexSize)
+	}
+
+	// 2. Identity, signature and form must be valid
 	if err := d.validateSignature(v, data); err != nil {
 		return err
 	}
 
-	return d.validateSignedVertex(v)
+	// 3. It must name its parents as a vertex may
+	if err := validateParentList(v); err != nil {
+		return err
+	}
+
+	return d.validateInContext(v)
 }
 
-// validateSignedVertex runs every check that follows the signature. It is the whole
-// validation of a vertex whose identity and signature were already proven, which is
-// what a pending vertex is.
+// validateInContext runs the checks that read more than the vertex's own bytes. It is all
+// that is left to check of a pending vertex, whose own bytes were checked before it was set
+// aside.
 //
 // A refusal for good depends only on the vertex's bytes and on its parents' bytes.
 // Whatever depends on how far this node has come (an absent parent, a producer it does
 // not know) is a wait: a node that refused for good a vertex its peers stored and cited
 // could never complete a causal batch that reaches it.
-func (d *DAG) validateSignedVertex(v *types.Vertex) error {
-	// 2. It must not name more parents than a vertex may. This comes before any check
-	// that can end in a wait, so an oversized vertex never enters the pending buffer.
-	if count := v.ParentsLength(); count > maxVertexParents {
-		return fmt.Errorf("%d parents, at most %d:\n%w", count, maxVertexParents, errParentCount)
-	}
-
-	// 3. A committee member must answer for the vertex
+func (d *DAG) validateInContext(v *types.Vertex) error {
+	// 4. A committee member must answer for the vertex
 	if err := d.validateProducer(v); err != nil {
 		return err
 	}
 
-	// 4. The epoch must be one the anchored frontier allows
+	// 5. The epoch must be one the anchored frontier allows
 	if err := d.validateEpoch(v); err != nil {
 		return err
 	}
 
-	// 5. Every parent must be stored and sit in the round just below. Whether they
+	// 6. Every parent must be stored and sit in the round just below. Whether they
 	// carry a stake quorum is not an ingress question: the commit rule reads it from
 	// the committee snapshot (vertexAdmissibility).
 	if err := d.validateParents(v); err != nil {
 		return err
 	}
 
-	// 6. The anchored index root must match this node's own history, when this
+	// 7. The anchored index root must match this node's own history, when this
 	// node has the history to check it against (stage 1; unverifiable anchors
 	// pass untouched).
 	//
@@ -243,56 +250,36 @@ func validateHeaderHash(v *types.Vertex) error {
 	return nil
 }
 
-// validateParents checks that a vertex above round zero names parents, that all of them
-// are stored and that each is from the round just below.
-func (d *DAG) validateParents(v *types.Vertex) error {
-	round := v.Round()
-
-	if round == 0 {
-		return nil
-	}
-
-	parentCount := v.ParentsLength()
-	if parentCount == 0 {
-		return fmt.Errorf("no parents for round %d:\n%w", round, errParentRound)
-	}
-
-	var link types.VertexLink
-	for i := 0; i < parentCount; i++ {
-		if !v.Parents(&link, i) {
-			return fmt.Errorf("failed to read parent %d:\n%w", i, errParentRound)
-		}
-
-		if err := d.validateParentLink(&link, round); err != nil {
-			return err
-		}
-	}
-
-	return nil
+// absentParent is the wait of a vertex whose parent is not stored.
+type absentParent struct {
+	hash Hash // hash is the first parent found absent
 }
 
-// validateParentLink checks a single parent link. An absent parent is a wait whoever
-// the link names as its producer: that name is only a claim by the child's author, and
-// a child stored without its parent would be cited by honest producers and leave every
-// node unable to complete the causal batches that reach it, for good if the parent does
-// not exist.
-func (d *DAG) validateParentLink(link *types.VertexLink, round uint64) error {
-	parentHash := extractLinkHash(link)
-	parent := d.store.get(parentHash)
+// Error names the absent parent.
+func (e *absentParent) Error() string {
+	return fmt.Sprintf("parent not found: %x", e.hash)
+}
 
-	if parent == nil {
-		parentProducer := extractLinkProducer(link)
-		logger.Debug("missing parent",
-			"parentHash", hex.EncodeToString(parentHash[:8]),
-			"parentProducer", hex.EncodeToString(parentProducer[:8]),
-			"forRound", round,
-		)
+// validateParents checks that every parent of a vertex is stored and is from the round just
+// below. An absent parent is a wait whoever the link names as its producer: that name is
+// only a claim by the child's author, and a child stored without its parent would be cited
+// by honest producers and leave every node unable to complete the causal batches that reach
+// it, for good if the parent does not exist.
+func (d *DAG) validateParents(v *types.Vertex) error {
+	for _, ref := range parentRefs(v, v.Round()) {
+		if d.store.hasAt(ref) {
+			continue
+		}
 
-		return fmt.Errorf("parent not found: %x", parentHash)
-	}
-
-	if parent.Round() != round-1 {
-		return fmt.Errorf("parent round mismatch: expected %d, got %d:\n%w", round-1, parent.Round(), errParentRound)
+		// The round index says nothing of a vertex it lacks, so the vertex itself settles
+		// whether it is absent or from another round.
+		parent := d.store.get(ref.hash)
+		if parent == nil {
+			return &absentParent{hash: ref.hash}
+		}
+		if parent.Round() != ref.round {
+			return fmt.Errorf("parent round mismatch: expected %d, got %d:\n%w", ref.round, parent.Round(), errParentRound)
+		}
 	}
 
 	return nil

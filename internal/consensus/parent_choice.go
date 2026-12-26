@@ -1,14 +1,5 @@
 package consensus
 
-// maxVertexParents bounds how many parents one vertex names. A vertex over it is refused
-// for good, so production obeys it too. Without a bound, one validator could make every
-// node fetch and store as many foreign vertices as it cares to name in a single vertex.
-//
-// It must stay above the largest committee the network is sized for, or a vertex could not
-// cite every member of the round below, and must not exceed maxPendingShareNames, or a share
-// could not hold the names one waiting vertex makes.
-const maxVertexParents = 8 << 10
-
 // parentRank orders the parents a vertex may name when more are stored than it can carry.
 // The lowest ranks are kept first.
 type parentRank int

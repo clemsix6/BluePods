@@ -183,7 +183,7 @@ func TestSnapshotJoiner_OldVertexIsDroppedUntilNamed(t *testing.T) {
 		t.Errorf("a vertex left aside was reported as rejected: %v", recs)
 	}
 
-	child := buildVertexOver(t, vals[0], snapshotFrom, append(storedLinks(full.DAG, snapshotFrom-1), old.link()))
+	child := buildVertexOver(t, vals[0], snapshotFrom, storedLinks(full.DAG, snapshotFrom-1))
 	child.deliverTo(full, joiner)
 	joiner.recoverFrom(full, snapshotCut)
 

@@ -113,7 +113,7 @@ func (f *faultyValidator) inventParents(below []parentLink) {
 }
 
 // signManyTimes signs the round again and again, each vertex for a single node. They only
-// differ by the producer their last link claims, which nobody can refuse them for.
+// differ by the producer their first link claims, which nobody can refuse them for.
 func (f *faultyValidator) signManyTimes(below []parentLink) {
 	count := 2
 	if f.round == f.floodAt {
@@ -121,8 +121,9 @@ func (f *faultyValidator) signManyTimes(below []parentLink) {
 	}
 
 	for i := range count {
-		claim := parentLink{hash: below[0].hash, producer: Hash{0xEE, byte(i), byte(i >> 8)}}
-		b := buildVertexOver(f.t, f.key, f.round, append(slices.Clone(below), claim))
+		parents := slices.Clone(below)
+		parents[0].producer = Hash{0xEE, byte(i), byte(i >> 8)}
+		b := buildVertexOver(f.t, f.key, f.round, parents)
 		f.attacks[signedTwice] = append(f.attacks[signedTwice], b.hash)
 		f.show(f.anyNode(), b)
 	}

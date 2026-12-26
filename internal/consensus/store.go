@@ -113,6 +113,12 @@ func (s *store) add(data []byte, hash Hash, round uint64, producer Hash) bool {
 	return true
 }
 
+// hasAt reports whether the round index holds the vertex at its round. It reads no vertex.
+func (s *store) hasAt(ref vertexRef) bool {
+	producer, _ := s.db.Get(makeRoundKey(ref.round, ref.hash))
+	return producer != nil
+}
+
 // get retrieves a vertex by hash. Returns nil if not found.
 func (s *store) get(hash Hash) *types.Vertex {
 	data := s.getRaw(hash)
