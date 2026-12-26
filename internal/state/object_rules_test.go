@@ -105,7 +105,7 @@ func (c ruleCase) judge(t *testing.T, s *State) error {
 	}
 
 	body := genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], pod, "f", nil, c.reps, 0,
-		gasCoinID[:], c.refs, nil, genesis.Sponsorship{}, concatIDs(c.deleted), nil)
+		gasCoinID[:], c.refs, nil, genesis.Terms{}, concatIDs(c.deleted), nil)
 	tx := types.GetRootAsTransaction(body, 0)
 
 	return s.validateOutput(podOutput(c.updated, c.created), tx, rulesTxHash, s.resolveMutableObjects(tx, inputs))
@@ -217,7 +217,7 @@ func TestOutputRules_NoSystemPodNamed(t *testing.T) {
 	for _, pod := range []Hash{rulesPod, {}} {
 		s := New(newTestStorage(t), nil)
 
-		body := genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], pod, "f", nil, []uint16{0}, 0, nil, nil, nil, genesis.Sponsorship{}, nil, nil)
+		body := genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], pod, "f", nil, []uint16{0}, 0, nil, nil, nil, genesis.Terms{}, nil, nil)
 		output := podOutput(nil, []*types.ObjectT{coin(Hash{}, 0)})
 
 		if err := s.validateCreatedKinds(output, types.GetRootAsTransaction(body, 0)); err == nil {
@@ -327,7 +327,7 @@ func TestApplyDeletedObjects_OnlyWhatIsReferenced(t *testing.T) {
 	s.SetObject(plainObject(dropped, 0, "dropped").Encode())
 
 	body := genesis.BuildUnsignedTxBytesSponsored(rulesOwner[:], rulesPod, "f", nil, nil, 0, nil,
-		refsTo(dropped), nil, genesis.Sponsorship{}, concatIDs([]Hash{kept, dropped, dropped}), nil)
+		refsTo(dropped), nil, genesis.Terms{}, concatIDs([]Hash{kept, dropped, dropped}), nil)
 	s.applyDeletedObjects(types.GetRootAsTransaction(body, 0))
 
 	if s.GetObject(kept) == nil {
