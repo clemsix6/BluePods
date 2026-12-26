@@ -78,7 +78,9 @@ func TestLastVertexOf_FirstRound(t *testing.T) {
 }
 
 // TestLowestRound reads where the history of a node begins: nowhere, at round 0, or
-// where the snapshot it joined on does, then lower once an older vertex arrives.
+// where the snapshot it joined on does. An older vertex received since does not lower it:
+// a founder that starts late sends its first one to everybody, and a node that joined
+// would then pass for one that has been there from the start.
 func TestLowestRound(t *testing.T) {
 	v := newTestValidator()
 	s := newStore(newTestStorage(t))
@@ -98,5 +100,11 @@ func TestLowestRound(t *testing.T) {
 	origin, hash := buildRoundVertex(t, v, 0, nil)
 	s = newStore(s.db)
 	s.add(origin, hash, 0, v.pubKey)
-	require("holds round 0", &DAG{store: s}, 0, true)
+	require("received an older vertex", &DAG{store: s}, 40, true)
+	require("restarted with it", openHolding(t, newStore(s.db)), 40, true)
+
+	whole := newStore(newTestStorage(t))
+	whole.add(origin, hash, 0, v.pubKey)
+	require("holds round 0", &DAG{store: whole}, 0, true)
+	require("joined on a snapshot from round 0", openHolding(t, newStore(newTestStorage(t)), VertexEntry{Round: 0, Data: origin}), 0, true)
 }
