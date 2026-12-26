@@ -110,11 +110,11 @@ Each one is alone in its transaction. It names the account, the hash of the new 
 - **A thief who has the phone can spend, but cannot lock the owner out.** The guardian replaces every key at once, those the thief added included. **Only `set_key` moves the number forward**: a thief who adds and drops keys without end does not get in its way.
 - **An old change never comes back** after a later `set_key`, since it names a number that has passed.
 - **It counts as soon as it is ordered**, without waiting in the line. From the next transaction on, a key that was replaced is refused. It takes its share of the work of the round like a refused transaction, and pays the price of the moment: a wallet signs it with a high maximum price, since it matters most when time is short. It debits its coin without changing its version, so it never gets in the way of a payment that waits.
-- **It writes one entry in the state**, under the identity: the hashes of the keys with their numbers, the guardian, the number of changes. About a hundred bytes, held by every node and covered by the state root, like a stake position. Each key is paid for when it enters, less than a tenth of a cent, and the entry is **never erased**: the first key would otherwise come back.
+- **It writes one entry in the state**, under the identity: the hashes of the keys with their numbers, the guardian, the number of `set_key`. About a hundred bytes, held by every node and covered by the state root, like a stake position. Each key is paid for when it enters, and the entry is **never erased**: the first key would otherwise come back.
 - **No device can remove another one**, as long as there is a guardian: a stolen phone would chase the computer away. No delay holds back a new key either. A thief who can add one can already spend.
 - **The fee** comes from a coin of the sender, of the account that changes key, or of a sponsor. An empty account therefore needs a sponsor to add a device. Whoever is not the guardian is refused before any coin is touched, and free. An account emptied by a thief can still be taken back: somebody sends a few cents **to the guardian**, where the thief cannot reach them. Sent to the account, they would be stolen too.
 
-The entry holds hashes, not keys. With the keys, a payment would be 2 KB lighter, and every node would keep 20 GB for ten million accounts that have an entry, instead of 2.
+The entry holds hashes, not keys. Ten million accounts that have an entry take 5 GB on every node, two thirds of it in the index, and creating one costs about a sixth of a cent. With the keys themselves, a payment would be 2 KB lighter, and these accounts would take 25 GB.
 
 ### The words
 
@@ -125,7 +125,7 @@ The app erases the words and keeps the first key in its storage. As soon as the 
 - **The guardian is optional.** Without it, 32 zeros take its place, and any key of the account can change them all.
 - **Its key, number 4, signs nothing but `set_key`.** It stays out of reach of whoever attacks the everyday key.
 - **Words lost:** the account goes on with the keys it has, and can add others, but can no longer replace them. **Words stolen:** the thief takes the account.
-- **New words** are possible: `set_key` names another guardian. They no longer give the identity, so a node also lists the accounts that name a given guardian. **The index sorts each entry under its guardian and under each of its keys, like an object under its owner, with a mark of its own.** Both lists are thus proved whole, and a node cannot hide an account. Anybody can name you as a guardian: the app shows first the account that the words give, then those that hold something.
+- **New words** are possible: `set_key` names another guardian. They no longer give the identity, so a node also lists the accounts that name a given guardian. **The index lists each account under its guardian and under each of its keys**, in the tree that already lists the objects of an owner, under a parent computed from a label and the guardian or the key. Both lists are thus proved whole, and a node cannot hide an account. Anybody can name you as a guardian: the app shows first the account that the words give, then those that hold something.
 - **Every wallet must read the same words the same way**: 24 words of the common list (BIP-39), their 32 bytes of entropy, then one seed per key, by BLAKE3 with a label of its own. 32 bytes for ML-DSA, 48 for SLH-DSA. The guardian made from them has no guardian itself. A published example fixes all of it.
 
 ### Several devices
@@ -134,7 +134,7 @@ A key inside a chip cannot be copied. There are three ways to use one account fr
 
 | | Cost | What a stolen device gives |
 |---|---|---|
-| **One key per device** (recommended) | 32 bytes in the state per device, and the `add_key` operation | What the thief spends before the words replace the keys. No key ever leaves a chip |
+| **One key per device** (recommended) | 32 bytes in the state per device, and the `add_key` operation | What the thief spends before the words replace the keys. The key never leaves the chip, on devices whose chip can make it |
 | The computer prepares, the phone reads a QR code and signs | None. The phone is needed each time | The same for the phone, nothing for the computer |
 | One key, made again from the words on each device | None | The same. But the key goes through the memory of the device at each signature, where a malicious program can copy it, and the words are typed on every device |
 
@@ -142,8 +142,8 @@ Adding a device takes one gesture and no words: the computer shows the hash of i
 
 **How the computer learns its account, without being fooled.** Somebody who saw the key could have added it to an account of their own, for the computer to work for them. So:
 
-1. The phone adds the key, waits for the result, and says that it is done.
-2. The owner confirms it on the computer. Only then does the computer ask for the list of the accounts that hold its key, with its proof, at a round later than the confirmation.
+1. The phone adds the key, waits for **the proof that its own account holds it**, and says that it is done. The word of a node is not enough: it could keep the transaction, add the key to an account of its own, and answer that all went well.
+2. The owner confirms it on the computer. Only then does the computer ask for the list of the accounts that hold its key, with its proof. It compares the network time of that state, which the validators signed, with the time of the confirmation: an older state could show the account of a thief alone.
 3. **One answer: it is the right one**, since the account of the phone is in the list. Two answers: the computer throws its key away and starts again with another. Once it has accepted an answer, it ignores those that come later.
 
 **The key must be new, made for this request.** One that has already signed is public, and anybody could write false answers for it in advance.
@@ -175,9 +175,9 @@ Somebody opens a game in a browser and plays, with nothing to install. The page 
 - a malicious script, which can sign that same `set_key` for a thief;
 - the fall of the curve, whose number is then withdrawn.
 
-**Money given to a page can leave**, since a malicious script can pay with it. What protects a person is that the app gives little. **Whoever steals the phone is also the guardian of its pages**, and can give them away for good.
+**What a page holds can leave**, since a malicious script can pay with it, with or without an app. The app gives little, and offers to take the rest back beyond an amount that the person sets, since a game can also make them win a lot. **Whoever steals the phone is also the guardian of its pages**, and can give them away for good.
 
-**The network does not know which identities are those of pages**, since a hash hides the number. Somebody can therefore send money to one. It is not lost: it waits for the app.
+**Anybody can send money to a page**: an identity does not say that it is one. That money is exposed like the rest until the app takes it back.
 
 **The page knows its rights by itself**: they are the same for all. It learns that the app took the account back from the entry in the state, which it can read with a proof. Each transaction shows the guardian, so the link between a page and its app is public.
 
@@ -192,7 +192,7 @@ Somebody opens a game in a browser and plays, with nothing to install. The page 
 - **Nobody but the owner can register this identity**, even after the node has left, since the identity names its owner. A stolen old key gives nothing.
 - **The former key gives nothing either.** A request to leave signed by the node is judged on the current key of its member.
 - **The state keeps the former keys of nodes for 21 days**, as long as a stake stays within reach of a sanction: identity, hash of the key, epochs where it counted. The list is apart from the members, so a node that leaves does not take its past with it: its last key enters the list. Only keys that were in a frozen committee do, one per epoch at most. An entry whose key is that of another member, or was in that time, is refused.
-- **The owner of a node has a guardian**: without one, its registration is refused, and it cannot give it up while the node is there. The emergency restart of section 8 rests on it.
+- **The owner of a node has a guardian of number 4**, since the emergency restart of section 8 rests on it. A registration shows the public key of that guardian, 32 bytes, and nodes compute its identity again: a hash alone would say neither its number nor that it exists. Without it, the registration is refused. The same is asked of founders, and of an owner that changes guardian while its node is there.
 - **It takes effect with the next committee to be frozen.** Each frozen committee holds the keys of its epoch. A vertex is judged by those of the epoch of its round, never of the epoch it declares.
 - **The evidence of double signing holds the key**, since committees are forgotten, and counts only if the identity had it at that epoch, by the list above or by the current key. Otherwise anybody could make up a key and accuse a node, or a cheater change key and be cleared.
 - **A node signs one kind of transaction, its own request to leave**, with a coin of its own for the fee. Its owner can take back what it holds, as its guardian.
@@ -222,7 +222,7 @@ An account whose number was withdrawn, and that has no guardian, is frozen: noth
 
 1. The operators stop, and agree on the last state they trust.
 2. They write a restart file. It holds:
-   - the round and the hash of that state;
+   - the round and the hash of that state, the settings of the network and the version of its rules, since it takes the place of the network file;
    - the keys of number 4 of the validators, each authorised by the guardian of its owner, whose algorithm still stands;
    - for each one, the hash of a connection certificate of another algorithm, since TLS does not know number 4;
    - the numbers allowed from now on: **4 for people and nodes, neither 1 nor 2**. Number 3 stays for pages if its curve still stands.
@@ -269,18 +269,18 @@ A payment pays 24 gas for the leaves it changes, 36 for its bytes, and 65 to run
 | Declared operations | `set_key`, `add_key`, `drop_key` |
 | Vertex | Its signature takes the size of its algorithm, and the vertex carries its length (written by #16). The producer becomes an identity, same size |
 | Signed headers given to pages and to returning nodes | The same signature, in place of 64 bytes |
-| Entry of a node, founders in the network file | The hash of its first key, its current key with its number, in place of 32 bytes. The hash of its connection certificate, empty in ordinary times |
+| Entry of a node, founders in the network file | The hash of its first key, its current key with its number, in place of 32 bytes. The hash of its connection certificate, empty in ordinary times. The public key of its owner's guardian |
 | Member, frozen committee, validator leaf of the index, list of validators given to clients | Identity, number, key in full |
 | Trust file, and the committee a returning node presents | Identity and key of each member |
 | Evidence of double signing | The key that signed |
 | State | One entry per account that set or added a key, among the objects of the state root. Read with a proof like an object. The former keys of nodes, for 21 days |
-| Index by owner | The entry of an account under its guardian and under each of its keys, with a mark of its own |
+| Index, tree of children | Each account under its guardian and under each of its keys. The parent is computed, so the form of the tree does not change |
 | Key files of nodes and test wallets | A seed with its number, 32 bytes, or 48 for SLH-DSA |
 | TLS certificate between nodes | An ML-DSA-44 key |
 
 ## 11. Order
 
-All of section 10 comes before the first public network. It goes after the network file, which already puts the network in every signature, after the staked entry and exit, which creates the owner of a validator, after the content hash, so that no BLS key is ever derived from a key of the new kind, and after the direct sending of vertices.
+All of section 10 comes before the first public network. It goes after the network file, which already puts the network in every signature, after the staked entry and exit, which creates the owner of a validator, after the content hash, so that no BLS key is ever derived from a key of the new kind, and after the direct sending of vertices. Finding an account from a key also needs the verifiable state and the network time. The index has to be on disk before accounts are many: it takes 1 KB of memory for each, 10 GB for ten million.
 
 The change of the transaction is made together with those of the content hash and of the transaction line, if the three are ready.
 
@@ -302,10 +302,10 @@ Can wait, without touching an account that exists:
 - **Thief in the way:** a stolen phone adds and drops keys in every round: the first `set_key` of the guardian applies, even if the thief created the entry just before.
 - **False guardian:** a `set_key` sent by somebody else, on an account with an entry and on one without: refused, free, and no coin of the account moves.
 - **Devices:** a second key spends like the first. A ninth is refused. A device removes itself and no other, and the last key never goes. The first key, taken from the words, is refused once it has dropped itself. After `set_key`, none of the former ones signs. A key added with a false number signs nothing. `add_key` refuses number 3, and number 4 outside an emergency.
-- **False account:** somebody adds the key of a computer, or of a page, to an account of their own, before the phone and after it: the computer sees two answers and changes its key, or has already accepted the right one. The page of somebody who has played for a month links with its app, whatever was written about its old key. A node that hides one of them, or answers with a round before the confirmation, is caught.
+- **False account:** somebody adds the key of a computer, or of a page, to an account of their own, before the phone and after it: the computer sees two answers and changes its key, or has already accepted the right one. The page of somebody who has played for a month links with its app, whatever was written about its old key. A node that hides one of them, or answers with a state from before the confirmation, is caught. A node that keeps the transaction of the phone and says that it succeeded: the phone never says that it is done.
 - **Guardian:** it can do nothing but `set_key`, for an account that names it and no other. Two accounts that guard each other. A guardian that changed its own key.
 - **Pages:** each line of the table of section 6, accepted and refused, by a call, by an operation and through a sponsor. A coin named by its domain. The app takes an account back with its coins, while the browser still has the key and after it lost it. An account without a guardian names the app, and goes on under the same key.
-- **Node key:** the change takes effect at the same vertex on every node. A vertex that declares the epoch before is judged by its round. Evidence of double signing is still checked when its committee is forgotten. Holders and seats do not move. Peers find the node again under its new certificate. After a departure, the old key registers nothing. A node leaves by itself with its current key, and its former key cannot make it leave. Evidence with a key the member never had is refused, and evidence with a former one counts, for a node that has left as well, until 21 days have passed. An owner without a guardian registers nothing.
+- **Node key:** the change takes effect at the same vertex on every node. A vertex that declares the epoch before is judged by its round. Evidence of double signing is still checked when its committee is forgotten. Holders and seats do not move. Peers find the node again under its new certificate. After a departure, the old key registers nothing. A node leaves by itself with its current key, and its former key cannot make it leave. Evidence with a key the member never had is refused, and evidence with a former one counts, for a node that has left as well, until 21 days have passed. An owner whose guardian is missing, or of another number, registers nothing.
 - **Unknown producer:** a node behind by an epoch receives a copy with a broken signature, then the honest one, in this order and in the other: it accepts the honest one. A peer that sends thousands of broken copies fills its own limit, and nobody else's.
 - **Side by side:** a test network goes from one number to another under load, then withdraws the first one. An account that did not move is refused, then recovers.
 - **Emergency**, with the procedure: a test network starts again from a restart file, at a round lower than the last one signed, and settles payments at its resting pace. A signature made for the former network is refused. A node that arrives afterwards connects. Signatures of numbers 1 and 2 are refused, on transactions, vertices and connections.
@@ -326,7 +326,8 @@ Can wait, without touching an account that exists:
 
 Decided: ML-DSA-65 for people, a wallet that is an app, and a limited Ed25519 key for web pages.
 
-1. **A guardian made from words, that only changes the keys.** Recommended. It covers a lost phone, a stolen key and the fall of ML-DSA, for 32 bytes per transaction. Without it, the last two cases have no answer. Whoever finds the words takes the account, as today.
-2. **One key per device, eight at most.** Recommended. No key ever leaves a chip, and adding a computer takes one gesture on the phone. Otherwise, the phone signs everything, by QR code.
+1. **A guardian made from words, that only changes the keys.** Recommended. It covers a lost phone, a stolen key and the fall of ML-DSA, for 32 bytes per transaction. Without it, the last two cases have no answer. Whoever finds the words takes the account, as today. The owner of a node must have some.
+2. **One key per device, eight at most.** Recommended. The key stays in the chip of recent iPhones and Macs, Android has announced it, and adding a computer takes one gesture on the phone. Otherwise, the phone signs everything, by QR code.
 3. **ML-DSA-44 for nodes, with one signature and one key.** Recommended. It takes 39 Mbit/s at full pace with 100 validators, and 4 at rest, once each vertex is received a single time.
 4. **No end date for the keys of web pages.** Recommended, although a limited key with an end was asked for. The app takes the account of a page back whenever it wants, even once the browser has erased everything. With an end, the app would have to extend it for each game, and a page without an app would lose everything on that day. In return, a forgotten key stays good, for the small sums left on it. The app offers to take back what has slept for a month.
+5. **An exception to zero rollback, for the fall of ML-DSA without warning.** Recommended. VISION makes that rule non-negotiable, so accepting the exception means writing it there. After such a fall, signatures prove nothing any more: a network that goes on follows whoever broke them. One that stops can only start again from a state decided before.
