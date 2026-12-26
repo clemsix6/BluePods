@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"sync"
 	"time"
@@ -114,6 +115,36 @@ func (s *Storage) SetBatchSync(pairs []KeyValue) error {
 	writeBatch(s.db, pairs, pebble.Sync)
 
 	return nil
+}
+
+// Replace drops everything the storage holds and stores the given pairs instead,
+// in one atomic write: a crash leaves either the old content or the new one. The
+// caller must be the only one writing.
+func (s *Storage) Replace(pairs []KeyValue) error {
+	batch := s.db.NewBatch()
+	if last := s.lastKey(); last != nil {
+		stopOnFailure("replace", batch.DeleteRange(nil, append(last, 0), nil))
+	}
+	addTo(batch, pairs)
+
+	stopOnFailure("replace", batch.Commit(pebble.NoSync))
+	stopOnFailure("replace", batch.Close())
+
+	return nil
+}
+
+// lastKey returns the greatest key stored, or nil when there is none.
+func (s *Storage) lastKey() []byte {
+	iter, err := s.db.NewIter(nil)
+	stopOnFailure("iteration", err)
+
+	var last []byte
+	if iter.Last() {
+		last = bytes.Clone(iter.Key())
+	}
+	stopOnFailure("iteration", iter.Close())
+
+	return last
 }
 
 // IteratePrefix calls fn for each key-value pair with the given prefix, in key

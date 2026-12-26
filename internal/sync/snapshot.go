@@ -527,7 +527,10 @@ func DecompressSnapshot(data []byte) ([]byte, error) {
 	return decoder.DecodeAll(data, nil)
 }
 
-// ApplySnapshot applies a snapshot to storage, replacing all objects.
+// ApplySnapshot makes the storage hold the snapshot's objects and signatures, and
+// nothing else. A data directory can hold what an earlier join wrote before it was
+// refused or killed, and whatever is left of it would be state this node alone
+// has. A snapshot that is refused changes nothing.
 func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 	snapshot := types.GetRootAsSnapshot(data, 0)
 
@@ -575,8 +578,7 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 		})
 	}
 
-	// Write all objects and signatures atomically
-	if err := db.SetBatch(pairs); err != nil {
+	if err := db.Replace(pairs); err != nil {
 		return nil, fmt.Errorf("write objects:\n%w", err)
 	}
 
