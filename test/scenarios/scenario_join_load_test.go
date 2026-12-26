@@ -13,9 +13,9 @@ const joinLoadBaseSize = 5
 
 // TestScenarioJoinLoad spawns a new validator into a 5-node cluster while a
 // background traffic loop runs through node 0, and confirms the newcomer
-// syncs (Cluster.Spawn blocks on sync.completed), self-registers, and is
-// included in a subsequent uniform commit, all without the join breaking the
-// traffic.
+// syncs (Cluster.Spawn blocks on sync.completed), self-registers, bonds as much
+// as a founder, and is included in a subsequent uniform commit, all without the
+// join breaking the traffic.
 //
 // Zero rollback is proven in-scenario (requireZeroRollback), independent of
 // teardown's automatic convergence check.
@@ -36,8 +36,7 @@ func TestScenarioJoinLoad(t *testing.T) {
 
 	waitProgress(stepCtx(t), t, progress, 2)
 
-	newcomer := c.Spawn()
-	requireRegistered(t, node0, newcomer)
+	enterWithStake(t, c, c.Spawn(), founderStake(t, cli, joinLoadBaseSize))
 
 	waitProgress(stepCtx(t), t, progress, 4)
 

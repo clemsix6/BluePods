@@ -73,7 +73,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioFounders` | 3+1 |
-| functional | `TestScenarioJoinerStake` | 3+2 |
+| functional | `TestScenarioJoinerStake` | 4+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
@@ -85,7 +85,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioPartition` | 5 |
 | adversarial | `TestScenarioEpochCrash` | 10 |
 | adversarial | `TestScenarioColdRestart` | 5 |
-| adversarial | `TestScenarioColdRestartEpochs` | 5 |
+| adversarial | `TestScenarioColdRestartEpochs` | 5+1 |
 
 ## Writing a scenario
 

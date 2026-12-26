@@ -11,10 +11,14 @@ import (
 
 const (
 	// joinerStakeFounders is the cluster TestScenarioJoinerStake starts from. The
-	// two sizes go together: once one founder is dead, the founders' weight alone is
-	// short of a quorum, and stays short if a single joiner votes, while everyone
-	// alive carries one.
-	joinerStakeFounders = 3
+	// three sizes go together. Once joinerStakeDead founders are dead, the others are
+	// short of a quorum of the founders alone, which is what a network that forgot the
+	// joiners' stake would count. They stay short if a single joiner votes, while
+	// everyone alive carries one.
+	joinerStakeFounders = 4
+
+	// joinerStakeDead is how many founders are killed once the joiners are in.
+	joinerStakeDead = 2
 
 	// joinerStakeJoiners is how many validators join and bond as much as a founder. They
 	// are fewer than the founders, whose stake is all the faucet's reserve could match.
@@ -32,8 +36,8 @@ const (
 // TestScenarioJoinerStake proves that a validator which joined a running cluster
 // carries the weight it bonded. Two newcomers join a cluster still in its first
 // epoch and bond as much as each founder. Once a boundary has admitted them, each
-// gets an anchor committed, and the cluster survives losing a founder: it only can
-// if the newcomers' stake is counted and both of them vote.
+// gets an anchor committed, and the cluster survives losing half of its founders: it
+// only can if the newcomers' stake is counted and both of them vote.
 func TestScenarioJoinerStake(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -41,7 +45,7 @@ func TestScenarioJoinerStake(t *testing.T) {
 
 	c := harness.NewCluster(t, joinerStakeFounders, harness.WithEpochLength(joinerStakeEpochLength))
 	cli := c.Client(0)
-	stake := founderStake(t, cli)
+	stake := founderStake(t, cli, joinerStakeFounders)
 
 	joiners := make([]*harness.Node, 0, joinerStakeJoiners)
 
@@ -66,8 +70,10 @@ func TestScenarioJoinerStake(t *testing.T) {
 		}
 	})
 
-	t.Run("their_votes_replace_a_dead_founder", func(t *testing.T) {
-		c.Kill(joinerStakeFounders - 1)
+	t.Run("their_votes_replace_the_dead_founders", func(t *testing.T) {
+		for i := range joinerStakeDead {
+			c.Kill(joinerStakeFounders - 1 - i)
+		}
 
 		w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 1_000_000)
 		_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
@@ -77,19 +83,19 @@ func TestScenarioJoinerStake(t *testing.T) {
 	})
 }
 
-// founderStake reads what each founder has at stake, which is the same for all of
-// them, before anyone else bonds.
-func founderStake(t *testing.T, cli *client.Client) uint64 {
+// founderStake reads what each of the cluster's founders has at stake, which is the same
+// for all of them, before anyone else bonds.
+func founderStake(t *testing.T, cli *client.Client, founders uint64) uint64 {
 	t.Helper()
 
 	fp, err := cli.Fingerprint()
 	requireNoErr(t, err)
 
-	if fp.TotalBonded == 0 || fp.TotalBonded%joinerStakeFounders != 0 {
+	if fp.TotalBonded == 0 || fp.TotalBonded%founders != 0 {
 		t.Fatalf("founders do not hold equal stakes: %d bonded in total", fp.TotalBonded)
 	}
 
-	return fp.TotalBonded / joinerStakeFounders
+	return fp.TotalBonded / founders
 }
 
 // enterWithStake makes n, which registered itself when it joined, a validator with
