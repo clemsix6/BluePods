@@ -8,8 +8,7 @@
 *.swo
 
 # Claude
-.claude/*
-!.claude/settings.json
+.claude/
 
 # Task worktrees (development workflow)
 .wt/
