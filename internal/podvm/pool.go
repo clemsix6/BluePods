@@ -19,6 +19,10 @@ var (
 	ErrGasExhausted = errors.New("gas exhausted")
 )
 
+// maxMemoryPages is the most memory a pod may declare or grow to, in pages of 64 KB. A
+// node allocates it on every call, whatever gas the pod then uses.
+const maxMemoryPages = 256
+
 // Pool manages a pool of compiled WASM modules.
 // Modules are compiled once and kept hot-loaded for fast instantiation.
 type Pool struct {
@@ -30,7 +34,7 @@ type Pool struct {
 // New creates a new Pool with an initialized wazero runtime.
 func New() *Pool {
 	ctx := context.Background()
-	runtime := wazero.NewRuntime(ctx)
+	runtime := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(maxMemoryPages))
 
 	return &Pool{
 		runtime: runtime,
