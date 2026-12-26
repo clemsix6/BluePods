@@ -116,9 +116,11 @@ const (
 	// EvSyncCompleted marks a node finishing catch-up sync.
 	EvSyncCompleted = "sync.completed"
 
-	// EvPeerConnected marks a QUIC peer connection established.
+	// EvPeerConnected marks a peer reached: the first connection that links it to this
+	// node. Further ones, while one lives, say nothing new.
 	EvPeerConnected = "net.peer.connected"
-	// EvPeerDisconnected marks a QUIC peer connection torn down.
+	// EvPeerDisconnected marks a peer gone: the last connection that linked it to this
+	// node ended.
 	EvPeerDisconnected = "net.peer.disconnected"
 	// EvPartitionApplied marks the local blocklist populated.
 	EvPartitionApplied = "net.partition.applied"

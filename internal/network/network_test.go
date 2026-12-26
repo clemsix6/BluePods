@@ -238,9 +238,7 @@ func TestNodeBroadcast(t *testing.T) {
 	// Broadcast message
 	wg.Add(numReceivers)
 
-	if err := broadcaster.Broadcast([]byte("broadcast test")); err != nil {
-		t.Fatalf("broadcast: %v", err)
-	}
+	broadcaster.Broadcast([]byte("broadcast test"))
 
 	// Wait for all receivers
 	done := make(chan struct{})

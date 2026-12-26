@@ -26,8 +26,8 @@ const (
 
 // TestScenarioHostileTransactions submits transactions an attacker would write to
 // a real cluster: registrations whose args lie about their own length, transactions
-// naming objects their sender does not own, and wrappers carrying objects nobody
-// attested. No node may stop, every node must reach the same verdict, and the owner
+// naming objects their sender does not own, wrappers carrying objects nobody
+// attested, and one coin named twice. No node may stop, every node must reach the same verdict, and the owner
 // of a named object must still be able to use it afterwards. The teardown invariants
 // then check that every node ended in the same state.
 func TestScenarioHostileTransactions(t *testing.T) {
@@ -57,6 +57,10 @@ func TestScenarioHostileTransactions(t *testing.T) {
 
 	t.Run("forged_wrapper_is_refused_and_does_not_burn_the_transaction", func(t *testing.T) {
 		testForgedWrapperIsRefused(t, c, cli, node0)
+	})
+
+	t.Run("naming_one_coin_twice_creates_no_money", func(t *testing.T) {
+		testDoubledReferenceIsRefused(t, c, cli, node0)
 	})
 }
 
@@ -278,7 +282,6 @@ func requireOwnerCanWrite(t *testing.T, c *harness.Cluster, cli *client.Client, 
 
 		obj, err := client.ParseObject(data)
 		requireNoErr(t, err)
-
 		if string(obj.Content[len(obj.Content)-len(content):]) != content {
 			t.Fatalf("node %d holds %q, want the owner's write", n.Index, obj.Content)
 		}

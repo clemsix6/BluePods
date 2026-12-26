@@ -568,7 +568,9 @@ func (d *DAG) SubmitTx(tx []byte) {
 	d.tryProduceVertex()
 }
 
-// Committed returns a channel of finalized transactions.
+// Committed returns a channel of finalized transactions. The commit loop waits for
+// its reader when the channel is full, so the reader must start with the DAG and
+// must not call anything that takes the commit lock, such as LastCommittedRound.
 func (d *DAG) Committed() <-chan CommittedTx {
 	return d.committed
 }
@@ -1077,8 +1079,8 @@ func (d *DAG) updateRound(round uint64) {
 // tryProduceVertex attempts to produce a vertex if conditions are met, then
 // gossips whatever the attempt decided to send.
 //
-// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. A fan-out
-// costs up to sendStreamTimeout per peer that is not keeping up, and roundMu is
+// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. How long it
+// takes is up to the Broadcaster, which promises nothing, and roundMu is
 // the production lock every caller of SubmitTx takes — including handleSubmitTx,
 // which calls it inline on the client's request goroutine. Holding it across the
 // send queued every producer and every client submission behind the slowest peer

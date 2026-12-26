@@ -183,19 +183,25 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
-// ValidateShape refusal — so every seam calling innerTx labels the same way.
+// ValidateShape or ValidateWrapper refusal — so every seam calling innerTx labels
+// the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 	if err := validation.VerifyAttestedTx(body); err != nil {
 		return nil, "invalid_submission", err
 	}
 
-	tx = types.GetRootAsAttestedTransaction(body, 0).Transaction(nil)
+	atx := types.GetRootAsAttestedTransaction(body, 0)
+	tx = atx.Transaction(nil)
 	if len(tx.HashBytes()) != 32 {
 		return nil, "invalid_submission", fmt.Errorf("attested transaction has invalid hash")
 	}
 
 	if err := validation.ValidateShape(tx); err != nil {
 		return nil, "malformed_shape", fmt.Errorf("attested transaction shape rejected:\n%w", err)
+	}
+
+	if err := validation.ValidateWrapper(atx); err != nil {
+		return nil, "malformed_shape", fmt.Errorf("attested transaction wrapper rejected:\n%w", err)
 	}
 
 	return tx, "", nil
