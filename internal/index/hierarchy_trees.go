@@ -108,72 +108,78 @@ func DecodeParentLeaf(data []byte) (ParentLeaf, bool) {
 // ChildrenTree is a two-level SMT (a map of sets): a top tree keyed by
 // blake3(parentID) whose leaf is the root of that parent's children subtree,
 // and one subtree per parent keyed by childID. Enumerating a parent's children
-// is a walk of its subtree, and completeness is provable because the subtree
-// root the top tree carries commits to exactly that child set.
+// is a walk of its set, and completeness is provable because the subtree root
+// the top tree carries commits to exactly that child set.
 //
-// The subtree contents are the source of truth (children); each subtree's
-// root is recomputed functionally from that set on every change and pushed
-// into the top tree, mirroring the SMT's own functional-recompute design so
-// this stays immune to incremental sibling-reconstruction bugs.
+// Each subtree is maintained incrementally, so an edit rehashes only the touched
+// path. Its root always equals the one subtreeRoot gives for the same child set,
+// whatever the history of edits that led to it.
 type ChildrenTree struct {
-	top      *SMT
-	children map[[32]byte]map[[32]byte]bool
+	top      *SMT                   // top maps each parent with children to its subtree root
+	children map[[32]byte]*childSet // children holds one entry per parent with children
+}
+
+// childSet is one parent's children, kept in two views that always hold the
+// same members.
+type childSet struct {
+	ids  map[[32]byte]bool // ids are the raw child IDs, which the tree's positions cannot give back
+	tree *SMT              // tree is the children subtree over ids
 }
 
 // NewChildrenTree returns an empty children tree.
 func NewChildrenTree() *ChildrenTree {
-	return &ChildrenTree{top: New(), children: make(map[[32]byte]map[[32]byte]bool)}
+	return &ChildrenTree{top: New(), children: make(map[[32]byte]*childSet)}
 }
 
-// addChild adds child to parent's subtree and updates the top tree's leaf for
-// parent to the recomputed subtree root. Adding an already-present child is a
-// no-op past the set insert.
+// addChild adds child to parent's set and subtree, then updates the top tree's
+// leaf for parent. Adding an already-present child leaves every root unchanged.
 func (t *ChildrenTree) addChild(parent, child [32]byte) {
 	set := t.children[parent]
 	if set == nil {
-		set = make(map[[32]byte]bool)
+		set = &childSet{ids: make(map[[32]byte]bool), tree: New()}
 		t.children[parent] = set
 	}
 
-	set[child] = true
+	set.ids[child] = true
+	set.tree.Insert(child[:], []byte{presentMarker})
 	t.syncTop(parent)
 }
 
-// removeChild drops child from parent's subtree and updates the top tree:
-// when the subtree becomes empty, the top-tree leaf for parent is removed
-// entirely rather than left pointing at the empty-subtree root, keeping the
-// top tree's entries exactly the parents that currently have children.
+// removeChild drops child from parent's set and subtree, then updates the top
+// tree: a parent losing its last child is forgotten entirely, keeping the top
+// tree's entries exactly the parents that have children. Removing an absent
+// child leaves every root unchanged.
 func (t *ChildrenTree) removeChild(parent, child [32]byte) {
 	set := t.children[parent]
 	if set == nil {
 		return
 	}
 
-	delete(set, child)
-	if len(set) == 0 {
+	delete(set.ids, child)
+	set.tree.Delete(child[:])
+	if len(set.ids) == 0 {
 		delete(t.children, parent)
 	}
 
 	t.syncTop(parent)
 }
 
-// syncTop recomputes parent's subtree root from its current child set and
-// writes (or removes) the corresponding top-tree leaf.
+// syncTop writes parent's subtree root into its top-tree leaf, or removes the
+// leaf when parent has no children.
 func (t *ChildrenTree) syncTop(parent [32]byte) {
 	set := t.children[parent]
-	if len(set) == 0 {
+	if set == nil {
 		t.top.Delete(parent[:])
 		return
 	}
 
-	root := subtreeRoot(set)
+	root := set.tree.Root()
 	t.top.Insert(parent[:], root[:])
 }
 
 // subtreeRoot builds a fresh SMT over children (each keyed by its own ID, with
-// the fixed presentMarker value) and returns its root. Building it fresh
-// mirrors the primitive SMT's own functional determinism: the result depends
-// only on the child set, never on insertion order or history.
+// the fixed presentMarker value) and returns its root, which depends only on the
+// child set. It is how an enumeration is checked against a top-tree leaf.
 func subtreeRoot(children map[[32]byte]bool) [32]byte {
 	sub := New()
 	for c := range children {
@@ -190,8 +196,12 @@ func subtreeRoot(children map[[32]byte]bool) [32]byte {
 // from this list and compare it to TopLeaf.
 func (t *ChildrenTree) Children(parent [32]byte) [][32]byte {
 	set := t.children[parent]
-	out := make([][32]byte, 0, len(set))
-	for c := range set {
+	if set == nil {
+		return [][32]byte{}
+	}
+
+	out := make([][32]byte, 0, len(set.ids))
+	for c := range set.ids {
 		out = append(out, c)
 	}
 
