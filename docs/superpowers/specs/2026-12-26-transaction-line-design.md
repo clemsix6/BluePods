@@ -334,7 +334,20 @@ The common depth design says that a transaction in a vertex nobody applies is no
 
 ## 8. What stays open
 
-- **Keeping calls busy costs less than payments**, because a call pays for the share of the validators that run it. Two large calls that share a voice never run together, so one or two calls of 1,251 gas per round are enough to keep that half busy. Simulated with 50 to 200 validators, keeping out 95 % of the calls of others costs 20 to 36 USD per hour if they accept only the normal price, 320 to 370 if they accept eleven times. The price makes blocking expensive, not annoying. Keeping them out at any price costs 6 to 7 million USD per day, less than a third of the stake, about 15 million. Payments are not touched.
+- **Keeping calls busy costs less than payments**, because a call pays for the share of the validators that run it. Two large calls that share a voice never run together, so one or two calls of 1,251 gas per round are enough to keep that half busy. The price makes blocking expensive, not annoying. Payments are not touched. Simulated, the cost of keeping out 95 % of the calls of others:
+
+  | The others accept | 50 validators | 100 | 200 |
+  |---|---|---|---|
+  | The normal price | 36 USD per hour | 20 | 24 |
+  | 11 times the normal price | 370 | 320 | 350 |
+  | Any price | 6.2 million USD per day | 6.6 | 6.9 |
+
+  What these figures assume:
+  - **Prices:** those of the protocol constants, a payment at a hundredth of a cent. If the token is worth ten times more, so is every figure.
+  - **Pace:** 20 rounds per second, the fastest. An attack on a slower network costs less per hour, in proportion.
+  - **The others:** each call modifies one object of 19 copies, drawn at random. One that modifies several has more voices, so it is easier to block. Their own calls are not counted: they would fill part of the line for the attacker.
+  - **The attacker:** 1,200 objects, no luck in their draw, each settled after 6 rounds. It adds at each moment the call that blocks most for its price. Nothing proves that no better way exists.
+  - **The stake:** about 15 million USD. Blocking every call for a day costs less than half of it.
 - **Nothing pays a validator to carry.** Its reward counts the rounds it produced, empty or not. Silence costs a delay to the user and nothing to the validator. It takes many of them to matter: the slowest 1 % go from 0.6 to 1.2 seconds with a third of the validators carrying nothing, 1.8 with half, and pass 2 seconds at 60 % (simulated, 100 validators of equal stake). A rule is worth writing only if a real network gets near that.
 
 ## 9. Tests
