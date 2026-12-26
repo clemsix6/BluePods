@@ -140,7 +140,14 @@ If nodes holding more than a third of the stake diverge, no quorum forms and the
 
 ## 5. Serving
 
-A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot and a pointer to the tree. On disk, that retains one old copy of each object changed between two cuts, about 300 bytes for a coin. Once nodes erase old rounds, it also retains those erased since the oldest cut, as storage frees nothing an open snapshot still sees: up to 5,000 rounds, 4.5 GB with 100 validators. The periodic snapshot disappears. A node that restarts loses its cuts, and serves again from the next one.
+A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot and a pointer to the tree. On disk, that retains one old copy of each object changed between two cuts, about 300 bytes for a coin. Once nodes erase old rounds, it also retains those erased since the oldest cut, as storage frees nothing an open snapshot still sees: up to 5,000 rounds, 4.5 GB with 100 validators. The periodic snapshot disappears.
+
+**One cut outlives a restart.** The ten cuts live in the memory of the process. If every node still running restarts while the network is stopped, nobody has a cut left, and nobody will make one, since a cut takes a decided round. A validator that was away longer than rounds are kept could then never come back, and if the others need its stake, the network would stay stopped for good. So each node also keeps one cut on disk:
+
+- **One cut in ten**, every 5,000 rounds, as a copy of the state by hard links. Which one depends on the node's key, so that nodes do not all copy at the same time.
+- **With all that proves it**: the signed headers of a later round, the four section roots of that round and the list of its record entries, about 35 KB. That round cannot be computed again after a restart.
+- **The previous copy goes** once the new one is proven, so the oldest is a little more than ten intervals old.
+- **What it costs.** Commits wait while the copy is made, or it would hold part of a later round. Measured while rounds were written: 0.05 to 0.3 s for 250,000 to 4 million objects when disk flushes cost nothing, 0.4 to 1.3 s with real ones, on a busy machine whose system flushes everything to the disk. The others go on meanwhile. The copy keeps 50 to 400 MB that nothing else needs.
 
 Two requests replace `GetSnapshot`:
 
@@ -220,7 +227,7 @@ If more than a third of the stake of its judge has left since, no answer can pas
 | #54 | Frozen delegations enter the holder sets: the record then grows with the number of delegators |
 | Common depth (50 rounds) | Bounds the list of applied vertices. This design replaces its rule 3, since the snapshot carries no vertex, and relies on its rules 4 and 5. An applied vertex counts as a stored parent without its body: the two checks that look a parent up only need its round and its producer, which the list gives |
 | Validator entry and exit | No validator enters the live set outside a committed round. Removes the committed member set from the record, and adds the waiting lines and the stakes not returned yet |
-| Forgetting vertices | Every node holds the rounds after the oldest cut it serves, plus the common depth: 5,050 rounds, against the 10,000 planned. That work also decides when a running node must return, how the age of a committee is measured, and the file an operator gives. Erasing starts after section 7 is built |
+| Forgetting vertices | Every node holds the rounds after the oldest cut it serves, plus the common depth: 5,550 rounds, since the cut on disk can be older than the ten others, against the 10,000 planned. That work also decides when a running node must return, how the age of a committee is measured, and the file an operator gives. Erasing starts after section 7 is built |
 
 **Before the state root enters the header:** #17, #40, #33, the common depth, and the end of a node's early registration of itself. Until then two honest nodes can still differ, for good, on a deposit or on the first committee. Today nobody notices; with the state root, one of them would stop.
 
@@ -233,7 +240,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 - **An object a pod has modified, once fewer than a quorum of its holders still have it.** Its leaf has no content hash, so a holder that lost its copy needs a quorum of the others. With 10 copies that takes four losses. With 3 copies or fewer the quorum is all of them: one lost disk, and nobody can use the object again. This is already the case today. The promised minimum is 10 copies, and nothing in the code enforces it yet.
 - **Freshness.** Every step proves that a state is genuine, none that it is recent. Asking several nodes narrows it. A joiner whose every contact is controlled can still be shown an old state.
 - **Old committees.** The planned exit returns a stake two boundaries after the seat is lost. Two thirds of a committee older than that can sign a false state and lose nothing. The longer a node may stay away and return alone, the more it relies on people who no longer have a stake. The supervisor settled on seven days, knowing this. It becomes a real protection once stakes stay locked for longer than that after a departure.
-- **A stopped network.** A joiner goes live once a quorum attests a round after its cut. If the network is stopped and needs that very node to start again, nothing attests anything. This is already the case today: a validator that lost its directory cannot be the one that restarts the network.
+- **A stopped network that needs a validator without its directory.** A validator that comes back with its directory can start the network again: its cut is proven by a later round, which the others still hold, and it goes live on the signatures of that round once it has caught up to it. One that lost its directory no longer knows which rounds it signed. What it may sign then follows the rule of the three-round commit (section 7), and it may have to stay silent.
 - **Speed limit of a large state.** Passes shrink only if changes download faster than they happen. At about 4 KB per changed object, 3,000 changed objects per second cost 100 Mbit/s. That comes on top of following the rounds, which takes about 160 Mbit/s before compression with 100 validators at 20 rounds per second. With that bandwidth to spare, any size gets there.
 - **Executed transactions can outweigh objects.** Each one is remembered until one epoch after its last, 33 bytes in the state. At 100 per second, a day of validity is 8.6 million leaves, 285 MB. The lifetime clients sign for decides the size.
 
@@ -252,6 +259,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 - **Interruptions**: a node killed at each step restarts and finishes; a source that stops halfway; two sources in turn; a cut that expires during the download; a round set aside that nobody has any more.
 - **Bounds**: an answer over the limit, a compressed bomb, a branch that never ends, a state larger than 16 MB, the bytes a server reads for a small answer, a producer that floods the rounds set aside.
 - **Returning**: a validator adopts a new state over its directory, keeps its signed round, and never signs a round twice. With too much stake gone, it refuses and says why.
+- **A stopped network**: five validators, one away for longer than rounds are kept, one dead, the last three restarted. The one that was away takes the cut on disk of another, goes live without any new round, and the network decides again. A node killed during a copy, or before the copy is proven, still serves the previous one.
 - **On a cluster**: `TestScenarioJoining` through a lying relay, `TestScenarioColdRestart`, and a check that compares the state root of every node at each cut.
 
 ## 11. Observable changes
