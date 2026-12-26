@@ -61,9 +61,13 @@ func (n *recordingNode) answer(data []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	if tag == network.MsgTagStatus && n.meet != nil {
-		n.meet.Done()
-		n.meet.Wait()
+	n.mu.Lock()
+	meet := n.meet
+	n.mu.Unlock()
+
+	if tag == network.MsgTagStatus && meet != nil {
+		meet.Done()
+		meet.Wait()
 	}
 
 	n.mu.Lock()
@@ -99,6 +103,15 @@ func (n *recordingNode) announce(epoch uint64, mute bool) {
 	defer n.mu.Unlock()
 
 	n.epoch, n.mute = epoch, mute
+}
+
+// waitForAll makes status requests wait until that many are there together.
+func (n *recordingNode) waitForAll(requests int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.meet = new(sync.WaitGroup)
+	n.meet.Add(requests)
 }
 
 // received returns the i-th transaction handed to the node.
@@ -231,8 +244,7 @@ func TestSubmit_ASlowNodeIsAskedOnceByEach(t *testing.T) {
 	const callers = 4
 
 	node, cli := newRecordingNode(t, 3)
-	node.meet = new(sync.WaitGroup)
-	node.meet.Add(callers)
+	node.waitForAll(callers)
 
 	var wg sync.WaitGroup
 	for range callers {
