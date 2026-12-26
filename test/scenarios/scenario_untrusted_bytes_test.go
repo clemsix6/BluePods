@@ -42,6 +42,7 @@ func TestScenarioUntrustedBytes(t *testing.T) {
 	}
 
 	c := harness.NewCluster(t, untrustedScenarioSize)
+	dumpDAGOnFailure(t, c)
 	cli := c.Client(0)
 	w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 5_000_000)
 
