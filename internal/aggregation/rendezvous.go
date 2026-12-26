@@ -6,9 +6,10 @@ import (
 )
 
 // Rendezvous computes object-to-holder mappings using rendezvous hashing.
-// It wraps a live validator set; the holder math lives in the attest package.
+// It wraps the validator set the holders are drawn from; the holder math lives in the
+// attest package.
 type Rendezvous struct {
-	vs *consensus.ValidatorSet // vs is the live validator set
+	vs *consensus.ValidatorSet // vs is the set the holders are drawn from
 }
 
 // NewRendezvous creates a new Rendezvous from the validator set.
