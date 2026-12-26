@@ -539,11 +539,10 @@ func TestCheckCommits_DecidedEpochTailNotReDerivedAfterChurn(t *testing.T) {
 	dag.publishEpochMirror() // HoldersForEpoch resolves through the mirror, not these fields directly
 
 	// Round 8 is the epoch-1 tail (2*epochLength); it is undecided directly and
-	// resolves through a round-9 (epoch 2) certified anchor weighed via the proxy.
+	// resolves through a certified anchor of epoch 2 weighed via the proxy.
 	const tail = 8
-	v, anchor := buildSplitRound(t, dag, vals, tail, true)
-	certifyAnchor(t, dag, vals, tail, anchor)
-	_ = v
+	_, votes := buildSplitRound(t, dag, vals, tail, 1, 1)
+	layFilled(t, dag, vals, tail+3, layFilled(t, dag, vals, tail+2, votes))
 
 	// Churn: a pending removal so the boundary transition changes the holder set,
 	// making a later re-derivation of the tail potentially divergent.
