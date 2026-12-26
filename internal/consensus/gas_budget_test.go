@@ -1,18 +1,9 @@
 package consensus
 
 import (
-	"encoding/binary"
 	"strings"
 	"testing"
 )
-
-// createArgs encodes the system pod's create_object arguments for an object whose
-// content holds size bytes.
-func createArgs(owner Hash, replication uint16, size int) []byte {
-	args := binary.LittleEndian.AppendUint16(append([]byte{}, owner[:]...), replication)
-
-	return append(args, borshBytes(strings.Repeat("x", size))...)
-}
 
 // TestGasBudget_StopsThePod runs the same call under a budget it exceeds and under
 // one that covers it. The declared budget is what the sender pays for, so it must be
@@ -27,7 +18,7 @@ func TestGasBudget_StopsThePod(t *testing.T) {
 	rig := newCommitRig(t, true)
 	rig.fund(gas, owner, funded)
 
-	create := rigTx{key: key, fn: "create_object", args: createArgs(owner, 3, 4000), reps: []uint16{3}, gasCoin: gas[:]}
+	create := rigTx{key: key, fn: "create_object", args: createArgs(owner, 3, strings.Repeat("x", 4000)), reps: []uint16{3}, gasCoin: gas[:]}
 
 	short := create
 	short.maxGas = DefaultFeeParams().MinGas

@@ -2282,7 +2282,8 @@ func buildValidRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string)
 
 // buildRegisterATX creates a register_validator ATX with a QUIC address, a BLS
 // key and its proof of possession, both exactly as given so a test can build a
-// registration that fails to prove what it claims.
+// registration that fails to prove what it claims. It declares the smallest gas
+// budget a transaction may have.
 func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsPubkey, pop []byte) []byte {
 	t.Helper()
 
@@ -2303,6 +2304,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
 	types.TransactionAddArgs(builder, argsVec)
+	types.TransactionAddMaxGas(builder, DefaultFeeParams().MinGas)
 	txOff := types.TransactionEnd(builder)
 
 	types.AttestedTransactionStartObjectsVector(builder, 0)
