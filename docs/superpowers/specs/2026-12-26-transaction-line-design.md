@@ -222,7 +222,7 @@ Simulated for one hour, against a price for the whole round that goes up by 1.5 
 
 The fair price is the one at which the demand that remains fills the round exactly. A price for the whole round lets someone buy fifty rounds at the normal price in a single one, then leaves the others with the rise. The other alternative, where senders outbid each other to pass first, gives up the order of the log, and whoever builds a vertex can sell places.
 
-The step comes from the length of the line: 20 % brings the last place to nearly 10,000 times the normal price, where a payment costs about 1 USD and blocking payments alone for a day costs 22 million USD, more than a third of the stake, about 15 million. At 19 % it would cost less.
+The step comes from the length of the line: 20 % brings the last place to nearly 10,000 times the normal price, where a payment costs about 1 USD and blocking payments alone for a day costs 22 million USD. A third of the stake, which is enough to stop the network, is worth about 15 million. At 19 % it would cost less.
 
 ### An object that a waiting transaction modifies
 
@@ -347,7 +347,7 @@ The common depth design says that a transaction in a vertex nobody applies is no
   - **Pace:** 20 rounds per second, the fastest. An attack on a slower network costs less per hour, in proportion.
   - **The others:** each call modifies one object of 19 copies, drawn at random. One that modifies several has more voices, so it is easier to block. Their own calls are not counted: they would fill part of the line for the attacker.
   - **The attacker:** 1,200 objects, no luck in their draw, each settled after 6 rounds. It adds at each moment the call that blocks most for its price. Nothing proves that no better way exists.
-  - **The stake:** about 15 million USD. Blocking every call for a day costs less than half of it.
+  - **The scale:** a third of the stake, which is enough to stop the network, is worth about 15 million USD. Blocking every payment for a day costs more than that, blocking every call less than half.
 - **Nothing pays a validator to carry.** Its reward counts the rounds it produced, empty or not. Silence costs a delay to the user and nothing to the validator. It takes many of them to matter: the slowest 1 % go from 0.6 to 1.2 seconds with a third of the validators carrying nothing, 1.8 with half, and pass 2 seconds at 60 % (simulated, 100 validators of equal stake). A rule is worth writing only if a real network gets near that.
 
 ## 9. Tests
