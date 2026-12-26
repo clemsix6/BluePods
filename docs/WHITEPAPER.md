@@ -347,6 +347,7 @@ The output is also checked against what the transaction declared, on every node 
 
 - The output must be readable to its end, and its logs no larger than the output itself. The bytes come from the pod, so a malformed output is refused like any other failure.
 - An updated object must be referenced by ID in MutableRefs and appear once. The protocol takes only its content from the pod and carries every other field over from the current object.
+- A created or updated object holds at most 4,096 bytes of content, the size the flat storage fee is priced for.
 - An object never changes kind, and a pod neither creates nor changes a stake position.
 - Only the system pod may create a coin.
 - A created object has exactly the replication the header declared for it, which is what its storage deposit was computed from.
