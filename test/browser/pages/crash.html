@@ -24,6 +24,11 @@ await check("an unknown method is refused", async () => {
   await soon(rejected(call("nothing", {}), "internal"));
 });
 
+let escaped = "";
+addEventListener("error", (event) => {
+  escaped ||= event.message;
+});
+
 const pending = sample();
 const crashing = call("crash", {});
 const results = Promise.allSettled([pending, crashing]);
@@ -41,6 +46,12 @@ await results;
 await check("a later call is rejected", async () => {
   await soon(rejected(sample(), "internal"));
   await soon(rejected(sample(), "internal"));
+});
+
+// The call that was waiting left a timer in the worker, which finds the program gone.
+await check("nothing escapes to the page", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert(!escaped, escaped);
 });
 
 await done();

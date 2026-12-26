@@ -32,8 +32,17 @@ self.onmessage = async ({ data: { id, method, args } }) => {
   }
 };
 
-self.onerror = (event) => end(String(event.message ?? event));
-self.onunhandledrejection = (event) => end(String(event.reason));
+// An error of the worker reaches the site through its calls, not as an uncaught error of the
+// page. A program that ends often leaves one behind: a timer that finds it gone.
+self.onerror = (message) => {
+  end(String(message));
+
+  return true;
+};
+self.onunhandledrejection = (event) => {
+  event.preventDefault();
+  end(String(event.reason));
+};
 
 // Returns the promise of the program for one call. A program that ends while it takes the
 // call returns nothing usable, and one that has thrown is no longer sound.

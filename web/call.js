@@ -41,7 +41,10 @@ function start() {
 
   started.onmessage = ({ data }) => settle(data);
   started.onmessageerror = () => abandon("an answer of the worker cannot be read");
-  started.onerror = (event) => abandon(event.message || "the worker failed");
+  started.onerror = (event) => {
+    event.preventDefault();
+    abandon(event.message || "the worker failed");
+  };
 
   return started;
 }

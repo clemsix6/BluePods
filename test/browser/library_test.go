@@ -33,6 +33,7 @@ func TestLibrary_Crash(t *testing.T) {
 		"a pending call is rejected",
 		"the call that crashes is rejected",
 		"a later call is rejected",
+		"nothing escapes to the page",
 	)
 }
 
