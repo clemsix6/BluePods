@@ -87,6 +87,8 @@ No result ever rests on a delay. Cutting an honest voice off the network costs t
 
 A validator that missed a statement, or made a wrong one, is set aside for **ten minutes of network time**. It comes back after that, once a vertex it made in the meantime is applied. An old one that arrives late does not count.
 
+**The list of those set aside is read once, at the start of each round.** Whoever is set aside or called back during a round counts as such from the next one. Otherwise the voices of a call, and the price of the transactions that follow, would depend on the vertices already read.
+
 It keeps its objects, its place in consensus and its right to propose. **It earns nothing while it is set aside**, and its stake is untouched.
 
 - **A crash is noticed once**, by the calls of about twenty-four rounds. After that, nobody waits for the dead machine.
