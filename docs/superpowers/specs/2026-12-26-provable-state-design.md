@@ -139,7 +139,7 @@ If nodes holding more than a third of the stake diverge, no quorum forms and the
 
 ## 5. Serving
 
-A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot and a pointer to the tree. On disk, that retains one old copy of each object changed between two cuts, about 300 bytes for a coin. The periodic snapshot disappears. A node that restarts loses its cuts, and serves again from the next one.
+A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot and a pointer to the tree. On disk, that retains one old copy of each object changed between two cuts, about 300 bytes for a coin. Once nodes erase old rounds, it also retains those erased since the oldest cut, as storage frees nothing an open snapshot still sees: up to 5,000 rounds, 4.5 GB with 100 validators. The periodic snapshot disappears. A node that restarts loses its cuts, and serves again from the next one.
 
 Two requests replace `GetSnapshot`:
 
@@ -196,7 +196,7 @@ Their leaves are proven like the others; their bodies never travel in the state.
 
 ## 7. Returning over an existing directory
 
-A node away for longer than vertices are kept follows the same steps over its own directory. Its judge is **the last committee it knew**, read before the first write.
+A node away for longer than vertices are kept follows the same steps over its own directory. Its judge is **the last committee it knew**, read before the first write. It returns alone after an absence of **seven days at most**. Beyond, it stops, and its operator gives it a recent committee.
 
 It keeps three local things: **the highest round it has signed**, the bodies of replicated objects whose version still matches their leaf, and its own object signatures. Old vertices, applied flags, quarantine marks and round indexes are dropped with the adoption.
 
@@ -218,18 +218,18 @@ If more than a third of the stake of its judge has left since, no answer can pas
 | #54 | Frozen delegations enter the holder sets: the record then grows with the number of delegators |
 | Common depth (50 rounds) | Bounds the list of applied vertices. This design replaces its rule 3, since the snapshot carries no vertex, and relies on its rules 4 and 5. An applied vertex counts as a stored parent without its body: the two checks that look a parent up only need its round and its producer, which the list gives |
 | Validator entry and exit | No validator enters the live set outside a committed round. Removes the committed member set from the record, and adds the waiting lines and the stakes not returned yet |
-| Forgetting vertices | Every node holds the rounds after the oldest cut it serves, plus the common depth: 5,050 rounds, against the 10,000 planned |
+| Forgetting vertices | Every node holds the rounds after the oldest cut it serves, plus the common depth: 5,050 rounds, against the 10,000 planned. That work also decides when a running node must return, how the age of a committee is measured, and the file an operator gives. Erasing starts after section 7 is built |
 
 **Before the state root enters the header:** #17, #40, #33, the common depth, and the end of a node's early registration of itself. Until then two honest nodes can still differ, for good, on a deposit or on the first committee. Today nobody notices; with the state root, one of them would stop.
 
-**Order:** the tree, tested against the existing reference computation, which must first learn about delegation positions; the state root in the commit loop and the header; serving; joining. Those four deliver the goal. Replicated bodies can be built in parallel once the record exists. Returning (section 7) only becomes necessary when vertices start being forgotten.
+**Order:** the tree, tested against the existing reference computation, which must first learn about delegation positions; the state root in the commit loop and the header; serving; joining. Those four deliver the goal. Replicated bodies can be built in parallel once the record exists. Returning (section 7) comes before vertices start being forgotten: from then on, a node that cannot return is lost. A node that diverged needs it as well.
 
 Removing the source's signatures from today's snapshot does not wait for any of this. It is a small fix after #32.
 
 ## 9. What stays open
 
 - **Freshness.** Every step proves that a state is genuine, none that it is recent. Asking several nodes narrows it. A joiner whose every contact is controlled can still be shown an old state.
-- **Old committees.** The planned exit returns a stake two boundaries after the seat is lost. Two thirds of a committee older than that can sign a false state and lose nothing. The longer a node may stay away and return alone, the more it relies on people who no longer have a stake. **To decide**, with the longest absence the network accepts. Seven days is the proposal under discussion.
+- **Old committees.** The planned exit returns a stake two boundaries after the seat is lost. Two thirds of a committee older than that can sign a false state and lose nothing. The longer a node may stay away and return alone, the more it relies on people who no longer have a stake. The supervisor settled on seven days, knowing this. It becomes a real protection once stakes stay locked for longer than that after a departure.
 - **A stopped network.** A joiner goes live once a quorum attests a round after its cut. If the network is stopped and needs that very node to start again, nothing attests anything. This is already the case today: a validator that lost its directory cannot be the one that restarts the network.
 - **Speed limit of a large state.** Passes shrink only if changes download faster than they happen. At about 4 KB per changed object, 3,000 changed objects per second cost 100 Mbit/s. That comes on top of following the rounds, which takes about 160 Mbit/s before compression with 100 validators at 20 rounds per second. With that bandwidth to spare, any size gets there.
 - **Executed transactions can outweigh objects.** Each one is remembered until one epoch after its last, 33 bytes in the state. At 100 per second, a day of validity is 8.6 million leaves, 285 MB. The lifetime clients sign for decides the size.
