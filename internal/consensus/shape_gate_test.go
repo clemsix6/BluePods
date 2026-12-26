@@ -25,7 +25,7 @@ func TestMalformedShapeChargesNothing(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	const startBalance = 1_000_000
 	env.coins.SetObject(buildTestCoinObject(gasCoin, startBalance, sender, 0))
@@ -69,7 +69,7 @@ func TestOversizedOpsListChargesNothing(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	const startBalance = 100_000_000
 	env.coins.SetObject(buildTestCoinObject(gasCoin, startBalance, sender, 0))
@@ -115,7 +115,7 @@ func opsListPastTheBound(t *testing.T) []genesis.DeclaredOp {
 	for len(ops) < guard {
 		ops = append(ops, genesis.DeclaredOp{Kind: reparentOp, ObjectID: obj[:], TargetKind: keyRootKind, Target: target[:]})
 
-		atxBytes := buildOpsFeeATX(t, opsFeeTx{ops: ops})
+		atxBytes := buildOpsFeeATX(t, opsFeeTx{sender: testSender, ops: ops})
 		atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 
 		if validation.ValidateShape(atx.Transaction(nil)) != nil {
@@ -138,7 +138,7 @@ func TestPodCallWithReplicationStillCommits(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	const startBalance = 1_000_000
 	env.coins.SetObject(buildTestCoinObject(gasCoin, startBalance, sender, 0))

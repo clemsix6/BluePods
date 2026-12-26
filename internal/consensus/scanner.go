@@ -1,6 +1,13 @@
 package consensus
 
-import "BluePods/internal/logger"
+import (
+	"errors"
+
+	"BluePods/internal/logger"
+)
+
+// errScanStopped ends a scan the node no longer needs.
+var errScanStopped = errors.New("the node is stopping")
 
 // ScanResult holds the result of a background object scan.
 type ScanResult struct {
@@ -14,17 +21,20 @@ type objectScanner struct {
 	tracker  *objectTracker
 	isHolder func([32]byte, uint16) bool
 	hasLocal func([32]byte) bool // hasLocal checks if the object exists in local state
+	stop     <-chan struct{}     // stop ends the scan when closed
 }
 
 // ScanObjects creates a scanner and scans all tracked objects.
 // isHolder checks if this node should hold an object.
 // hasLocal checks if an object exists in local state.
-// Returns objects to fetch and objects that can be dropped.
+// Returns objects to fetch and objects that can be dropped. Closing the DAG ends the
+// scan early: it then finds nothing.
 func (d *DAG) ScanObjects(isHolder func([32]byte, uint16) bool, hasLocal func([32]byte) bool) ScanResult {
 	s := &objectScanner{
 		tracker:  d.tracker,
 		isHolder: isHolder,
 		hasLocal: hasLocal,
+		stop:     d.stop,
 	}
 
 	return s.scanObjects()
@@ -34,10 +44,16 @@ func (d *DAG) ScanObjects(isHolder func([32]byte, uint16) bool, hasLocal func([3
 // This runs in background after an epoch transition.
 func (s *objectScanner) scanObjects() ScanResult {
 	var result ScanResult
+	total := 0
 
-	entries := s.tracker.Export()
+	err := s.tracker.each(func(entry ObjectTrackerEntry) error {
+		select {
+		case <-s.stop:
+			return errScanStopped
+		default:
+		}
 
-	for _, entry := range entries {
+		total++
 		isHolder := s.isHolder(entry.ID, entry.Replication)
 		hasLocal := s.hasLocal != nil && s.hasLocal(entry.ID)
 
@@ -48,10 +64,16 @@ func (s *objectScanner) scanObjects() ScanResult {
 		if !isHolder && hasLocal {
 			result.CanDrop = append(result.CanDrop, entry.ID)
 		}
+
+		return nil
+	})
+	if err != nil {
+		logger.Debug("epoch scan given up", "reason", err)
+		return ScanResult{}
 	}
 
 	logger.Info("epoch scan complete",
-		"totalObjects", len(entries),
+		"totalObjects", total,
 		"needFetch", len(result.NeedFetch),
 		"canDrop", len(result.CanDrop),
 	)

@@ -281,3 +281,35 @@ func TestScanLargeObjectCount(t *testing.T) {
 		t.Errorf("total actions %d exceeds tracked objects 1000", totalActions)
 	}
 }
+
+// TestObjectScanner_EndsWithTheDAG closes the DAG while a scan runs. The scan reads
+// the storage the node closes next, so it must end there and not at the last object,
+// and what it found so far must start no fetch.
+func TestObjectScanner_EndsWithTheDAG(t *testing.T) {
+	db := newTestStorage(t)
+	validators, vs := newTestValidatorSet(3)
+	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil, WithEpochLength(100))
+
+	const objects = 50
+	for i := range objects {
+		dag.TrackObject(Hash{byte(i + 1)}, 1, 10, 0, 0, [32]byte{})
+	}
+
+	looked := 0
+	result := dag.ScanObjects(
+		func([32]byte, uint16) bool { return true },
+		func([32]byte) bool {
+			if looked++; looked == 3 {
+				dag.Close()
+			}
+			return false
+		},
+	)
+
+	if looked != 3 {
+		t.Errorf("the scan looked at %d objects, the node stopped at the third", looked)
+	}
+	if len(result.NeedFetch) != 0 {
+		t.Errorf("the scan asks for %d objects on a node that stops", len(result.NeedFetch))
+	}
+}
