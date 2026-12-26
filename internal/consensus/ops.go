@@ -1,6 +1,8 @@
 package consensus
 
 import (
+	"bytes"
+
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
 	"BluePods/internal/types"
@@ -85,6 +87,10 @@ func (d *DAG) handleDeclaredOps(tx *types.Transaction, epoch uint64) bool {
 		}
 	}
 
+	if d.deletesLiveCoin(tx, ops) {
+		return false
+	}
+
 	d.tracker.advanceVersions(tx)
 	d.applyDeclaredOps(tx, sender, epoch, staged.maxTerm, ops)
 
@@ -113,6 +119,34 @@ func opsTargetEveryRef(ops []genesis.DeclaredOp, refs map[Hash]bool) bool {
 	}
 
 	return true
+}
+
+// deletesLiveCoin reports whether an operation deletes a coin that still backs
+// value: a balance, which would leave the coins without being burned, or the
+// transaction itself, whose refunds are credited to its gas coin. Coins are
+// singletons, so every node reads the same one here.
+func (d *DAG) deletesLiveCoin(tx *types.Transaction, ops []genesis.DeclaredOp) bool {
+	if d.coinStore == nil {
+		return false
+	}
+
+	for i := range ops {
+		if ops[i].Kind != deleteOp {
+			continue
+		}
+
+		data := d.coinStore.GetObject(toHash(ops[i].ObjectID))
+		if data == nil || types.GetRootAsObject(data, 0).Kind() != types.ObjectKindCoin {
+			continue
+		}
+
+		balance, err := readCoinBalance(data)
+		if err != nil || balance > 0 || bytes.Equal(ops[i].ObjectID, tx.GasCoinBytes()) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // applyDeclaredOps runs the effects of an already-validated operation list in

@@ -3,6 +3,8 @@ package state
 import (
 	"encoding/binary"
 	"math"
+
+	"BluePods/internal/types"
 )
 
 // prefixSupply is the storage key for the persisted total-supply counter. The
@@ -146,6 +148,31 @@ func (s *State) SubCoins(amount uint64) {
 	}
 
 	s.persistCoinsTotalLocked()
+}
+
+// CountCoins sums the balances of the coins src holds, src being a node's storage
+// or a consistent snapshot of it. CoinsTotal follows each movement of value; this
+// looks at the coins themselves, so the two part ways as soon as a balance appears
+// or vanishes outside the protocol's own flows. It scans every object: it is a
+// check, not something to call per transaction.
+func CountCoins(src interface {
+	Iterate(fn func(key, value []byte) error) error
+}) (uint64, error) {
+	var total uint64
+
+	err := src.Iterate(func(key, value []byte) error {
+		if !isObjectKey(key) {
+			return nil
+		}
+
+		if obj := types.GetRootAsObject(value, 0); obj.Kind() == types.ObjectKindCoin {
+			return addBalance(&total, obj)
+		}
+
+		return nil
+	})
+
+	return total, err
 }
 
 // persistCoinsTotalLocked writes the in-memory coins_total to storage.

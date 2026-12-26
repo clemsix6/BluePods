@@ -29,6 +29,7 @@ type State struct {
 	objects         *objectStore                                                                                         // objects is the object storage
 	domains         *domainStore                                                                                         // domains stores domain name → ObjectID mappings
 	pods            *podvm.Pool                                                                                          // pods is the WASM runtime pool
+	systemPod       Hash                                                                                                 // systemPod is the one pod whose output may create a coin (zero = none may)
 	isHolder        func(objectID [32]byte, replication uint16) bool                                                     // isHolder checks if this node stores an object
 	onObjectCreated func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) // onObjectCreated is called when a new object is created
 	signObject      func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte)                  // signObject eagerly attests a held object at the version actually persisted
@@ -48,8 +49,7 @@ type State struct {
 
 	// Coin accounting: the sum of every coin's balance, maintained alongside
 	// totalSupply at each protocol touchpoint that moves value into or out of
-	// coins (coins carry no type tag, so this cannot be recomputed by scanning
-	// objects).
+	// coins. CountCoins recomputes it from the coins themselves.
 	coinsTotalMu sync.Mutex // coinsTotalMu guards coinsTotal and its persistence
 	coinsTotal   uint64     // coinsTotal is the protocol-maintained sum of coin balances
 }
@@ -143,6 +143,13 @@ func (s *State) ExportDomainsFrom(snap *storage.Snapshot) []DomainEntry {
 // ImportDomains loads domain entries from snapshot data.
 func (s *State) ImportDomains(entries []DomainEntry) {
 	s.domains.importBatch(entries)
+}
+
+// SetSystemPod names the pod whose output may create coins. Until it is called no
+// pod may, so a node that forgets the wiring refuses coins instead of accepting
+// any pod's.
+func (s *State) SetSystemPod(id [32]byte) {
+	s.systemPod = id
 }
 
 // SetIsHolder sets the holder check function for storage sharding.
@@ -349,7 +356,10 @@ func (s *State) ReparentObject(id [32]byte, newKind byte, newParent [32]byte, ve
 		return
 	}
 
-	s.objects.set(id, writeObjectOwner(data, newParent, newKind, version))
+	next := types.GetRootAsObject(data, 0).UnPack()
+	next.Owner, next.ParentKind, next.Version = newParent[:], newKind, version
+
+	s.objects.set(id, next.Encode())
 }
 
 // serializeInput builds the FlatBuffers PodExecuteInput.
@@ -363,8 +373,7 @@ func (s *State) serializeInput(tx *types.Transaction, objects []*types.Object) (
 		if obj == nil {
 			continue
 		}
-		offset := rebuildObject(builder, obj)
-		objectOffsets = append(objectOffsets, offset)
+		objectOffsets = append(objectOffsets, obj.UnPack().Pack(builder))
 	}
 
 	// Build local objects vector
@@ -402,23 +411,6 @@ func rebuildTransaction(builder *flatbuffers.Builder, tx *types.Transaction) fla
 	return genesis.RebuildTxInBuilder(builder, tx)
 }
 
-// rebuildObject rebuilds an Object table in the builder.
-func rebuildObject(builder *flatbuffers.Builder, obj *types.Object) flatbuffers.UOffsetT {
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version())
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-
-	return types.ObjectEnd(builder)
-}
-
 // processOutput validates and applies PodExecuteOutput to the state.
 // Validates creation limits, the unconditional domain-registration rejection,
 // the creation-permission rule, parent immutability, and the pod-output
@@ -445,7 +437,7 @@ func (s *State) processOutput(outputData []byte, txHash [32]byte, tx *types.Tran
 		return fmt.Errorf("output validation failed:\n%w", err)
 	}
 
-	s.applyUpdatedObjects(output, txHash)
+	s.applyUpdatedObjects(output, txHash, inputs)
 	s.applyCreatedObjects(output, txHash, txLocksDeposits(tx))
 	s.applyDeletedObjects(tx)
 
@@ -455,7 +447,11 @@ func (s *State) processOutput(outputData []byte, txHash [32]byte, tx *types.Tran
 // applyUpdatedObjects stores updated objects with incremented versions.
 // The version must be incremented to stay consistent with the consensus version tracker,
 // which increments versions for all mutable objects after each successful execution.
-func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]byte) {
+// Only the content comes from the pod: every other field is carried over from the
+// copy the update builds on.
+func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]byte, inputs []*types.Object) {
+	byID := inputsByID(inputs)
+
 	var obj types.Object
 
 	for i := 0; i < output.UpdatedObjectsLength(); i++ {
@@ -463,17 +459,24 @@ func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]b
 			continue
 		}
 
-		data := rebuildObjectIncrementVersion(&obj)
-		id := extractObjectID(data)
-		newVersion := obj.Version() + 1
-		s.objects.set(id, data)
+		id := objectIDOf(&obj)
 
-		events.ObjectUpdated(id, txHash, newVersion)
+		base := s.currentObject(id, byID)
+		if base == nil {
+			continue // validateUpdatedObjects rejects the whole output first
+		}
+
+		next := base.UnPack()
+		next.Content = obj.ContentBytes()
+		next.Version++
+		s.objects.set(id, next.Encode())
+
+		events.ObjectUpdated(id, txHash, next.Version)
 
 		// Eagerly sign the version actually persisted (old version + 1). The owner
 		// is bound into the attestation hash, so pass the persisted object's owner.
 		// There is no holder filter on updates, so guard it explicitly.
-		s.eagerlySign(id, obj.ContentBytes(), newVersion, obj.Replication(), obj.OwnerBytes())
+		s.eagerlySign(id, next.Content, next.Version, next.Replication, next.Owner)
 	}
 }
 
@@ -491,28 +494,6 @@ func (s *State) eagerlySign(id Hash, content []byte, version uint64, replication
 	}
 
 	s.signObject(id, content, version, replication, owner)
-}
-
-// rebuildObjectIncrementVersion rebuilds an Object as a standalone FlatBuffer with version+1.
-func rebuildObjectIncrementVersion(obj *types.Object) []byte {
-	builder := flatbuffers.NewBuilder(512)
-
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version()+1)
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-	offset := types.ObjectEnd(builder)
-
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
 }
 
 // applyCreatedObjects stores newly created objects with deterministic IDs.
@@ -566,8 +547,9 @@ func (s *State) applyCreatedObjects(output *types.PodExecuteOutput, txHash [32]b
 			continue
 		}
 
-		data := rebuildObjectWithIDAndFees(id, &obj, fees)
-		s.objects.set(id, data)
+		next := obj.UnPack()
+		next.Id, next.Fees = id[:], fees
+		s.objects.set(id, next.Encode())
 
 		// Eagerly sign the created object at its initial version, binding its owner
 		// into the attestation hash.
@@ -599,59 +581,6 @@ func computeObjectID(txHash [32]byte, index uint32) Hash {
 	return blake3.Sum256(buf[:])
 }
 
-// rebuildObjectWithIDAndFees rebuilds an Object with a custom ID and overridden fees.
-func rebuildObjectWithIDAndFees(id Hash, obj *types.Object, fees uint64) []byte {
-	builder := flatbuffers.NewBuilder(512)
-
-	idVec := builder.CreateByteVector(id[:])
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, obj.Version())
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, fees)
-
-	offset := types.ObjectEnd(builder)
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
-}
-
-// writeObjectOwner rebuilds an object with a new owner (its parent bytes), a
-// new parent kind, and the tracker's already-bumped version, preserving every
-// other field (ID, replication, content, fees). A reparent rewrites the held
-// body's owner to mirror the tracker's new parent reference; the version is
-// stamped from the caller (the tracker's already-advanced version) so the
-// held copy never falls behind the version-conflict check a follow-up
-// mutation is validated against — GetObject, pod execution, and the daemon's
-// attestation collection all read this field as the object's current version.
-func writeObjectOwner(data []byte, newOwner [32]byte, newParentKind byte, newVersion uint64) []byte {
-	obj := types.GetRootAsObject(data, 0)
-	builder := flatbuffers.NewBuilder(512)
-
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(newOwner[:])
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, newVersion)
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-	types.ObjectAddParentKind(builder, newParentKind)
-
-	offset := types.ObjectEnd(builder)
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
-}
-
 // applyDeletedObjects removes the stored content of every object the transaction
 // declares deleted (tx.deleted_objects). It runs in the execution path, so only a
 // holder reaches it: a holder removes the object it stores, guarded by the
@@ -659,18 +588,12 @@ func writeObjectOwner(data []byte, newOwner [32]byte, newParentKind byte, newVer
 // (deposit release, refund, burn) does NOT run here — it runs once per deletion in
 // the commit loop on every node from the same declared set, so a holder never
 // accounts a deletion twice and a non-holder still accounts it. Content removal
-// reads the same network-uniform declared set the accounting uses, not the pod
-// output, so on every holder the two agree.
+// reads the same network-uniform set the accounting uses (deletedRefs), not the
+// pod output, so on every holder the two agree.
 func (s *State) applyDeletedObjects(tx *types.Transaction) {
-	data := tx.DeletedObjectsBytes()
-	const idSize = 32
-
 	sender := extractSender(tx)
 
-	for i := 0; i+idSize <= len(data); i += idSize {
-		var id Hash
-		copy(id[:], data[i:i+idSize])
-
+	for _, id := range deletedRefs(tx) {
 		s.deleteHeldContent(id, sender)
 	}
 }
@@ -805,31 +728,10 @@ func (s *State) ensureMutableVersions(tx *types.Transaction) {
 			continue
 		}
 
-		updated := rebuildObjectWithVersion(obj, ref.Version()+1)
-		s.objects.set(id, updated)
+		next := obj.UnPack()
+		next.Version = ref.Version() + 1
+		s.objects.set(id, next.Encode())
 	}
-}
-
-// rebuildObjectWithVersion rebuilds an Object as a standalone FlatBuffer with an explicit version.
-func rebuildObjectWithVersion(obj *types.Object, version uint64) []byte {
-	builder := flatbuffers.NewBuilder(512)
-
-	idVec := builder.CreateByteVector(obj.IdBytes())
-	ownerVec := builder.CreateByteVector(obj.OwnerBytes())
-	contentVec := builder.CreateByteVector(obj.ContentBytes())
-
-	types.ObjectStart(builder)
-	types.ObjectAddId(builder, idVec)
-	types.ObjectAddVersion(builder, version)
-	types.ObjectAddOwner(builder, ownerVec)
-	types.ObjectAddReplication(builder, obj.Replication())
-	types.ObjectAddContent(builder, contentVec)
-	types.ObjectAddFees(builder, obj.Fees())
-	offset := types.ObjectEnd(builder)
-
-	builder.Finish(offset)
-
-	return builder.FinishedBytes()
 }
 
 // extractPodID extracts the pod hash from a transaction.
