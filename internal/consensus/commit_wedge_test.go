@@ -7,25 +7,6 @@ import (
 	"BluePods/internal/types"
 )
 
-// splitByMembership partitions members into those that should support (the
-// designated producer first, then fill to wantSupport) and the rest as blamers.
-func splitByMembership(members []testValidator, designated testValidator, wantSupport int) (supporters, blamers []testValidator) {
-	supporters = append(supporters, designated)
-
-	for _, v := range members {
-		if v.pubKey == designated.pubKey {
-			continue
-		}
-		if len(supporters) < wantSupport {
-			supporters = append(supporters, v)
-		} else {
-			blamers = append(blamers, v)
-		}
-	}
-
-	return supporters, blamers
-}
-
 // TestCommitWedge_SilentHoldersUnblockThinBlameSplit reproduces the crash form of
 // the permanent commit wedge: two of ten validators die right after producing
 // their last vertices, and a round whose next-round frontier SPLIT during the
@@ -43,9 +24,9 @@ func splitByMembership(members []testValidator, designated testValidator, wantSu
 //
 // Layout: rounds 0-1 commit cleanly (all ten). Round 2 is the dead validators'
 // last produced round; its round-3 frontier splits 4/4 among the survivors, so
-// round 2 is undecided at the cursor. Round 3 is the BLOCKER: its round-4 frontier
-// splits 5 support / 3 blame. Round 4 is certified by all eight survivors at round
-// 5, and a survivor chain extends the store past the silence horizon.
+// round 2 is undecided at the cursor. Round 4, the first whose anchor may settle
+// round 2, is the BLOCKER: its round-5 frontier splits 5 support / 3 blame. Every
+// survivor signs the rounds above, which extend the store past the silence horizon.
 func TestCommitWedge_SilentHoldersUnblockThinBlameSplit(t *testing.T) {
 	vals, vs := newTestValidatorSet(10)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
@@ -55,118 +36,67 @@ func TestCommitWedge_SilentHoldersUnblockThinBlameSplit(t *testing.T) {
 	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
-	const wedge = 2 // the cursor round the scan must eventually pass
+	const (
+		wedge   = 2         // the cursor round the scan must eventually settle
+		blocker = wedge + 2 // the open round the scan must pass to do so
+	)
 
-	// The designated producers of rounds 2-4. Rounds 3 and 4 are produced by
-	// survivors only, so the dead pair is chosen outside all three designations.
-	p2 := designatedProducer(t, dag, vals, 2)
-	p3 := designatedProducer(t, dag, vals, 3)
-	p4 := designatedProducer(t, dag, vals, 4)
+	// The dead pair is chosen outside the designated producers of the rounds that count.
+	designated := make(map[Hash]bool)
+	for round := uint64(wedge); round <= blocker+2; round++ {
+		designated[designatedProducer(t, dag, vals, round).pubKey] = true
+	}
 
 	var dead, survivors []testValidator
 	for _, v := range vals {
-		notDesignated := v.pubKey != p2.pubKey && v.pubKey != p3.pubKey && v.pubKey != p4.pubKey
-		if len(dead) < 2 && notDesignated {
+		if len(dead) < 2 && !designated[v.pubKey] {
 			dead = append(dead, v)
 		} else {
 			survivors = append(survivors, v)
 		}
 	}
 
-	// Rounds 0-1: fully connected, so each is directly certified and commits.
-	r0 := connectedRound(t, dag, vals, 0, nil)
-	r1 := connectedRound(t, dag, vals, 1, r0)
+	// Rounds 0-2: all ten, fully connected. Round 3: survivors, split 4/4 on round 2.
+	// Round 4: survivors, all citing round 3. Round 5: survivors, 5 support / 3 blame on
+	// round 4, a stored blame below one third of the stake.
+	layFilledRounds(t, dag, vals, wedge)
+	split := layAbove(t, dag, survivors, wedge+1, dag.store.getByRound(wedge), designatedVertex(t, dag, wedge), 4, 0)
+	above := layFilled(t, dag, survivors, blocker, split)
+	below := layAbove(t, dag, survivors, blocker+1, above, designatedVertex(t, dag, blocker), 3, 0)
 
-	// Round 2: ALL TEN produce (the dead validators' last vertices), fully citing r1.
-	var v2 Hash
-	r2all := make([]Hash, 0, len(vals))
-	for _, v := range vals {
-		h := addDagVertex(t, dag, v, 2, r1)
-		r2all = append(r2all, h)
-		if v.pubKey == p2.pubKey {
-			v2 = h
+	for _, round := range []uint64{wedge, blocker} {
+		if verdict, _ := dag.directAnchorVerdict(round); verdict != verdictUndecided {
+			t.Fatalf("setup: round %d must be undecided, got verdict=%d", round, verdict)
 		}
 	}
 
-	r2noV2 := withoutHash(r2all, v2)
-
-	// Round 3: survivors only, split 4/4 on v2 → round 2 undecided at the cursor.
-	sup3, blm3 := splitByMembership(survivors, p3, 4)
-	var v3 Hash
-	r3all := make([]Hash, 0, len(survivors))
-	for _, v := range sup3 {
-		h := addDagVertex(t, dag, v, 3, r2all)
-		r3all = append(r3all, h)
-		if v.pubKey == p3.pubKey {
-			v3 = h
-		}
-	}
-	for _, v := range blm3 {
-		r3all = append(r3all, addDagVertex(t, dag, v, 3, r2noV2))
-	}
-
-	r3noV3 := withoutHash(r3all, v3)
-
-	// Round 4: survivors only, split 5 support / 3 blame on v3 → round 3 undecided
-	// with stored blame (75) below one third of the capped total (250). v4 cites all
-	// of round 3, so its causal history carries v3 and (via round 3's supporters) v2.
-	sup4, blm4 := splitByMembership(survivors, p4, 5)
-	var v4 Hash
-	for _, v := range sup4 {
-		h := addDagVertex(t, dag, v, 4, r3all)
-		if v.pubKey == p4.pubKey {
-			v4 = h
-		}
-	}
-	for _, v := range blm4 {
-		addDagVertex(t, dag, v, 4, r3noV3)
-	}
-
-	// Diagnostics: the failure below must be the wedge, not a broken fixture.
-	if verdict, _ := dag.directAnchorVerdict(wedge); verdict != verdictUndecided {
-		t.Fatalf("setup: round %d must be undecided, got verdict=%d", wedge, verdict)
-	}
-	if verdict, _ := dag.directAnchorVerdict(wedge + 1); verdict != verdictUndecided {
-		t.Fatalf("setup: blocking round %d must be undecided, got verdict=%d", wedge+1, verdict)
-	}
-
-	// Phase 1 — the silence span is not yet observable (store barely extends past the
-	// frontier), so the split round must still read as possibly-certifiable and the
-	// cursor must WAIT: this is the delayed-not-lost reading, and it guards the test
-	// against declaring impossibility from a shallow store.
+	// Phase 1: the anchor of the round after the blocker is certified, but the silence
+	// span is not yet observable, so the blocker must still read as possibly-certifiable
+	// and the cursor must WAIT. This is the delayed-not-lost reading, and it guards the
+	// test against declaring impossibility from a shallow store.
+	below = layFilled(t, dag, survivors, blocker+2, below)
 	dag.checkCommits()
 	if got := dag.LastCommittedRound(); got != wedge {
 		t.Fatalf("setup: expected the cursor to wait at round %d before the silence span is observable, got %d", wedge, got)
 	}
-	if dag.anchorCertImpossible(wedge + 1) {
-		t.Fatalf("setup: round %d must not be certification-impossible before the silence span is observable", wedge+1)
+	if dag.anchorCertImpossible(blocker) {
+		t.Fatalf("setup: round %d must not be certification-impossible before the silence span is observable", blocker)
 	}
 
-	// Round 5: all eight survivors certify v4 (200 of 250 capped stake).
-	for _, v := range survivors {
-		addDagVertex(t, dag, v, 5, []Hash{v4})
-	}
-	if dec := dag.anchorStatus(wedge + 2); dec.kind != anchorCommit || dec.anchor != v4 {
-		t.Fatalf("setup: resolving round %d must be a certified anchor (v4), got kind=%d", wedge+2, dec.kind)
+	// The survivors go on past the silence horizon of the blocker's frontier.
+	const last = blocker + 1 + anchorSilenceSpanRounds
+	for round := uint64(blocker + 3); round <= last; round++ {
+		below = layFilled(t, dag, survivors, round, below)
 	}
 
-	// Rounds 6..25: a survivor chain extends the store past the silence horizon for
-	// round 3's frontier (rounds 4..24 observed, the dead absent from all of them).
-	prev := []Hash{v4}
-	for r := uint64(6); r <= 25; r++ {
-		prev = []Hash{addDagVertex(t, dag, survivors[0], r, prev)}
-	}
-
-	// Phase 2 — the dead holders are provably silent across the whole span, so the
-	// split round is certification-impossible, the scan passes it, and the certified
-	// anchor at round 4 resolves rounds 2 and 3. On wedged code the cursor stays at 2.
+	// Phase 2: the dead holders are provably silent across the whole span, so the blocker
+	// is certification-impossible, the scan passes it, and the certified anchor beyond
+	// settles the cursor's round. Everything above follows. On wedged code the cursor
+	// stays where it was.
 	dag.checkCommits()
-	if got := dag.LastCommittedRound(); got <= wedge {
-		t.Fatalf("commit cursor wedged at round %d by a thin-blame split at round %d whose missing support is two dead validators: cursor=%d, scan=%d, certImpossible(%d)=%v",
-			wedge, wedge+1, got, dag.anchorStatus(wedge).kind, wedge+1, dag.anchorCertImpossible(wedge+1))
-	}
-	if got := dag.LastCommittedRound(); got < 5 {
-		t.Fatalf("expected rounds 2-4 all decided once the silence span is observable, cursor=%d", got)
+	if got := dag.LastCommittedRound(); got != last {
+		t.Fatalf("cursor at round %d, want %d: round %d decided %d, round %d certification-impossible: %v",
+			got, last, wedge, dag.anchorStatus(wedge).kind, blocker, dag.anchorCertImpossible(blocker))
 	}
 }
 
