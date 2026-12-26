@@ -176,7 +176,7 @@ func TestValidateOutput_UpdateFlippingOwnerReverts(t *testing.T) {
 	id := Hash{0x30}
 	input := objectFromBytes(buildObjectWithParent(id, Hash{0xAA}, 10, parentKindKeyRoot, []byte("coin")))
 
-	tx := buildCreatingTx(Hash{0x01}, 0, nil)
+	tx := buildCreatingTx(Hash{0x01}, 0, []refSpec{{id: id, hasID: true}})
 	output := buildUpdatedParentsOutput([]updatedSpec{{id: id, owner: Hash{0xCC}, parentKind: parentKindKeyRoot}})
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 
@@ -196,7 +196,7 @@ func TestValidateOutput_UpdateFlippingParentKindReverts(t *testing.T) {
 	owner := Hash{0xAA}
 	input := objectFromBytes(buildObjectWithParent(id, owner, 10, parentKindKeyRoot, []byte("coin")))
 
-	tx := buildCreatingTx(Hash{0x01}, 0, nil)
+	tx := buildCreatingTx(Hash{0x01}, 0, []refSpec{{id: id, hasID: true}})
 	output := buildUpdatedParentsOutput([]updatedSpec{{id: id, owner: owner, parentKind: parentKindObject}})
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 
@@ -216,7 +216,7 @@ func TestValidateOutput_ContentOnlyUpdateSucceeds(t *testing.T) {
 	owner := Hash{0xAA}
 	input := objectFromBytes(buildObjectWithParent(id, owner, 10, parentKindKeyRoot, []byte("old")))
 
-	tx := buildCreatingTx(Hash{0x01}, 0, nil)
+	tx := buildCreatingTx(Hash{0x01}, 0, []refSpec{{id: id, hasID: true}})
 	output := buildUpdatedParentsOutput([]updatedSpec{{id: id, owner: owner, parentKind: parentKindKeyRoot}})
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 

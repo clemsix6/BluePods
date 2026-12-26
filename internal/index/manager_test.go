@@ -2,7 +2,6 @@ package index
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 )
 
@@ -202,6 +201,8 @@ func TestManager_NewManagerRootIsEmpty(t *testing.T) {
 // several reader goroutines call CommittedFrontier concurrently, thousands of
 // times over. A dropped or misplaced frontierMu would show up here as a data
 // race even on a run where every individual assertion still happens to pass.
+// The writer holds after its first round until every reader has observed an
+// anchored round, so the readers are running while the other rounds are written.
 //
 // Every pair a reader observes during the race window is only recorded here,
 // and verified after the writer goroutine finishes (synchronized through the
@@ -216,6 +217,7 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 	// retained by RootAt at verification time -- eviction is not what this
 	// test is about.
 	const rounds = historyWindow - 1
+	const readers = 4
 
 	type pair struct {
 		round uint64
@@ -227,25 +229,38 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 
 	done := make(chan struct{})
 
+	var anchored sync.WaitGroup
+	anchored.Add(readers)
+
 	go func() {
 		defer close(done)
 		for round := uint64(1); round <= rounds; round++ {
 			m.ApplyEdge([32]byte{byte(round), byte(round >> 8)}, KeyRootKind, [32]byte{0x01})
 			m.SetFrontier(round)
+
+			if round == 1 {
+				anchored.Wait()
+			}
 		}
 	}()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			reported := false
 			for {
 				round, root := m.CommittedFrontier()
 
 				pairsMu.Lock()
 				pairs = append(pairs, pair{round, root})
 				pairsMu.Unlock()
+
+				if !reported && round > 0 {
+					anchored.Done()
+					reported = true
+				}
 
 				select {
 				case <-done:
@@ -257,11 +272,6 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 	}
 	wg.Wait()
 
-	if len(pairs) == 0 {
-		t.Fatal("no pairs observed")
-	}
-
-	checked := 0
 	for _, p := range pairs {
 		if p.round == 0 {
 			continue // observed before the writer's first SetFrontier call
@@ -274,11 +284,6 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 		if want != p.root {
 			t.Fatalf("torn read: CommittedFrontier paired round %d with root %x, but RootAt(%d) = %x", p.round, p.root, p.round, want)
 		}
-		checked++
-	}
-
-	if checked == 0 {
-		t.Fatal("every observed pair had round 0 -- readers never overlapped the writer")
 	}
 }
 
@@ -298,14 +303,20 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 // non-advancing guard makes the first write authoritative and nothing but
 // eviction ever removes it): whatever frontier a reader observes, RootAt of
 // that same round must return that same root.
+// The writer holds after its first round until every reader has observed an
+// anchored round, so the readers are running while the other rounds are written.
 func TestManager_RootAt_ConcurrentWithCommitPath(t *testing.T) {
 	m := NewManager()
 
 	// Stay inside historyWindow so no round a reader observes can be evicted
 	// between its CommittedFrontier and its RootAt call.
 	const rounds = historyWindow - 1
+	const readers = 4
 
 	done := make(chan struct{})
+
+	var anchored sync.WaitGroup
+	anchored.Add(readers)
 
 	go func() {
 		defer close(done)
@@ -319,16 +330,24 @@ func TestManager_RootAt_ConcurrentWithCommitPath(t *testing.T) {
 			}
 
 			m.SetFrontier(round)
+
+			if round == 1 {
+				anchored.Wait()
+			}
 		}
 	}()
 
 	var wg sync.WaitGroup
-	var observed atomic.Int64
 
-	for i := 0; i < 4; i++ {
+	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+
+			// Deferred as well, so a reader that fails early cannot strand the writer.
+			report := sync.OnceFunc(anchored.Done)
+			defer report()
+
 			for {
 				round, root := m.CommittedFrontier()
 
@@ -338,7 +357,7 @@ func TestManager_RootAt_ConcurrentWithCommitPath(t *testing.T) {
 				}
 
 				if round > 0 {
-					observed.Add(1)
+					report()
 				}
 
 				select {
@@ -351,8 +370,4 @@ func TestManager_RootAt_ConcurrentWithCommitPath(t *testing.T) {
 	}
 
 	wg.Wait()
-
-	if observed.Load() == 0 {
-		t.Fatal("readers never observed a recorded frontier -- they did not overlap the writer")
-	}
 }

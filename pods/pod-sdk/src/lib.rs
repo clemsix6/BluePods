@@ -47,6 +47,7 @@ pub const ERR_INVALID_INPUT: u32 = 1;
 pub const ERR_UNKNOWN_FUNCTION: u32 = 2;
 pub const ERR_INVALID_ARGS: u32 = 3;
 pub const ERR_MISSING_OBJECT: u32 = 4;
+pub const ERR_WRONG_KIND: u32 = 5;
 
 // ============================================================================
 // Runtime Interface
@@ -135,6 +136,9 @@ impl<'a> Context<'a> {
             version: obj.version(),
             owner: owner.bytes().try_into().ok()?,
             replication: obj.replication(),
+            fees: obj.fees(),
+            parent_kind: obj.parent_kind(),
+            kind: obj.kind(),
         })
     }
 
@@ -161,6 +165,12 @@ pub struct ObjectMeta {
     pub owner: [u8; 32],
     /// Replication factor (0 = singleton).
     pub replication: u16,
+    /// Storage deposit locked when the object was created.
+    pub fees: u64,
+    /// What `owner` names: a public key, or another object.
+    pub parent_kind: u8,
+    /// What the object is. The node refuses an update that changes it.
+    pub kind: ObjectKind,
 }
 
 // ============================================================================
@@ -181,6 +191,9 @@ pub struct CreatedObject {
     pub owner: [u8; 32],
     /// Replication factor (0 = singleton).
     pub replication: u16,
+    /// What the object is. The node accepts anything but a plain object only from
+    /// the system pod.
+    pub kind: ObjectKind,
     /// Content (Borsh or FlatBuffers serialized).
     pub content: Vec<u8>,
 }
@@ -342,6 +355,9 @@ fn build_output(result: ExecuteResult) -> Vec<u8> {
                 version: 0,
                 owner: obj.owner,
                 replication: obj.replication,
+                fees: 0, // Stamped by the node
+                parent_kind: 0,
+                kind: obj.kind,
             };
             build_object(&mut builder, &meta, &obj.content)
         })
@@ -401,6 +417,9 @@ fn build_object<'a>(
     obj_builder.add_owner(owner);
     obj_builder.add_replication(meta.replication);
     obj_builder.add_content(content_vec);
+    obj_builder.add_fees(meta.fees);
+    obj_builder.add_parent_kind(meta.parent_kind);
+    obj_builder.add_kind(meta.kind);
     obj_builder.finish()
 }
 

@@ -14,6 +14,10 @@ import (
 // single-output split from the reserve coin.
 const faucetSplitMaxGas uint64 = 1000
 
+// membershipMaxGas is the gas budget of a validator joining or leaving. It is free,
+// but the pod still runs within it.
+const membershipMaxGas uint64 = 1000
+
 // BuildSplitTx creates a signed split transaction as an ATX that moves `amount`
 // from the reserve coin to `toOwner`. The reserve coin is referenced both as a
 // mutable ref (at its current version) and as the gas coin, so the faucet pays
@@ -97,12 +101,12 @@ func BuildRegisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte,
 	args := EncodeRegisterValidatorArgs([]byte(quicAddr), blsPubkey, blsPoP, rewardCoin)
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
-	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "register_validator", args, []uint16{0}, 0, nil)
+	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
-	txOffset := BuildTxTable(builder, pubKey, systemPod, "register_validator", args, []uint16{0}, 0, nil, hash, sig)
+	txOffset := BuildTxTable(builder, pubKey, systemPod, "register_validator", args, []uint16{0}, membershipMaxGas, nil, hash, sig)
 	builder.Finish(txOffset)
 
 	return builder.FinishedBytes()
@@ -114,12 +118,12 @@ func BuildRegisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte,
 func BuildDeregisterValidatorRawTx(privKey ed25519.PrivateKey, systemPod [32]byte) []byte {
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
-	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "deregister_validator", nil, nil, 0, nil)
+	unsignedBytes := BuildUnsignedTxBytes(pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil)
 	hash := blake3.Sum256(unsignedBytes)
 	sig := ed25519.Sign(privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(512)
-	txOffset := BuildTxTable(builder, pubKey, systemPod, "deregister_validator", nil, nil, 0, nil, hash, sig)
+	txOffset := BuildTxTable(builder, pubKey, systemPod, "deregister_validator", nil, nil, membershipMaxGas, nil, hash, sig)
 	builder.Finish(txOffset)
 
 	return builder.FinishedBytes()

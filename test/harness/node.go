@@ -19,6 +19,9 @@ import (
 // escalating to Kill.
 const stopTimeout = 15 * time.Second
 
+// ulimitBlock is the unit POSIX gives the shell's file size limit, in bytes.
+const ulimitBlock = 512
+
 // NodeArgs configures a node process launch. Bootstrap and BootstrapAddr are
 // mutually exclusive: Bootstrap starts a fresh genesis validator with no
 // upstream; a non-empty BootstrapAddr starts a validator that syncs from and
@@ -41,6 +44,7 @@ type NodeArgs struct {
 	InitialMint       uint64 // InitialMint is the bootstrap mint amount (0 = node default)
 	TrustCheckpoint   string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against
 	InsecureBootstrap bool   // InsecureBootstrap joins without verification, for a founding committee that has no stable set to pin yet
+	Listener          bool   // Listener starts a node that follows the network without registering or producing
 }
 
 // Node is one managed node process: its identity (data directory, key, QUIC
@@ -55,6 +59,7 @@ type Node struct {
 	binaryPath string // binaryPath is the compiled node binary shared by every node
 
 	mu        sync.Mutex    // mu guards every field below
+	fileLimit int           // fileLimit caps the size of the files the next process writes, in bytes (0 = none)
 	args      NodeArgs      // args is the last NodeArgs passed to Start, reused (role-adjusted) by Restart
 	bootstrap bool          // bootstrap records whether THIS node is the cluster's bootstrap identity
 	cmd       *exec.Cmd     // cmd is the current live process, nil before the first Start
@@ -116,7 +121,7 @@ func (n *Node) Start(args NodeArgs) error {
 		return fmt.Errorf("open stderr.log for node %d:\n%w", n.Index, err)
 	}
 
-	cmd := exec.Command(n.binaryPath, n.buildArgs(args)...)
+	cmd := n.command(args)
 	cmd.Stderr = stderrLog
 
 	stdout, err := cmd.StdoutPipe()
@@ -150,6 +155,34 @@ func (n *Node) Start(args NodeArgs) error {
 	go n.awaitExit(cmd, done, &pumpDone)
 
 	return nil
+}
+
+// LimitFiles makes the node's next start run with a cap on the size of every file it
+// writes, in bytes: past it the kernel refuses the write, as a full disk would. Its
+// event stream is a pipe and is not affected. Zero lifts the cap.
+func (n *Node) LimitFiles(bytes int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.fileLimit = bytes
+}
+
+// command builds the process to start. A file cap is a property a process inherits,
+// so a shell sets it on itself and then becomes the node, keeping its PID.
+func (n *Node) command(args NodeArgs) *exec.Cmd {
+	n.mu.Lock()
+	limit := n.fileLimit
+	n.mu.Unlock()
+
+	nodeArgs := n.buildArgs(args)
+	if limit == 0 {
+		return exec.Command(n.binaryPath, nodeArgs...)
+	}
+
+	blocks := strconv.Itoa(limit / ulimitBlock)
+	shell := []string{"-c", `ulimit -f "$1" && shift && exec "$@"`, "sh", blocks, n.binaryPath}
+
+	return exec.Command("sh", append(shell, nodeArgs...)...)
 }
 
 // buildArgs constructs the node's command-line arguments. The harness always
@@ -196,6 +229,10 @@ func (n *Node) buildArgs(args NodeArgs) []string {
 	}
 
 	out = append(out, "--bootstrap-addr", args.BootstrapAddr)
+
+	if args.Listener {
+		out = append(out, "--listener")
+	}
 
 	// A syncing node pins its trust anchor. The checkpoint wins when both are
 	// set, so a cluster that learns a real one never falls back to the hatch.
@@ -314,6 +351,24 @@ func (n *Node) Kill() {
 
 	if done != nil {
 		<-done
+	}
+}
+
+// WaitExit waits for the process to end by itself and returns its exit code.
+func (n *Node) WaitExit(ctx context.Context) (int, error) {
+	n.mu.Lock()
+	cmd, done := n.cmd, n.done
+	n.mu.Unlock()
+
+	if cmd == nil {
+		return 0, fmt.Errorf("node %d never started", n.Index)
+	}
+
+	select {
+	case <-done:
+		return cmd.ProcessState.ExitCode(), nil
+	case <-ctx.Done():
+		return 0, fmt.Errorf("node %d still runs:\n%w", n.Index, ctx.Err())
 	}
 }
 
