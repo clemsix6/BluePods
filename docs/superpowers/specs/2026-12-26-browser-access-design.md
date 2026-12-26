@@ -138,7 +138,7 @@ Beyond that list a page discovers nothing by itself. A directory of open nodes k
 
 ## 6. Where trust starts
 
-To check a signature, a page must know who the validators are. The rule is the one of returning nodes (`2026-12-26-forgetting-history-design.md`, section 6): **a committee is believed for seven days after its date, and the most recent of those available is used.**
+To check a signature, a page must know who the validators are. The rule is the one of returning nodes (`2026-12-26-forgetting-history-design.md`, section 7): **a committee is believed for seven days after its date, and the most recent of those still believed is used.** One dated more than an hour ahead of the clock of the page is not believed.
 
 | Origin | Its date |
 |---|---|
@@ -184,7 +184,7 @@ Each answer carries one of three words:
 - **A name has an end.** Its entry outlives its expiry by a few epochs, so the page compares the expiry with the epoch the quorum names before it calls a name `proved`.
 - **Never backwards.** The page keeps the highest round it has verified, and refuses an anchor below it, on later visits too, as long as its start is a signed one.
 
-**What stays open: a true but old state.** Signed headers carry no date. A node that shows last week's rounds at their normal pace fools a page that has seen nothing more recent. A page that opens for the first time compares the round of two nodes when its list has two. The second delivery closes most of it, once rounds are dated (`2026-12-26-object-dates-design.md`): the network time of the signed round comes with its signatures, so a page whose clock is right sees how old its state is.
+**What stays open: a true but old state.** Signed headers carry no date. A node that shows last week's rounds at their normal pace fools a page that has seen nothing more recent. A page that opens for the first time compares the round of two nodes when its list has two. The second delivery closes most of it, once rounds are dated (`2026-12-26-object-dates-design.md`): the network time of the signed round comes with its signatures, so a page whose clock is right sees how old its state is. After a stop of the whole network its time runs late for a while, and a recent state then looks old. So the library gives the gap and rejects nothing for it: two nodes at the same network time are a network that is catching up.
 
 ## 8. Replicated objects
 
@@ -313,12 +313,12 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 |---|---|
 | Limits for strangers (#55) | The allowances of section 4 |
 | Listener mode (#48) | Where the entry is meant to run |
-| Network file (#33) | The identity, the founders, the signatures that cover the network |
+| Network file (#33) | The identity, the founders, the birth date of the network, which dates them, and the signatures that cover the network |
 | Attestation of the whole object (#19, #35) | What an attestation covers, the kind of an object, and how long former holders keep attesting |
 | Forgetting history | The trust file and its format. If it is not there, this work brings the file and the seven-day rule for clients |
 | Node queries | The recent rounds, the transactions and the feed. The entry can ship before, without them |
 | Provable state (#58) | The second delivery only |
-| Object dates | First delivery: the birth date of the network, which dates its founders as a committee. Second: the network time in the proven state, which tells an old state from a recent one. The rest of the second delivery works without it |
+| Object dates | The second delivery only: the network time in the proven state, which tells an old state from a recent one. The rest of that delivery works without it |
 
 **Two deliveries.** The first is everything but section 9. The second is section 9, and the words it changes in sections 6 and 7. An explorer can open with the first. A wallet that holds real value should wait for the second, since a balance is only the word of a node until then.
 
