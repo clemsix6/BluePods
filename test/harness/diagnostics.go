@@ -17,10 +17,6 @@ func (c *Cluster) Dump(t *testing.T) {
 	t.Helper()
 
 	for _, n := range c.Nodes() {
-		if n == nil {
-			continue
-		}
-
 		c.dumpNode(t, n)
 	}
 }

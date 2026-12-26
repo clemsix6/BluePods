@@ -13,11 +13,11 @@ const (
 	// anchorCrashScenarioSize is the validator count for TestScenarioAnchorCrash.
 	anchorCrashScenarioSize = 5
 
-	// anchorCrashSearchTimeout bounds the search for a round designated to a
-	// non-founder producer. consensus.round.advanced fires for every newly
+	// anchorCrashSearchTimeout bounds the search for a round designated to another
+	// producer than node 0. consensus.round.advanced fires for every newly
 	// advanced round (checkCommits, on a short tick) and the per-round
-	// designation is a deterministic hash spread roughly evenly across the 5
-	// equally staked validators, so a non-founder round turns up within a
+	// designation is a deterministic hash spread roughly evenly across the
+	// equally staked validators, so such a round turns up within a
 	// handful of rounds.
 	anchorCrashSearchTimeout = 60 * time.Second
 )
@@ -26,9 +26,9 @@ const (
 // designated anchor producer and kills that node before its round is
 // expected to decide. This is best effort: vertex production leads the
 // commit cursor by design, but nothing GUARANTEES the kill wins a race
-// against a very fast decision. If the designated node is the bootstrap,
-// the search keeps going for a later round designating a non-founder
-// (matching scenario_crash_test's non-bootstrap-victim scope). Either way
+// against a very fast decision. If the designated node is node 0, which the
+// scenario observes and submits through, the search keeps going for a later
+// round designating another one. Either way
 // the network must keep deciding: the target round is either explicitly
 // skipped or covered by a later anchor's causal batch, and new traffic
 // keeps committing. The killed node is restarted and must resume from the
@@ -46,9 +46,8 @@ func TestScenarioAnchorCrash(t *testing.T) {
 	cli := c.Client(0)
 
 	byPubkey := indexByPubkey(t, c)
-	founderHex := hexPubkey(t, node0)
 
-	targetRound, victim := waitNonFounderDesignation(t, node0, founderHex, byPubkey)
+	targetRound, victim := waitOtherDesignation(t, node0, byPubkey)
 	t.Logf("anchor crash: round %d designated node %d", targetRound, victim)
 
 	c.Kill(victim)
@@ -96,10 +95,10 @@ func indexByPubkey(t *testing.T, c *harness.Cluster) map[string]int {
 	return out
 }
 
-// waitNonFounderDesignation scans consensus.round.advanced events in round
-// order, starting from round 1, until one designates a node other than the
-// founder, returning that round and the designated node's index.
-func waitNonFounderDesignation(t *testing.T, node0 *harness.Node, founderHex string, byPubkey map[string]int) (uint64, int) {
+// waitOtherDesignation scans node0's consensus.round.advanced events in round
+// order, starting from round 1, until one designates another node,
+// returning that round and the designated node's index.
+func waitOtherDesignation(t *testing.T, node0 *harness.Node, byPubkey map[string]int) (uint64, int) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), anchorCrashSearchTimeout)
@@ -109,20 +108,20 @@ func waitNonFounderDesignation(t *testing.T, node0 *harness.Node, founderHex str
 	for {
 		ev, err := node0.WaitEvent(ctx, "consensus.round.advanced", harness.AttrGE("round", nextMin))
 		if err != nil {
-			t.Fatalf("no round.advanced designating a non-founder producer within %v: %v", anchorCrashSearchTimeout, err)
+			t.Fatalf("no round.advanced designating another producer than node 0 within %v: %v", anchorCrashSearchTimeout, err)
 		}
 
 		round, _ := ev.Attrs["round"].(float64)
 		designated, _ := ev.Attrs["designated"].(string)
 		nextMin = uint64(round) + 1
 
-		if designated == founderHex {
-			continue
-		}
-
 		idx, ok := byPubkey[designated]
 		if !ok {
 			t.Fatalf("round.advanced designated an unrecognized pubkey %s", designated)
+		}
+
+		if idx == node0.Index {
+			continue
 		}
 
 		return uint64(round), idx

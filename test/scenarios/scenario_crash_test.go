@@ -12,13 +12,11 @@ const (
 	// crashScenarioSize is the validator count for TestScenarioCrash.
 	crashScenarioSize = 5
 
-	// crashVictim is a non-bootstrap node index. Killing the bootstrap
-	// exercises a different restart path (harness.Node.Restart passes no
-	// --bootstrap-addr for it) and is out of scope here.
+	// crashVictim is the node killed: any but node 0, which the traffic goes through.
 	crashVictim = 3
 )
 
-// TestScenarioCrash hard-kills a non-bootstrap node while a background
+// TestScenarioCrash hard-kills a validator while a background
 // traffic loop runs through node 0, confirms the surviving 4 keep
 // committing (including a fresh transaction submitted with the victim down,
 // required on every survivor), restarts the killed node, and confirms it

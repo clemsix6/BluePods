@@ -21,16 +21,14 @@ const (
 	// stakeScenarioSize is the validator count for TestScenarioStake.
 	stakeScenarioSize = 5
 
-	// unbondCoinFunding funds the fresh singleton coin a non-founder validator
+	// unbondCoinFunding funds the fresh singleton coin a founder
 	// unbonds part of its self-stake into. It only needs to cover the unbond
 	// tx's own gas fee (it is both the credited coin and the gas coin), so a
-	// modest amount comfortably below the validator's setup self-stake
-	// (defaultStakeTarget, ~1e11 on the harness's default mint) is enough.
+	// modest amount far below the stake is enough.
 	unbondCoinFunding = uint64(1_000_000)
 
-	// unbondAmount is the PART of self-stake unbonded: far below the
-	// validator's setup self-stake, so the operation never touches the
-	// minimum-stake floor.
+	// unbondAmount is the PART of self-stake unbonded: far below what a founder
+	// has at stake, so the operation never touches the minimum-stake floor.
 	unbondAmount = uint64(500_000)
 
 	// delegateFunding funds the fresh wallet that delegates to a validator; it
@@ -64,9 +62,7 @@ const (
 // stakeDelta captures one stake operation's fingerprint terms immediately
 // before and after it commits, both queried from the SAME node (cli's): each
 // snapshot is one node's own locally-evaluable view, and the delta between
-// two of them cancels any constant cross-scenario baseline (like the
-// per-registration supply-identity inflation from this cluster's own
-// non-founder registrations) that never changes across the single operation
+// two of them cancels whatever does not change across the single operation
 // being measured. amount is the operation's signed effect on TotalBonded
 // (positive for delegate, negative for unbond/undelegate); fee is the tx's
 // own fees.deducted amount.
@@ -79,7 +75,7 @@ type stakeDelta struct {
 }
 
 // TestScenarioStake drives a 5-node cluster through the stake lifecycle no
-// prior scenario exercised: a non-founder validator partially unbonding its
+// prior scenario exercised: a founder partially unbonding its
 // self-stake back to a coin, a fresh wallet delegating to that validator, and
 // the same delegator fully undelegating. All three effects are IMMEDIATE at
 // commit, in the same transaction that applies them (unlike register/
@@ -94,13 +90,7 @@ type stakeDelta struct {
 // fingerprint's coins/bonded/deposits/fees terms immediately before and after
 // each operation and checks the DELTA conserves exactly, with the
 // bonded<->coins transfer equal to the amount moved and the residual accounted
-// for by that operation's own fee. It is a delta check by design; the raw
-// per-node identity holds too, as the next paragraph explains.
-//
-// Teardown's per-node supply identity holds as well: this cluster's 4
-// non-founder setup registrations each stamp a zero deposit rather than an
-// unpaid one, so the raw identity is exact, the same as every other 5-node
-// functional scenario in this corpus.
+// for by that operation's own fee. The raw per-node identity is checked at teardown.
 func TestScenarioStake(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -198,7 +188,7 @@ func requireNotValidator(t *testing.T, cli *client.Client, pubkey ed25519.Public
 
 // TestScenarioDeregisterWithDelegators drives the deregistration path for a
 // validator that still carries a live delegation across an epoch boundary: a fresh
-// wallet delegates to a non-founder validator, that validator deregisters, and the
+// wallet delegates to a founder, that validator deregisters, and the
 // cluster crosses the boundary that would otherwise apply the queued removal. The
 // removal is deferred while the delegated stake is bonded, so the delegated total
 // never leaves total_bonded uncredited and the per-node supply identity stays exact
@@ -245,9 +235,9 @@ func TestScenarioDeregisterWithDelegators(t *testing.T) {
 	requireSupplyIdentity(t, c)
 }
 
-// testUnbondCreditsCoin has validator (a non-founder validator whose wallet is
-// rebuilt from its own node key, already self-staked by the harness's default
-// setup) unbond part of that self-stake into a fresh singleton coin it owns.
+// testUnbondCreditsCoin has validator (a founder whose wallet is rebuilt from
+// its own node key, staked by the network file) unbond part of its self-stake
+// into a fresh singleton coin it owns.
 // It confirms the commit succeeds on every node, the stake.unbonded event
 // carries the validator/coin/amount, and the coin's balance nets the credit
 // against the unbond tx's own gas fee (the coin is both credited and gas

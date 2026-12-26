@@ -17,11 +17,6 @@ const sponsoredScenarioSize = 5
 // sponsor pay gas from its own coin (the sender's signature authorizes the
 // operation, the sponsor's co-signature binds fee_payer/valid_until), and the
 // commit-time valid_until rejection when a sponsorship carries no bound.
-//
-// Teardown is still red on the per-node supply identity: the default stake
-// setup's non-founder registrations each stamp a storage deposit no coin
-// pays (+1000 per registration), inflating the supply term — the same
-// circumstance as every other 5-node functional scenario in this corpus.
 func TestScenarioSponsored(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")

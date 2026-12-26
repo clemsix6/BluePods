@@ -1,20 +1,25 @@
 package harness
 
-// clusterOpts holds a Cluster's configuration, defaulted by NewCluster and
+// clusterOpts holds a Cluster's configuration, defaulted by resolveOptions and
 // customized by Option values.
 type clusterOpts struct {
-	epochLength       uint64 // epochLength is rounds per epoch, written in the network file
-	gossipFanout      int    // gossipFanout is peers per vertex gossip (0 = node default, or size for big clusters)
-	syncBuffer        int    // syncBuffer is the sync buffer in seconds (0 = node default)
-	initialMint       uint64 // initialMint is the whole supply of the network file, the founder's stake and coin together
-	maxChurn          int    // maxChurn is the max validator changes per epoch, written in the network file (0 = unlimited)
-	stake             uint64 // stake overrides the default equal per-validator bond amount (0 = computed)
-	withoutStakeSetup bool   // withoutStakeSetup skips NewCluster's default stake bonding
-	withoutInvariants bool   // withoutInvariants skips NewCluster's teardown invariant check
+	epochLength  uint64 // epochLength is rounds per epoch, written in the network file
+	maxChurn     int    // maxChurn is the max validator changes per epoch, written in the network file (0 = unlimited)
+	lateFounders int    // lateFounders is how many founders the network file names beyond the nodes started
 }
 
 // Option configures a Cluster at construction.
 type Option func(*clusterOpts)
+
+// resolveOptions applies opts over the defaults.
+func resolveOptions(opts []Option) clusterOpts {
+	o := clusterOpts{epochLength: defaultEpochLength}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	return o
+}
 
 // WithEpochLength sets the rounds per epoch, within what the network file allows.
 func WithEpochLength(n uint64) Option {
@@ -26,15 +31,9 @@ func WithMaxChurn(n int) Option {
 	return func(o *clusterOpts) { o.maxChurn = n }
 }
 
-// WithoutStakeSetup skips NewCluster's default equal-stake bonding, leaving
-// only the founder's genesis self-stake — the founder-heavy regime.
-func WithoutStakeSetup() Option {
-	return func(o *clusterOpts) { o.withoutStakeSetup = true }
-}
-
-// WithoutInvariants skips the automatic teardown invariant check, for a
-// scenario that deliberately ends in a state the checker would reject (for
-// example inside an open partition).
-func WithoutInvariants() Option {
-	return func(o *clusterOpts) { o.withoutInvariants = true }
+// WithLateFounders names n more founders in the network file than nodes are started.
+// They take the indices after the cluster's size, hold the same stake as the others, and
+// wait for StartFounder. The nodes that do start must hold a quorum without them.
+func WithLateFounders(n int) Option {
+	return func(o *clusterOpts) { o.lateFounders = n }
 }

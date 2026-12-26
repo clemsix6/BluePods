@@ -29,8 +29,8 @@ const (
 	coldRestartSplitAmount = uint64(500_000)
 	coldRestartSplitCount  = 3
 
-	// coldRestartFounderBondAmount is bonded by the FOUNDER, on top of its
-	// genesis self-stake, before extinction. Without this step the founder's
+	// coldRestartFounderBondAmount is bonded by node 0, on top of the stake the
+	// network file gives it, before extinction. Without this step its
 	// live self-stake never diverges from its genesis value in the first
 	// place, and a restart re-seeding it back to that SAME value would be
 	// indistinguishable from correct behavior: the bond gives the restart a
@@ -38,9 +38,8 @@ const (
 	// durable restore rather than a tautology.
 	coldRestartFounderBondAmount = uint64(7_000_000)
 
-	// coldRestartFounderFundAmount funds the founder's own extra bond coin:
-	// the bonded amount plus headroom for the bond transaction's own gas fee
-	// (mirrors test/harness/setup.go's bondFeeMargin).
+	// coldRestartFounderFundAmount funds that extra bond: the bonded amount plus
+	// headroom for the bond transaction's own gas fee.
 	coldRestartFounderFundAmount = coldRestartFounderBondAmount + 10_000
 
 	// coldRestartTrafficFunding/Amount size the post-restart liveness check's
@@ -50,41 +49,24 @@ const (
 )
 
 // TestScenarioColdRestart is the one scenario in this corpus that stops the
-// ENTIRE cluster, bootstrap node included, and brings it back from a cold
-// start. No other scenario ever restarts the bootstrap: TestScenarioCrash
-// explicitly kills a non-bootstrap victim instead, because bootstrap's
-// restart takes a different code path (cmd/node's seedGenesisState), and this
-// scenario exercises that path: rebuilding the live validator set from durable
-// state without seeding genesis again.
+// ENTIRE cluster and brings it back from a cold start: every node has to rebuild
+// the live validator set from its own durable state, without seeding genesis
+// again, while no quorum is there to ask.
 //
-// Phase A gives the founder's self-stake a live divergence from its genesis
+// Phase A gives node 0's self-stake a live divergence from its genesis
 // value (an extra bond on top of the genesis self-stake) before stopping
 // everything, so the restart has something to lose. Phase B stops every
-// node gracefully (non-bootstrap first, bootstrap last), also exercising the
-// node.stopping event path (graceful SIGTERM), which no other scenario
-// triggers (every other adversarial scenario uses Kill). Phase C brings the
-// bootstrap node back first, with no upstream, over its own data directory,
-// then brings the other four back one at a time, each resuming from the
-// committed state it stopped on. Phase D confirms the cardinal
-// properties hold across the cold restart, with founder_stake_preserved as
+// node gracefully, also exercising the node.stopping event path (graceful
+// SIGTERM), where most adversarial scenarios kill instead. Phase C brings the
+// nodes back one at a time, each resuming from the committed state it stopped
+// on. Phase D confirms the cardinal properties hold across the cold restart, with founder_stake_preserved as
 // the discriminating sub-test for the durable validator-set restore.
 //
-// The restart rebuilds the live validator set from the snapshot persisted
-// with the commit cursor (consensus.New loads it), so every validator's
-// stake comes back and totalBonded no longer collapses to the founder's bare
-// genesis self-stake. Any residual per-node supply-identity gap at teardown
-// is the small per-registration storage-deposit leak from this cluster's
-// four non-founder registrations (a separate, still-open issue), a few
-// thousand units — not the cluster-scale validator-set loss.
-//
-// founder_stake_preserved asserts the CORRECT behavior and holds: the
-// founder's totalBonded and coinsTotal survive a bootstrap restart
-// unchanged. The consensus engine starts from the live set persisted with the
-// commit cursor, and reads the founders' genesis stakes on a fresh chain
-// only. The bond
-// applied in Phase A therefore stays bonded, and the coin debited to fund it
-// stays debited. See the sub-test for the exact before/after numbers logged
-// as evidence.
+// The consensus engine starts from the live set persisted with the commit
+// cursor, and reads the founders' genesis stakes on a fresh chain only. The
+// bond applied in Phase A therefore stays bonded, and the coin debited to fund
+// it stays debited. See founder_stake_preserved for the exact before/after numbers
+// logged as evidence.
 func TestScenarioColdRestart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -96,13 +78,13 @@ func TestScenarioColdRestart(t *testing.T) {
 
 	preRound, preFingerprints, w, coin := coldRestartPhaseA(t, c, node0, cli0)
 	coldRestartPhaseB(t, c, node0)
-	coldRestartPhaseC(t, c, node0)
+	coldRestartPhaseC(t, c)
 	coldRestartPhaseD(t, c, node0, cli0, w, coin, preRound, preFingerprints)
 }
 
 // coldRestartPhaseA drives normal cluster life before extinction: a funded
-// wallet performs a few ordinary splits (all committed everywhere), then the
-// founder bonds extra self-stake on top of its genesis figure so the
+// wallet performs a few ordinary splits (all committed everywhere), then
+// node 0 bonds extra self-stake on top of its genesis figure so the
 // restart in Phase C has a live divergence to erase. It returns the
 // committed round reached, every alive node's fingerprint, and the wallet
 // and coin whose state Phase D confirms survives.
@@ -144,11 +126,9 @@ func coldRestartPhaseA(t *testing.T, c *harness.Cluster, node0 *harness.Node, cl
 	return preRound, preFingerprints, w, coin
 }
 
-// coldRestartPhaseB stops every node gracefully, non-bootstrap nodes first
-// and the bootstrap node last, confirms none of them is alive afterward, and
-// confirms Stop's graceful SIGTERM actually exercised the node.stopping
-// event path (no other scenario in this corpus uses Stop; every other
-// adversarial scenario kills instead).
+// coldRestartPhaseB stops every node gracefully, node 0 last, confirms none of
+// them is alive afterward, and confirms the SIGTERM actually exercised the
+// node.stopping event path.
 func coldRestartPhaseB(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
 	t.Helper()
 
@@ -170,36 +150,21 @@ func coldRestartPhaseB(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
 	}
 }
 
-// coldRestartPhaseC brings the cluster back from total extinction: the
-// bootstrap node first, with no upstream over its own data directory
-// (Node.Restart's syncFrom argument is irrelevant for the node that started
-// as the cluster's bootstrap identity, since it always restarts with
-// no --bootstrap-addr — see test/harness/node.go), waited
-// for via node.ready in the NEW journal segment (mirroring
-// Cluster.Restart's own e.Seg >= nextSeg pattern, test/harness/cluster.go);
-// then the other four through the ordinary Cluster.Restart.
+// coldRestartPhaseC brings the cluster back from total extinction, one node at a
+// time.
 //
-// Every one of the four resumes from its own data directory (node.resumed):
-// this is the recovery that CANNOT go through a join. The four come back one
-// at a time, so the first of them sees a single live node holding a minority
-// of the stake — no quorum exists to attest anything to it, and none can
+// Every one of them resumes from its own data directory (node.resumed):
+// this is the recovery that CANNOT go through a join. The first to come back sees
+// no live node at all, and the next ones a minority
+// of the stake — no quorum exists to attest anything to them, and none can
 // exist until enough of them are back. A restart that had to prove its state
 // to the network before going live would deadlock the whole cluster here, by
 // construction. Resuming is what makes extinction recoverable: each node
 // already owns the history it stopped on.
-func coldRestartPhaseC(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
+func coldRestartPhaseC(t *testing.T, c *harness.Cluster) {
 	t.Helper()
 
-	bootstrapSegment := inSegmentAfter(node0)
-
-	requireNoErr(t, node0.Restart(""))
-
-	if _, err := node0.WaitEvent(stepCtx(t), "node.ready", bootstrapSegment); err != nil {
-		c.Dump(t)
-		t.Fatalf("bootstrap node did not become ready after cold restart: %v", err)
-	}
-
-	for i := 1; i < coldRestartScenarioSize; i++ {
+	for i := range coldRestartScenarioSize {
 		n := c.Node(i)
 		newSegment := inSegmentAfter(n)
 
@@ -254,14 +219,14 @@ func coldRestartPhaseD(t *testing.T, c *harness.Cluster, node0 *harness.Node, cl
 			preFp.CoinsTotal, postFp.CoinsTotal, int64(postFp.CoinsTotal)-int64(preFp.CoinsTotal))
 
 		if postFp.TotalBonded != preFp.TotalBonded {
-			t.Fatalf("node 0 totalBonded not conserved across a bootstrap restart: pre=%d post=%d "+
-				"(the restart must rebuild the live validator set from durable state and re-seed the founder merge-safely, "+
+			t.Fatalf("node 0 totalBonded not conserved across a cold restart: pre=%d post=%d "+
+				"(the restart must rebuild the live validator set from durable state, "+
 				"preserving the %d bonded on top of its genesis self-stake before extinction)",
 				preFp.TotalBonded, postFp.TotalBonded, coldRestartFounderBondAmount)
 		}
 		if postFp.CoinsTotal != preFp.CoinsTotal {
-			t.Fatalf("node 0 coinsTotal not conserved across a bootstrap restart: pre=%d post=%d "+
-				"(the coin debited to fund the founder's extra bond stays debited, matching the preserved totalBonded above)",
+			t.Fatalf("node 0 coinsTotal not conserved across a cold restart: pre=%d post=%d "+
+				"(the coin debited to fund its extra bond stays debited, matching the preserved totalBonded above)",
 				preFp.CoinsTotal, postFp.CoinsTotal)
 		}
 	})
@@ -275,20 +240,20 @@ func coldRestartPhaseD(t *testing.T, c *harness.Cluster, node0 *harness.Node, cl
 	})
 }
 
-// TestScenarioColdRestartEpochs restarts the bootstrap node past the genesis
-// epoch and confirms it refreezes the SAME committee the rest of the cluster
-// does at the next boundary. With epochs enabled the committee is frozen at
+// TestScenarioColdRestartEpochs restarts a founder past the genesis
+// epoch and confirms it freezes the SAME committee the rest of the cluster
+// does at the next boundary. The committee is frozen at
 // every boundary from the committed member set, so that set must survive the
-// bootstrap restart: otherwise the restarted node re-seeds a founder-only set
-// and freezes a divergent committee, a durable fork of the execution shard,
+// restart: otherwise the restarted node would rebuild another one
+// and freeze a divergent committee, a durable fork of the execution shard,
 // routed reads, and BLS quorum resolution.
 //
-// TestScenarioColdRestart runs with epochs disabled and never crosses a
+// TestScenarioColdRestart keeps the default epoch length and need not cross a
 // boundary, so it cannot exercise the boundary freeze after a restart. This
-// leg fills that gap: it reaches epoch >= 1, restarts the bootstrap node over
+// leg fills that gap: it reaches epoch >= 1, restarts node 0 over
 // its own data directory, crosses another boundary, and relies on the
 // automatic teardown convergence check (registered by NewCluster) to assert
-// every node — the restarted bootstrap included — agrees on the committed
+// every node — the restarted one included — agrees on the committed
 // (round, fingerprint) after the post-restart boundary.
 func TestScenarioColdRestartEpochs(t *testing.T) {
 	if testing.Short() {
@@ -299,33 +264,13 @@ func TestScenarioColdRestartEpochs(t *testing.T) {
 	node0 := c.Node(0)
 
 	// Reach epoch >= 1 before restarting, so the restart happens past the
-	// genesis epoch, where the committed-set restore used to be skipped.
+	// genesis epoch, whose committee the network file alone would give back.
 	waitNextBoundary(t, node0)
 
-	coldRestartEpochsRestartBootstrap(t, c, node0)
+	requireNoErr(t, node0.Stop())
+	c.Restart(node0.Index)
 
 	// Cross another boundary after the restart: this is the freeze that forks
 	// if the committed member set did not survive the restart.
 	waitNextBoundary(t, node0)
-}
-
-// coldRestartEpochsRestartBootstrap restarts the bootstrap node over its own
-// data directory in bootstrap mode (the syncFrom argument is irrelevant for the
-// bootstrap identity — see test/harness/node.go) and waits for it to become
-// ready in its new journal segment, mirroring coldRestartPhaseC's bootstrap
-// handling.
-func coldRestartEpochsRestartBootstrap(t *testing.T, c *harness.Cluster, node0 *harness.Node) {
-	t.Helper()
-
-	newSegment := inSegmentAfter(node0)
-
-	// Restart spawns a new process without stopping the old one (its contract
-	// delegates that to the caller); stop first, or the new process loses the
-	// storage lock to the still-live old one and dies at boot.
-	requireNoErr(t, node0.Stop())
-	requireNoErr(t, node0.Restart(""))
-	if _, err := node0.WaitEvent(stepCtx(t), "node.ready", newSegment); err != nil {
-		c.Dump(t)
-		t.Fatalf("bootstrap node did not become ready after restart past a boundary: %v", err)
-	}
 }

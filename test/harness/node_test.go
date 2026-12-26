@@ -14,10 +14,10 @@ import (
 	"BluePods/pkg/client"
 )
 
-// startTestBootstrap builds the node binary and system pod once, then starts
-// a fresh single-node bootstrap under t.TempDir(), returning it. The caller
+// startTestFounder builds the node binary and system pod once, then starts the
+// only founder of a network under t.TempDir(), returning it. The caller
 // is responsible for killing it (directly or via t.Cleanup).
-func startTestBootstrap(t *testing.T) *Node {
+func startTestFounder(t *testing.T) *Node {
 	t.Helper()
 
 	binPath, err := nodeBinary()
@@ -48,7 +48,7 @@ func startTestBootstrap(t *testing.T) *Node {
 		t.Fatalf("read system pod: %v", err)
 	}
 	network := filepath.Join(dir, "network.json")
-	if err := writeNetwork(network, n, blake3.Sum256(podBytes), resolveOptions(1, nil)); err != nil {
+	if err := writeNetwork(network, []*Node{n}, blake3.Sum256(podBytes), resolveOptions(nil)); err != nil {
 		t.Fatalf("write network: %v", err)
 	}
 
@@ -74,10 +74,10 @@ func waitReady(t *testing.T, n *Node, timeout time.Duration) Event {
 	return ev
 }
 
-// TestNodeStartAndReady asserts a bootstrap node reaches node.started then
+// TestNodeStartAndReady asserts a founder reaches node.started then
 // node.ready under real process startup.
 func TestNodeStartAndReady(t *testing.T) {
-	n := startTestBootstrap(t)
+	n := startTestFounder(t)
 	t.Cleanup(n.Kill)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -103,7 +103,7 @@ func TestNodeStartAndReady(t *testing.T) {
 // flight. Alive() must go false and ParseError must stay nil: a truncated
 // final line is dropped structurally, never fed to the journal.
 func TestNodeKillMidTraffic(t *testing.T) {
-	n := startTestBootstrap(t)
+	n := startTestFounder(t)
 	waitReady(t, n, 30*time.Second)
 
 	podPath, err := systemPodPath()
@@ -160,7 +160,7 @@ func TestNodeKillMidTraffic(t *testing.T) {
 // TestNodeRestartOpensNewSegment asserts Restart reuses the same identity,
 // opens journal segment 1, and reaches node.ready again.
 func TestNodeRestartOpensNewSegment(t *testing.T) {
-	n := startTestBootstrap(t)
+	n := startTestFounder(t)
 	waitReady(t, n, 30*time.Second)
 
 	n.Kill()
@@ -168,7 +168,7 @@ func TestNodeRestartOpensNewSegment(t *testing.T) {
 		t.Fatal("node should not be alive after Kill")
 	}
 
-	if err := n.Restart(""); err != nil {
+	if err := n.Restart(); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	t.Cleanup(n.Kill)

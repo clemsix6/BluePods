@@ -72,7 +72,8 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioListener` | 5+1 |
-| functional | `TestScenarioJoinerStake` | 2+2 |
+| functional | `TestScenarioFounders` | 3+1 |
+| functional | `TestScenarioJoinerStake` | 3+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
@@ -104,10 +105,9 @@ func TestScenarioExample(t *testing.T) {
 ### Cluster and node lifecycle
 
 `harness.NewCluster(t, size, opts...)` builds the node binary (once per test
-binary), starts `size` real node processes with `--log-format=json
---test-hooks`, waits for the whole cluster to reach round 1, bonds an equal
-stake behind every non-founder validator so consensus weight is distributed,
-and registers automatic teardown. A minimal scenario:
+binary), founds a network of `size` real node processes with
+`--log-format=json --test-hooks`, and registers automatic teardown. A minimal
+scenario:
 
 ```go
 func TestScenarioExample(t *testing.T) {
@@ -138,27 +138,47 @@ func TestScenarioExample(t *testing.T) {
 }
 ```
 
-Every node starts from the same network file (`--network`), which the harness
-writes in the cluster's directory before anything runs: node 0 is its only
-founder, with a tenth of the supply staked and the rest in its starting coin,
-and the other nodes join it. The epoch length and the churn cap are settings of
-that file, not of a node, so they must be values the file allows. Nodes also run
-with `--faucet`, off by default in the binary: scenarios fund their wallets
-through node 0, the owner of that coin.
+A cluster starts in three steps. The harness gives every node its key, then
+writes the network file (`--network`) that names them all as founders, then
+starts them all at once with the same arguments. Each starts from that file:
+none syncs, registers or bonds. `NewCluster` returns once every node is ready
+and has committed a round, so consensus weight is spread over the whole cluster
+from the first round, and a scenario needs no wait of its own before it counts
+on a quorum.
+
+The founders share half of the supply as stake, in equal parts. The rest is in
+starting coins. Node 0's holds the reserve the faucet draws from, so scenarios
+fund their wallets through node 0; every other node key has a small one, to pay
+fees. Each founder also has an owner key, apart from its node key, whose coin
+receives its rewards. The faucet is off by default in the binary, and the
+harness turns it on (`--faucet`).
+
+The epoch length and the churn cap are settings of the network file, not of a
+node, so they must be values the file allows: a cluster that asks for another is
+refused before any node starts.
 
 `Option` values tune the cluster at construction: `WithEpochLength`,
-`WithMaxChurn`, `WithoutStakeSetup` (leaves only the founder's genesis
-self-stake, for testing the founder-heavy regime), and `WithoutInvariants`
-(below).
+`WithMaxChurn`, and `WithLateFounders(n)`, which names `n` more founders in the
+file than nodes are started. They take the indices after `size`, and wait for
+`StartFounder`. The nodes that do start must hold a quorum without them.
 
 Node verbs, used on `c.Node(i)` or through the cluster:
 
 - `cluster.Kill(i)`: SIGKILL, a real crash.
 - `cluster.Restart(i)`: starts the same node again with the same key, data
-  directory and port. A node that has been running **resumes** from the
-  committed state in that directory (`node.resumed`) and catches up through
-  gossip: it owns that history, so it fetches no snapshot and verifies
-  nothing. This is the node's real recovery path, and what the harness tests.
+  directory, port and arguments, whichever node it is. A node that has been
+  running **resumes** from the committed state in that directory
+  (`node.resumed`) and catches up through gossip: it owns that history, so it
+  needs no upstream, fetches no snapshot and verifies nothing. This is the
+  node's real recovery path, and what the harness tests.
+- `cluster.StartFounder(i)`: starts a founder `WithLateFounders` kept out,
+  returning once it is ready and has committed a round. It starts from the file
+  like the others and gets the rounds it missed from them.
+- `cluster.LoseDisk(i)`: gives a stopped node an empty data directory for its
+  next start. A founder then refuses to start, since the others hold what it
+  signed: `Node(i).Restart()` followed by `Node(i).WaitExit(ctx)` shows it.
+- `cluster.Resync(i)`: starts that node again with an upstream and a checkpoint,
+  so that it syncs, returning once it is ready.
 - `cluster.Spawn()`: starts a brand-new node that must register and sync,
   returning once it reports `sync.completed`.
 - `cluster.SpawnListener()`: starts a brand-new node with `--listener`, returning
@@ -167,23 +187,24 @@ Node verbs, used on `c.Node(i)` or through the cluster:
   produces a vertex. It counts among the nodes the teardown invariants compare.
 
 A node **syncs only when it holds nothing of its own**, and that is the join
-the **verified path** governs. Cluster startup, `Spawn` and `Restart` alike
+the **verified path** governs. `Spawn`, `SpawnListener` and `Resync` alike
 read the checkpoint their source published (its newest
 `epoch.validators.frozen`: the epoch and that epoch's validator-set root) and
 pass it as `--trust-checkpoint <epoch>:<root hex>` — the binary decides which
-path it is on from its data directory, not from the flags, and a restart simply
-leaves the anchor unused. A joiner rebuilds the checkpointed epoch's validator
-tree from the holder snapshot it imported, requires it to hash to the pinned
-root, and requires a stake quorum of that set to attest the index root it
-recomputed for itself; anything else aborts the join with `node.stopping
-reason=sync_unverified`, and `sync.completed` never
-lands. `cluster.SpawnWithCheckpoint(checkpoint)` bypasses that derivation to
+path it is on from its data directory, not from the flags, and a node that
+joined and restarts simply leaves the anchor unused.
+
+A joiner rebuilds the checkpointed epoch's validator tree from the holder
+snapshot it imported, requires it to hash to the pinned root, and requires a
+stake quorum of that set to attest the index root it recomputed for itself;
+anything else aborts the join with `node.stopping reason=sync_unverified`, and
+`sync.completed` never lands. `cluster.SpawnWithCheckpoint(checkpoint)` bypasses that derivation to
 hand a scenario-supplied checkpoint straight to the new node instead — the
 hook `TestScenarioJoining` uses to drive the refusal path with a checkpoint
 that names no committee the cluster actually has, asserting on the returned
 node's journal since `sync.completed` never lands for it either. Given an empty
-checkpoint, the node is started without one: the founder of the network file then
-judges the join, which only a snapshot of epoch 0 or 1 allows.
+checkpoint, the node is started without one: the founders of the network file then
+judge the join, which only a snapshot of epoch 0 or 1 allows.
 
 The split matters for the scenarios that stop nodes. A restart that had to
 prove its state to a live quorum could never bring a fully stopped cluster back
@@ -245,20 +266,21 @@ segment; a round committed twice never carries two different anchors), and
 supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
-Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
-in a state the checker would reject on purpose (for example, one that ends
-inside an open partition). The opt-out must be visible in the scenario code,
-never used to silence a real finding — see "Bug triage protocol" below for
-what to do when the checker is right to fail.
+No option turns the pass off: a scenario ends in a state the checker accepts, so
+one that partitions its cluster heals it first. A scenario may also call
+`CheckInvariants` itself, to prove a state it is about to change. See "Bug
+triage protocol" below for what to do when the checker is right to fail.
 
 ## Harness API reference
 
 | Symbol | What it does |
 |---|---|
-| `harness.NewCluster(t, size, opts...) *Cluster` | Builds and starts a cluster, registers teardown |
-| `(*Cluster) Node(i) *Node` / `Nodes() []*Node` / `Alive() []*Node` | Access started nodes |
+| `harness.NewCluster(t, size, opts...) *Cluster` | Founds and starts a cluster, registers teardown |
+| `(*Cluster) Node(i) *Node` / `Nodes() []*Node` / `Alive() []*Node` | Access the nodes, a founder yet to start included in the first two |
 | `(*Cluster) Client(i) *client.Client` | Client connected to node `i`, the same code a real client runs |
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
+| `(*Cluster) StartFounder(i)` | Start a founder `WithLateFounders` kept out |
+| `(*Cluster) LoseDisk(i)` / `Resync(i)` | Empty a stopped node's data directory, then bring it back through a sync |
 | `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnListener() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
@@ -266,11 +288,10 @@ what to do when the checker is right to fail.
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |
 | `(*Node) WaitEvent(ctx, name, preds...) (Event, error)` | Block until a matching event lands |
 | `(*Journal) Events(name, preds...) []Event` | Read a node's journal (`n.Journal()`) without blocking |
-| `(*Node) Stop() error` / `Kill()` / `Restart(syncFrom string) error` / `SetTrustCheckpoint(cp string)` | Process control |
+| `(*Node) Stop() error` / `Kill()` / `Restart() error` / `WaitExit(ctx) (int, error)` | Process control |
 | `(*Node) Alive() bool` / `Journal() *Journal` / `ParseError() error` | Node introspection |
 | `harness.Attr(key, want) Pred` / `AttrGE(key, min) Pred` | Event attribute predicates |
-| `harness.WithEpochLength/WithMaxChurn/WithoutStakeSetup/WithoutInvariants` | Cluster tuning options |
-| `harness.WithoutStakeSetup()` / `WithoutInvariants()` | Opt out of a default |
+| `harness.WithEpochLength/WithMaxChurn/WithLateFounders` | Cluster tuning options |
 
 Client and daemon operations (`pkg/client`, `pkg/daemon`) are the same code
 a real client uses. `pkg/daemon` is not wrapped by the cluster: a scenario

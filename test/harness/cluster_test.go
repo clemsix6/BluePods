@@ -13,27 +13,63 @@ import (
 	"BluePods/pkg/client"
 )
 
-// TestClusterBasics starts a 3-node cluster, asserts the default stake setup
-// completed (every node's journal shows both non-founder bonds, since
-// consensus replicates the commit stream to every node), drives a coin
-// split through Client(0) to commitment on every node, and round-trips a
-// partition and heal.
-//
-// WithoutInvariants: this test is about orchestration mechanics, not full
-// invariant validation (that is CheckInvariants' own test). A known,
-// reproducible project bug (not a harness defect; see the Task 17 report)
-// makes cross-node fingerprints diverge whenever 2+ validators register
-// within the same cluster, so the automatic convergence/supply check would
-// fail here through no fault of the mechanics under test.
-func TestClusterBasics(t *testing.T) {
-	c := NewCluster(t, 3, WithoutInvariants())
+// requireFounded fails the test unless n started from the network file: it took no state
+// from a peer and submitted no registration.
+func requireFounded(t *testing.T, n *Node) {
+	t.Helper()
 
-	for _, n := range c.Nodes() {
-		got := n.Journal().Events("stake.bonded")
-		if len(got) != 2 {
-			t.Fatalf("node %d: expected 2 stake.bonded events (one per non-founder), got %d", n.Index, len(got))
+	for _, name := range []string{"sync.completed", "sync.snapshot.applied"} {
+		if got := len(n.Journal().Events(name)); got != 0 {
+			t.Errorf("node %d recorded %d %s events: a founder starts from the network file", n.Index, got, name)
 		}
 	}
+
+	key, err := nodePubkey(n)
+	if err != nil {
+		t.Fatalf("node %d: %v", n.Index, err)
+	}
+	if got := len(n.Journal().Events("epoch.validator.registered", Attr("validator", hex.EncodeToString(key[:])))); got != 0 {
+		t.Errorf("node %d registered: the network file already made it a validator", n.Index)
+	}
+}
+
+// requireEqualStakes fails the test unless every node of c counts all of them as
+// validators and seats, with the founders' share of the supply bonded.
+func requireEqualStakes(t *testing.T, c *Cluster) {
+	t.Helper()
+
+	size := len(c.Nodes())
+	for _, n := range c.Nodes() {
+		status, err := c.Client(n.Index).Status()
+		if err != nil {
+			t.Fatalf("status of node %d: %v", n.Index, err)
+		}
+		if int(status.Validators) != size || int(status.EpochHolders) != size {
+			t.Errorf("node %d counts %d validators and %d epoch holders, want %d of each",
+				n.Index, status.Validators, status.EpochHolders, size)
+		}
+	}
+
+	fp, err := c.Client(0).Fingerprint()
+	if err != nil {
+		t.Fatalf("fingerprint: %v", err)
+	}
+	stake := networkSupply / stakedShare / uint64(size)
+	if fp.TotalBonded != stake*uint64(size) || fp.TotalSupply != networkSupply {
+		t.Errorf("bonded %d of a supply of %d, want %d of %d", fp.TotalBonded, fp.TotalSupply, stake*uint64(size), networkSupply)
+	}
+}
+
+// TestClusterBasics founds a 3-node cluster: every node starts from the file, and the
+// stakes are there without a single bond. It then drives a coin split through Client(0)
+// to commitment on every node, and round-trips a partition and heal.
+func TestClusterBasics(t *testing.T) {
+	c := NewCluster(t, 3)
+
+	for _, n := range c.Nodes() {
+		requireFounded(t, n)
+	}
+	requireEqualStakes(t, c)
 
 	w := client.NewWallet()
 	cli0 := c.Client(0)
@@ -77,11 +113,8 @@ func TestClusterBasics(t *testing.T) {
 // node it syncs from, and complete the verification the node binary now runs
 // before it reports sync.completed. Without this the whole scenario corpus
 // would prove nothing about the gate.
-//
-// WithoutInvariants for the same reason as TestClusterBasics: the newcomer's
-// registration is a second one in this cluster.
 func TestClusterSpawnJoinsOnTheVerifiedPath(t *testing.T) {
-	c := NewCluster(t, 2, WithoutInvariants())
+	c := NewCluster(t, 2)
 
 	// Spawn itself is the assertion: it waits for sync.completed, which a node
 	// that failed verification never emits (it exits instead).
@@ -111,7 +144,7 @@ func TestClusterSpawnJoinsOnTheVerifiedPath(t *testing.T) {
 	// wait for the newcomer to commit rounds for itself first. A node stopped
 	// with nothing of its own on disk has nothing to resume and correctly joins
 	// again, which is a different claim from the one under test here.
-	waitCtx, cancel := context.WithTimeout(context.Background(), nodeReadyTimeout)
+	waitCtx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
 	if _, err := n.WaitEvent(waitCtx, "node.ready"); err != nil {
@@ -169,23 +202,14 @@ const verifiedJoinLog = "synced state verified against the anchored root"
 // observable exactly where an operator and a scenario look for it —
 // node.stopping with reason "sync_unverified".
 func TestClusterJoinRefusesAWrongCheckpoint(t *testing.T) {
-	c := NewCluster(t, 2, WithoutInvariants())
-
-	source := c.firstAlive(-1)
-	if source == nil {
-		t.Fatal("no alive node to sync from")
-	}
+	c := NewCluster(t, 2)
 
 	// Same epoch, a root no committee hashes to.
 	wrong := fmt.Sprintf("%d:%s", 0, strings.Repeat("ab", 32))
 
-	refused, err := c.startOneErr(99, source.QUICAddr, wrong)
-	if err != nil {
-		t.Fatalf("start the refusing node: %v", err)
-	}
-	t.Cleanup(func() { refused.Stop() })
+	refused := c.SpawnWithCheckpoint(wrong)
 
-	ctx, cancel := context.WithTimeout(context.Background(), nodeReadyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
 	if _, err := refused.WaitEvent(ctx, "node.stopping", Attr("reason", "sync_unverified")); err != nil {
@@ -200,9 +224,9 @@ func TestClusterJoinRefusesAWrongCheckpoint(t *testing.T) {
 // TestClusterFounderJudgesAnEarlyJoin joins without a checkpoint, while the network is
 // in its first epoch: the founder of the file attests the state, through the same gate.
 func TestClusterFounderJudgesAnEarlyJoin(t *testing.T) {
-	c := NewCluster(t, 1, WithoutInvariants())
+	c := NewCluster(t, 1)
 	n := c.SpawnWithCheckpoint("")
-	c.waitNodeReady(n)
+	c.waitStart(n, "node.ready")
 
 	if len(n.Journal().Events("sync.completed")) != 1 {
 		t.Fatal("the node is ready without having completed a sync")

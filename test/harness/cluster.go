@@ -14,52 +14,36 @@ import (
 	"BluePods/pkg/client"
 )
 
-const (
-	// sequentialStartupMax is the largest cluster size started one node at a
-	// time (matching production registration flow); larger clusters start
-	// their validators in one parallel batch.
-	sequentialStartupMax = 10
-
-	// nodeReadyTimeout bounds how long NewCluster waits for a single node to
-	// report node.ready.
-	nodeReadyTimeout = 60 * time.Second
-
-	// roundAdvanceTimeout bounds how long NewCluster waits for the whole
-	// cluster to reach round 1 once every node is individually ready.
-	roundAdvanceTimeout = 60 * time.Second
-
-	// defaultInitialMint is the whole supply of a cluster's network. It is
-	// generously large relative to bondFeeMargin so the equal-stake computation
-	// in setup.go has ample precision at any realistic cluster size.
-	defaultInitialMint = 1_000_000_000_000
-)
+// startTimeout bounds each wait for a node that starts: to be ready, to sync, to
+// commit its first round.
+const startTimeout = 60 * time.Second
 
 // Cluster manages a group of real node processes for one scenario: their
-// startup sequencing, client/daemon access, kill/restart/spawn, network
-// partitioning, and the teardown invariant check.
+// startup, client access, kill/restart/spawn, network partitioning, and the
+// teardown invariant check.
 type Cluster struct {
 	t *testing.T // t is the owning test
 
-	dir         string      // dir is the cluster's base temp directory (each node gets a subdirectory)
-	binaryPath  string      // binaryPath is the compiled node binary, shared across the cluster
-	systemPod   string      // systemPod is the path to the system pod WASM
-	systemPodID [32]byte    // systemPodID is the system pod ID (BLAKE3 of the WASM)
-	network     string      // network is the path of the network file every node is given
-	opts        clusterOpts // opts is the cluster's resolved configuration
+	dir         string   // dir is the cluster's base temp directory (each node gets a subdirectory)
+	binaryPath  string   // binaryPath is the compiled node binary, shared across the cluster
+	systemPod   string   // systemPod is the path to the system pod WASM
+	systemPodID [32]byte // systemPodID is the system pod ID (BLAKE3 of the WASM)
+	network     string   // network is the path of the network file every node is given
 
 	mu    sync.Mutex // mu guards nodes (Spawn appends to it)
-	nodes []*Node    // nodes is every node started so far, indexed by position
+	nodes []*Node    // nodes is every node of the cluster, founders first, indexed by position
 
 	clientsMu sync.Mutex             // clientsMu guards clients
 	clients   map[int]*client.Client // clients caches one client.Client per node index, keyed by Node.Index
 }
 
-// NewCluster builds the node binary once, starts size real node processes
-// (the founder plus validators), waits for the cluster to reach round 1, bonds
-// an equal stake behind every non-founder validator (unless
-// WithoutStakeSetup), and registers teardown: nodes are registered for
-// t.Cleanup BEFORE the invariant check, so t.Cleanup's LIFO order runs the
-// invariant check first, over still-alive nodes, then stops them.
+// NewCluster founds a network of size real node processes: it gives each its key,
+// writes the network file that names them all, starts them at once with the same
+// arguments, and waits until every one of them is ready and has committed a round. The
+// founders hold equal stakes, and node 0 also holds the reserve the faucet draws from.
+//
+// Teardown runs last registered first, so the invariants are checked over nodes that are
+// still alive, and only for a cluster that did start.
 func NewCluster(t *testing.T, size int, opts ...Option) *Cluster {
 	t.Helper()
 
@@ -67,209 +51,81 @@ func NewCluster(t *testing.T, size int, opts ...Option) *Cluster {
 		t.Fatalf("cluster size must be at least 1, got %d", size)
 	}
 
-	o := resolveOptions(size, opts)
-
-	binPath, err := nodeBinary()
-	if err != nil {
-		t.Fatalf("build node binary: %v", err)
+	c := &Cluster{t: t}
+	if err := c.prepare(); err != nil {
+		t.Fatalf("prepare cluster: %v", err)
+	}
+	if err := c.found(size, resolveOptions(opts)); err != nil {
+		t.Fatalf("found cluster: %v", err)
 	}
 
-	podPath, err := systemPodPath()
-	if err != nil {
-		t.Fatalf("locate system pod: %v", err)
-	}
-
-	podBytes, err := os.ReadFile(podPath)
-	if err != nil {
-		t.Fatalf("read system pod: %v", err)
-	}
-
-	dir, err := os.MkdirTemp(t.ArtifactDir(), "cluster-")
-	if err != nil {
-		t.Fatalf("create cluster dir: %v", err)
-	}
-
-	c := &Cluster{
-		t:           t,
-		dir:         dir,
-		binaryPath:  binPath,
-		systemPod:   podPath,
-		systemPodID: blake3.Sum256(podBytes),
-		network:     filepath.Join(dir, "network.json"),
-		opts:        o,
-	}
-
-	c.startCluster(size)
-
-	// Registration order matters: t.Cleanup runs LIFO, so registering Stop
-	// first and the invariant check second makes the check run BEFORE nodes
-	// stop, over still-alive nodes.
 	t.Cleanup(c.stopAll)
-	if !o.withoutInvariants {
-		t.Cleanup(func() { c.CheckInvariants(t) })
-	}
-
-	if !o.withoutStakeSetup {
-		c.setupStakes()
-	}
+	c.startFounders(c.Nodes()[:size])
+	t.Cleanup(func() { c.CheckInvariants(t) })
 
 	return c
 }
 
-// resolveOptions applies opts over the defaults, some of which depend on the size: a
-// large cluster fans gossip out to every peer.
-func resolveOptions(size int, opts []Option) clusterOpts {
-	o := clusterOpts{initialMint: defaultInitialMint, epochLength: defaultEpochLength}
-	for _, opt := range opts {
-		opt(&o)
+// prepare builds what the nodes run and the directory they run in.
+func (c *Cluster) prepare() error {
+	var err error
+
+	if c.binaryPath, err = nodeBinary(); err != nil {
+		return fmt.Errorf("build node binary:\n%w", err)
+	}
+	if c.systemPod, err = systemPodPath(); err != nil {
+		return fmt.Errorf("locate system pod:\n%w", err)
 	}
 
-	if o.gossipFanout == 0 && size > sequentialStartupMax {
-		o.gossipFanout = size
-	}
-
-	return o
-}
-
-// startCluster writes the network file and starts its founder, then every validator,
-// then waits for the whole cluster to reach round 1.
-func (c *Cluster) startCluster(size int) {
-	c.t.Helper()
-
-	founder, err := c.newNode(0)
+	pod, err := os.ReadFile(c.systemPod)
 	if err != nil {
-		c.t.Fatalf("%v", err)
+		return fmt.Errorf("read system pod:\n%w", err)
 	}
-	if err := writeNetwork(c.network, founder, c.systemPodID, c.opts); err != nil {
-		c.t.Fatalf("%v", err)
-	}
-	if err := founder.Start(c.tuning()); err != nil {
-		c.t.Fatalf("start the founder: %v", err)
-	}
+	c.systemPodID = blake3.Sum256(pod)
 
-	c.nodes = []*Node{founder}
-	c.waitNodeReady(founder)
-
-	if size > 1 {
-		if size <= sequentialStartupMax {
-			c.startValidatorsSequential(size, founder)
-		} else {
-			c.startValidatorsParallel(size, founder)
-		}
+	if c.dir, err = os.MkdirTemp(c.t.ArtifactDir(), "cluster-"); err != nil {
+		return fmt.Errorf("create cluster dir:\n%w", err)
 	}
+	c.network = filepath.Join(c.dir, "network.json")
 
-	ctx, cancel := context.WithTimeout(context.Background(), roundAdvanceTimeout)
-	defer cancel()
-
-	if err := c.WaitAll(ctx, "consensus.round.advanced", AttrGE("round", 1)); err != nil {
-		c.Dump(c.t)
-		c.t.Fatalf("cluster did not reach round 1: %v", err)
-	}
+	return nil
 }
 
-// startValidatorsSequential starts validators one at a time, waiting for
-// each to become ready before starting the next (matches production
-// registration flow). Each pins the founder's newest checkpoint, as Spawn does:
-// the founder of the file alone could not judge the last ones to join when
-// epochs are short.
-func (c *Cluster) startValidatorsSequential(size int, founder *Node) {
-	c.t.Helper()
-
-	for i := 1; i < size; i++ {
-		n := c.startOne(i, founder.QUICAddr, c.trustCheckpointFrom(founder))
+// found creates the founders, those that will start late included, and writes the
+// network file that names them. It starts none.
+func (c *Cluster) found(size int, o clusterOpts) error {
+	for i := range size + o.lateFounders {
+		n, err := c.newNode(i)
+		if err != nil {
+			return err
+		}
 		c.nodes = append(c.nodes, n)
-		c.waitNodeReady(n)
 	}
+
+	return writeNetwork(c.network, c.nodes, c.systemPodID, o)
 }
 
-// startValidatorsParallel starts every validator concurrently, then waits
-// for all of them, for clusters large enough that sequential startup would
-// be too slow. The spawned goroutines report failures over a channel and
-// never call c.t.Fatalf themselves: FailNow (which Fatalf calls) must run on
-// the goroutine running the test, never one the test spawns.
-func (c *Cluster) startValidatorsParallel(size int, founder *Node) {
+// startFounders starts founders from the network file, all at once: each needs the
+// others to commit. It returns once every one of them is ready and has committed a round.
+func (c *Cluster) startFounders(founders []*Node) {
 	c.t.Helper()
 
-	checkpoint := c.trustCheckpointFrom(founder)
-
-	c.nodes = append(c.nodes, make([]*Node, size-1)...)
-
-	type result struct {
-		idx int
-		n   *Node
-		err error
-	}
-
-	results := make(chan result, size-1)
-	for i := 1; i < size; i++ {
-		go func(idx int) {
-			n, err := c.startOneErr(idx, founder.QUICAddr, checkpoint)
-			results <- result{idx: idx, n: n, err: err}
-		}(i)
-	}
-
-	for i := 1; i < size; i++ {
-		r := <-results
-		if r.err != nil {
-			c.t.Fatalf("start node %d: %v", r.idx, r.err)
+	for _, n := range founders {
+		if err := n.Start(c.nodeArgs()); err != nil {
+			c.t.Fatalf("start founder: %v", err)
 		}
-		c.nodes[r.idx] = r.n
 	}
 
-	for i := 1; i < size; i++ {
-		c.waitNodeReady(c.nodes[i])
-	}
-}
-
-// startOne allocates a port, creates a node under the cluster's directory,
-// and starts it against an upstream with the cluster's tuning, failing the test
-// on error.
-func (c *Cluster) startOne(index int, bootstrapAddr, checkpoint string) *Node {
-	c.t.Helper()
-
-	n, err := c.startOneErr(index, bootstrapAddr, checkpoint)
-	if err != nil {
-		c.t.Fatalf("%v", err)
-	}
-
-	return n
-}
-
-// startOneErr is startOne's non-fatal core: it never touches *testing.T, so
-// it is safe to call from a goroutine startValidatorsParallel spawns (only
-// the test's own goroutine may call t.Fatalf/FailNow).
-func (c *Cluster) startOneErr(index int, bootstrapAddr, checkpoint string) (*Node, error) {
-	args := c.tuning()
-	args.BootstrapAddr = bootstrapAddr
-	args.TrustCheckpoint = checkpoint
-
-	return c.launch(index, args)
-}
-
-// tuning returns the settings every node of the cluster shares, which are all the
-// founder needs. The caller adds what depends on the node: its upstream, its trust
-// anchor and its mode.
-func (c *Cluster) tuning() NodeArgs {
-	return NodeArgs{
-		Network:      c.network,
-		SystemPod:    c.systemPod,
-		SyncBuffer:   c.opts.syncBuffer,
-		GossipFanout: c.opts.gossipFanout,
+	for _, n := range founders {
+		c.waitStart(n, "node.ready")
+		c.waitStart(n, "consensus.anchor.committed")
 	}
 }
 
-// launch creates a node and starts it with args.
-func (c *Cluster) launch(index int, args NodeArgs) (*Node, error) {
-	n, err := c.newNode(index)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := n.Start(args); err != nil {
-		return nil, fmt.Errorf("start node %d:\n%w", index, err)
-	}
-
-	return n, nil
+// nodeArgs returns the settings every node of the cluster shares, which are all a
+// founder needs. A node that joins adds its upstream, its trust anchor and its mode.
+func (c *Cluster) nodeArgs() NodeArgs {
+	return NodeArgs{Network: c.network, SystemPod: c.systemPod}
 }
 
 // newNode allocates a port and creates a node under the cluster's directory, without
@@ -290,37 +146,25 @@ func (c *Cluster) newNode(index int) (*Node, error) {
 	return n, nil
 }
 
-// waitNodeReady blocks until n reports node.ready, dumping diagnostics and
-// failing the test on timeout.
-func (c *Cluster) waitNodeReady(n *Node) {
+// waitStart blocks until n, which is starting, records the event name, dumping
+// diagnostics and failing the test on timeout.
+func (c *Cluster) waitStart(n *Node, name string, preds ...Pred) {
 	c.t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), nodeReadyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	if _, err := n.WaitEvent(ctx, "node.ready"); err != nil {
+	if _, err := n.WaitEvent(ctx, name, preds...); err != nil {
 		c.Dump(c.t)
-		c.t.Fatalf("node %d did not become ready: %v", n.Index, err)
+		c.t.Fatalf("node %d started and never recorded %s: %v", n.Index, name, err)
 	}
 }
 
-// stopAll gracefully stops every node, in parallel. Registered as the first
-// (innermost-running, since t.Cleanup is LIFO) teardown step.
+// stopAll gracefully stops every node, in parallel.
 func (c *Cluster) stopAll() {
-	c.mu.Lock()
-	nodes := append([]*Node{}, c.nodes...)
-	c.mu.Unlock()
-
 	var wg sync.WaitGroup
-	for _, n := range nodes {
-		if n == nil {
-			continue
-		}
-		wg.Add(1)
-		go func(n *Node) {
-			defer wg.Done()
-			n.Stop()
-		}(n)
+	for _, n := range c.Nodes() {
+		wg.Go(func() { n.Stop() })
 	}
 	wg.Wait()
 }
@@ -333,7 +177,8 @@ func (c *Cluster) Node(i int) *Node {
 	return c.nodes[i]
 }
 
-// Nodes returns every node started so far.
+// Nodes returns every node of the cluster, whether it runs or not. A founder that has
+// yet to start is one of them.
 func (c *Cluster) Nodes() []*Node {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -345,7 +190,7 @@ func (c *Cluster) Nodes() []*Node {
 func (c *Cluster) Alive() []*Node {
 	var out []*Node
 	for _, n := range c.Nodes() {
-		if n != nil && n.Alive() {
+		if n.Alive() {
 			out = append(out, n)
 		}
 	}
@@ -356,247 +201,6 @@ func (c *Cluster) Alive() []*Node {
 // SystemPod returns the system pod ID every client and daemon in the
 // cluster is configured with.
 func (c *Cluster) SystemPod() [32]byte { return c.systemPodID }
-
-// Client creates a client.Client connected to node i.
-func (c *Cluster) Client(i int) *client.Client {
-	c.t.Helper()
-
-	return c.clientFor(c.Node(i))
-}
-
-// clientFor creates a client.Client connected to n, failing the test on
-// error. Callers that must keep going or degrade gracefully when a node is
-// unreachable (fingerprint polling, diagnostics) use newClientFor instead.
-func (c *Cluster) clientFor(n *Node) *client.Client {
-	c.t.Helper()
-
-	cli, err := c.newClientFor(n)
-	if err != nil {
-		c.t.Fatalf("client for node %d: %v", n.Index, err)
-	}
-
-	return cli
-}
-
-// newClientFor returns a client.Client connected to n without failing the
-// test on error, creating and caching one the first time n is asked for.
-// NewClient pays a connect-and-status round trip; QUICTransport dials fresh
-// per RPC rather than holding a persistent connection, and a node's
-// QUICAddr never changes across restarts, so one cached client per node
-// index is safe to reuse for the cluster's lifetime — sparing repeated
-// callers (fingerprint polling chief among them) that round trip on every
-// call.
-func (c *Cluster) newClientFor(n *Node) (*client.Client, error) {
-	c.clientsMu.Lock()
-	defer c.clientsMu.Unlock()
-
-	if cli, ok := c.clients[n.Index]; ok {
-		return cli, nil
-	}
-
-	cli, err := client.NewClient(n.QUICAddr, c.systemPodID)
-	if err != nil {
-		return nil, err
-	}
-
-	if c.clients == nil {
-		c.clients = make(map[int]*client.Client)
-	}
-	c.clients[n.Index] = cli
-
-	return cli, nil
-}
-
-// Kill hard-kills node i.
-func (c *Cluster) Kill(i int) {
-	c.Node(i).Kill()
-}
-
-// Restart restarts node i with the same key, data directory and port, and
-// waits for it to become ready again in its new journal segment. A node that
-// has been running resumes from the committed state in that directory: it
-// syncs nothing and verifies nothing, because there is no foreign state to
-// judge. The upstream and the checkpoint are still passed, for a directory that
-// turns out to be empty; they simply go unused.
-func (c *Cluster) Restart(i int) {
-	c.t.Helper()
-
-	n := c.Node(i)
-	nextSeg := n.Journal().currentSegment() + 1
-
-	if err := c.restartNode(n); err != nil {
-		c.t.Fatalf("restart node %d: %v", i, err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), nodeReadyTimeout)
-	defer cancel()
-
-	inNewSegment := func(e Event) bool { return e.Seg >= nextSeg }
-	if _, err := n.WaitEvent(ctx, "node.ready", inNewSegment); err != nil {
-		c.Dump(c.t)
-		c.t.Fatalf("node %d did not become ready after restart: %v", i, err)
-	}
-}
-
-// restartNode restarts n with the flags its identity dictates: the cluster's
-// founder comes back with no upstream, every other node with
-// the upstream and checkpoint a join would need. Which path the binary then
-// takes is ITS decision, read off the data directory — a restart over adopted
-// state resumes; only a node holding nothing of its own syncs and verifies.
-func (c *Cluster) restartNode(n *Node) error {
-	c.t.Helper()
-
-	if n.isBootstrap() {
-		return n.Restart("")
-	}
-
-	source := c.firstAlive(n.Index)
-	if source == nil {
-		return fmt.Errorf("no alive node to sync from")
-	}
-
-	n.SetTrustCheckpoint(c.trustCheckpointFrom(source))
-
-	return n.Restart(source.QUICAddr)
-}
-
-// Spawn starts a brand-new node that registers and syncs against the
-// cluster, waiting for it to report sync.completed before returning. The
-// newcomer pins a real checkpoint read off the node it syncs from, so
-// sync.completed here means the verified path completed — a spawned node that
-// cannot prove its snapshot never reaches it.
-func (c *Cluster) Spawn() *Node {
-	c.t.Helper()
-
-	c.mu.Lock()
-	idx := len(c.nodes)
-	c.mu.Unlock()
-
-	source := c.firstAlive(-1)
-	if source == nil {
-		c.t.Fatalf("spawn: no alive node to sync from")
-	}
-
-	n := c.startOne(idx, source.QUICAddr, c.trustCheckpointFrom(source))
-
-	c.mu.Lock()
-	c.nodes = append(c.nodes, n)
-	c.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), nodeReadyTimeout)
-	defer cancel()
-
-	if _, err := n.WaitEvent(ctx, "sync.completed"); err != nil {
-		c.Dump(c.t)
-		c.t.Fatalf("spawned node %d did not sync: %v", idx, err)
-	}
-
-	return n
-}
-
-// SpawnListener starts a brand-new node in listener mode against the cluster,
-// under the same verified join as Spawn, and waits for it to report node.ready:
-// it never registers, so nothing else tells that it is up and answering. It is
-// a node like any other to Alive and to the teardown invariants, which require
-// it to hold the same state as the validators.
-func (c *Cluster) SpawnListener() *Node {
-	c.t.Helper()
-
-	source := c.firstAlive(-1)
-	if source == nil {
-		c.t.Fatalf("spawn listener: no alive node to sync from")
-	}
-
-	args := c.tuning()
-	args.Listener = true
-	args.BootstrapAddr = source.QUICAddr
-	args.TrustCheckpoint = c.trustCheckpointFrom(source)
-
-	n, err := c.launch(len(c.Nodes()), args)
-	if err != nil {
-		c.t.Fatalf("spawn listener: %v", err)
-	}
-
-	c.mu.Lock()
-	c.nodes = append(c.nodes, n)
-	c.mu.Unlock()
-
-	c.waitNodeReady(n)
-
-	return n
-}
-
-// SpawnWithCheckpoint starts a brand-new node against the cluster, exactly
-// like Spawn, except the caller supplies the checkpoint value directly
-// instead of it being derived from an alive node's own published root — the
-// hook a scenario needs to exercise the refusal path with a checkpoint that
-// names no committee the cluster actually has. An empty one leaves the join to
-// the founder of the network file. Unlike Spawn it does not wait
-// for sync.completed: a wrong checkpoint means that event never arrives (the
-// node's own fail-closed gate exits it first), so the caller asserts on the
-// returned node's journal instead.
-func (c *Cluster) SpawnWithCheckpoint(checkpoint string) *Node {
-	c.t.Helper()
-
-	c.mu.Lock()
-	idx := len(c.nodes)
-	c.mu.Unlock()
-
-	source := c.firstAlive(-1)
-	if source == nil {
-		c.t.Fatalf("spawn: no alive node to sync from")
-	}
-
-	n := c.startOne(idx, source.QUICAddr, checkpoint)
-
-	c.mu.Lock()
-	c.nodes = append(c.nodes, n)
-	c.mu.Unlock()
-
-	return n
-}
-
-// firstAlive returns the first alive node other than exclude, or nil if none
-// is alive. It is both the sync source and the checkpoint source for a join:
-// the same node answers for the state and for the set that will judge it, and
-// a checkpoint read anywhere else in the cluster would be the same value
-// anyway (the frozen set is network-wide).
-func (c *Cluster) firstAlive(exclude int) *Node {
-	for _, n := range c.Nodes() {
-		if n == nil || n.Index == exclude || !n.Alive() {
-			continue
-		}
-
-		return n
-	}
-
-	return nil
-}
-
-// trustCheckpointFrom reads the checkpoint an operator would publish from a
-// running node: the newest epoch.validators.frozen event it emitted, which
-// carries the epoch and that epoch's validator-set root. Newest, not first:
-// the root is republished on every freeze, and an older one names a committee
-// the joiner may no longer hold.
-func (c *Cluster) trustCheckpointFrom(source *Node) string {
-	c.t.Helper()
-
-	published := source.Journal().Events("epoch.validators.frozen")
-	if len(published) == 0 {
-		c.Dump(c.t)
-		c.t.Fatalf("node %d published no epoch.validators.frozen event: nothing to pin a verified join to", source.Index)
-	}
-
-	last := published[len(published)-1]
-
-	epoch, ok := toFloat64(last.Attrs["epoch"])
-	root, isString := last.Attrs["root"].(string)
-	if !ok || !isString || root == "" {
-		c.t.Fatalf("node %d published a malformed checkpoint event: %v", source.Index, last.Attrs)
-	}
-
-	return fmt.Sprintf("%d:%s", uint64(epoch), root)
-}
 
 // WaitAll blocks until every alive node has recorded an event matching name
 // and preds, or ctx ends.

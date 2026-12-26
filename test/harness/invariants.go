@@ -23,8 +23,8 @@ const (
 
 // CheckInvariants runs the cardinal checks over all alive nodes: schema
 // drift, zero rollback, convergence, and supply conservation. It is
-// registered by NewCluster in t.Cleanup (running BEFORE node teardown)
-// unless WithoutInvariants was given.
+// registered by NewCluster in t.Cleanup (running BEFORE node teardown), and a
+// scenario may call it earlier to prove a state it is about to change.
 //
 // Rollback runs BEFORE convergence deliberately: it needs no fingerprints, and
 // convergence failing must never keep it (or the supply check after it) from
@@ -49,10 +49,6 @@ func (c *Cluster) checkSchemaDrift(t *testing.T) {
 	t.Helper()
 
 	for _, n := range c.Nodes() {
-		if n == nil {
-			continue
-		}
-
 		if err := n.ParseError(); err != nil {
 			c.Dump(t)
 			t.Fatalf("node %d: schema drift: %v", n.Index, err)
@@ -209,10 +205,6 @@ func checkRollback(nodes []*Node) error {
 	anchorsByRound := make(map[uint64]string)
 
 	for _, n := range nodes {
-		if n == nil {
-			continue
-		}
-
 		if err := checkNodeRollback(n, anchorsByRound); err != nil {
 			return err
 		}
