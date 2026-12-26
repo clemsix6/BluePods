@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Crash</title>
+<script type="module">
+// A program that panics: what waits for it is rejected, and so is what comes after.
+import { call } from "/bluepods/call.js";
+import { assert, check, done, rejected } from "./report.js";
+
+const vectors = await (await fetch("/vectors.json")).json();
+const sample = () => call("verifySample", { vector: vectors.find((v) => v.name === "67 signers"), times: 1 });
+
+// A call that neither resolves nor rejects fails the check, not the page.
+const soon = (promise) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("still waiting after 10 s")), 10_000)),
+  ]);
+
+await check("the program answers", async () => {
+  assert(await soon(sample()), "refused");
+});
+
+await check("an unknown method is refused", async () => {
+  await soon(rejected(call("nothing", {}), "internal"));
+});
+
+let escaped = "";
+addEventListener("error", (event) => {
+  escaped ||= event.message;
+});
+
+const pending = sample();
+const crashing = call("crash", {});
+const results = Promise.allSettled([pending, crashing]);
+
+await check("a pending call is rejected", async () => {
+  await soon(rejected(pending, "internal"));
+});
+
+await check("the call that crashes is rejected", async () => {
+  await soon(rejected(crashing, "internal"));
+});
+
+await results;
+
+await check("a later call is rejected", async () => {
+  await soon(rejected(sample(), "internal"));
+  await soon(rejected(sample(), "internal"));
+});
+
+// The call that was waiting left a timer in the worker, which finds the program gone.
+await check("nothing escapes to the page", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert(!escaped, escaped);
+});
+
+await done();
+</script>

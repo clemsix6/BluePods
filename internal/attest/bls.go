@@ -1,3 +1,5 @@
+//go:build !js
+
 package attest
 
 import (
@@ -8,17 +10,6 @@ import (
 	blst "github.com/supranational/blst/bindings/go"
 	"github.com/zeebo/blake3"
 )
-
-const (
-	// BLSPublicKeySize is the size of a BLS public key in bytes.
-	BLSPublicKeySize = 48
-
-	// BLSSignatureSize is the size of a BLS signature in bytes.
-	BLSSignatureSize = 96
-)
-
-// blsDST is the domain separation tag for BLS signatures.
-var blsDST = []byte("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_")
 
 // BLSKeyPair holds a BLS private/public key pair.
 type BLSKeyPair struct {
@@ -163,35 +154,4 @@ func VerifyAggregated(signature, message []byte, publicKeys [][]byte) bool {
 	}
 
 	return sig.Verify(true, aggPk.ToAffine(), true, message, blsDST)
-}
-
-// BuildSignerBitmap creates a bitmap indicating which validators signed.
-// indices contains the validator indices that signed, total is the validator count.
-func BuildSignerBitmap(indices []int, total int) []byte {
-	// Calculate number of bytes needed
-	numBytes := (total + 7) / 8
-	bitmap := make([]byte, numBytes)
-
-	for _, idx := range indices {
-		if idx >= 0 && idx < total {
-			bitmap[idx/8] |= 1 << (idx % 8)
-		}
-	}
-
-	return bitmap
-}
-
-// ParseSignerBitmap extracts the validator indices from a bitmap.
-func ParseSignerBitmap(bitmap []byte) []int {
-	var indices []int
-
-	for byteIdx, b := range bitmap {
-		for bit := 0; bit < 8; bit++ {
-			if b&(1<<bit) != 0 {
-				indices = append(indices, byteIdx*8+bit)
-			}
-		}
-	}
-
-	return indices
 }

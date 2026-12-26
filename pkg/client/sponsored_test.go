@@ -21,8 +21,8 @@ func TestSponsoredTxAssembly(t *testing.T) {
 	_, senderPriv, _ := ed25519.GenerateKey(rand.Reader)
 	_, sponsorPriv, _ := ed25519.GenerateKey(rand.Reader)
 
-	sender := &Wallet{privKey: senderPriv, pubKey: senderPriv.Public().(ed25519.PublicKey), coins: map[[32]byte]*CoinInfo{}}
-	sponsor := &Wallet{privKey: sponsorPriv, pubKey: sponsorPriv.Public().(ed25519.PublicKey), coins: map[[32]byte]*CoinInfo{}}
+	sender := NewWalletFromKey(senderPriv)
+	sponsor := NewWalletFromKey(sponsorPriv)
 
 	var gasCoin [32]byte
 	gasCoin[0] = 0xAB
@@ -34,7 +34,10 @@ func TestSponsoredTxAssembly(t *testing.T) {
 		CreatedReps: []uint16{1},
 	}
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, 7)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, 7)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
 
 	// Reproduce the sponsor's assembly to inspect the wire artifact.
 	txBytes := assembleSponsored(sponsor, signed)
@@ -75,7 +78,7 @@ func assembleSponsored(sponsor *Wallet, signed SignedSponsoredOp) []byte {
 	hash := blake3.Sum256(body)
 
 	s := genesis.Sponsorship{FeePayer: sponsor.pubKey, ValidUntil: signed.ValidUntil}
-	sponsorSig := ed25519.Sign(sponsor.privKey, hash[:])
+	sponsorSig, _ := sponsor.signer.Sign(body, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(

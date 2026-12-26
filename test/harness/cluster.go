@@ -392,7 +392,7 @@ func (c *Cluster) clientFor(n *Node) *client.Client {
 
 // newClientFor returns a client.Client connected to n without failing the
 // test on error, creating and caching one the first time n is asked for.
-// NewClient pays a connect-and-status round trip; QUICTransport dials fresh
+// NewClient pays a connect-and-status round trip; its transport dials fresh
 // per RPC rather than holding a persistent connection, and a node's
 // QUICAddr never changes across restarts, so one cached client per node
 // index is safe to reuse for the cluster's lifetime — sparing repeated

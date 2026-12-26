@@ -8,12 +8,12 @@ import (
 	"BluePods/internal/network"
 )
 
-// The UNPROVEN index reads: thin Client wrappers around the QUIC transport,
+// The UNPROVEN index reads: thin Client wrappers around the transport,
 // returning only the node's own word. ListChildren and Parent wrap the
 // transport's proved verbs (pkg/client/provedtransport.go), discarding the
 // proof and the anchoring block those carry; DomainResolve wraps the
-// transport's own already-unproven verb (QUICTransport.DomainResolve,
-// pkg/client/quic.go), which has no proof to discard in the first place. They
+// transport's own already-unproven verb (Transport.DomainResolve,
+// pkg/client/transport.go), which has no proof to discard in the first place. They
 // exist for callers with no trusted checkpoint to verify against — bpctl and
 // the interactive console are the two today, since neither acquires one (no
 // --checkpoint flag, no persisted trust-on-first-use pin). A caller that
