@@ -44,6 +44,8 @@ func TestScenarioObjects(t *testing.T) {
 	requireVerdictAll(stepCtx(t), t, c, createHash, true, "")
 	waitHolders(stepCtx(t), t, c, sharded, objectsReplication)
 
+	t.Fatal("red on purpose, to see what the job keeps")
+
 	t.Run("sharded_holder_count", func(t *testing.T) {
 		if got := countHolders(t, c, sharded); got != objectsReplication {
 			t.Fatalf("replication-%d object held by %d nodes, want exactly %d", objectsReplication, got, objectsReplication)
