@@ -113,7 +113,8 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 ### Task 5.2: The unit and the amounts (complex)
 
 - [ ] One token is 1,000,000 units: `genesis.Token`, used by `bpctl` to read and print amounts. The default supply is 100 million tokens, and the default minimum stake is a thousandth of it.
-- [ ] Prices, in units: gas 1, minimum 100, entry 900. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
+- [ ] **Before anything else, the entry is weighed**: a directory of a million objects, with the ledger, the state tree and the index on disk, after compaction. The deposit is the bytes per object that a node without the content keeps, times 3.19 units, rounded up to the next hundred. The 1,200 below assume 370 bytes, 150 of them estimated. If the index is not on disk yet, a prototype of it is weighed.
+- [ ] Prices, in units: gas 1, minimum 100, entry 1,200. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
 - [ ] **The price of a name is not here.** 13,700 a day needs leases counted in days, and comes with them (#74). Charged by epoch, a name would cost 120 tokens a year at rest and 800 under load, instead of 5. Until then the rate per epoch stays.
 - [ ] A payment declares 100 gas in the client, where it declares 1,000 today. Without this, it costs ten times the approved price. The constant is shared, so each call gets its own budget:
 
@@ -130,7 +131,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 
 **Files:** `internal/genesis/prices.go`, `internal/genesis/network.go`, `internal/consensus/fees.go`, `internal/state/state.go`.
 
-- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and the price of a referenced object goes, because its bytes pay. Five fields come: `copy_deposit` 65, `coin_deposit` 1,000, `singleton_copies` 200, `leaf_gas` 8, `gas_bytes` 192. A file in the old form is refused by name.
+- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and the price of a referenced object goes, because its bytes pay. Five fields come: `copy_deposit` 65, `coin_deposit` 400, `singleton_copies` 200, `leaf_gas` 8, `gas_bytes` 192. A file in the old form is refused by name.
 - [ ] The deposit of an object is `copies × copy_deposit + entry`, without the number of validators.
 - [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
@@ -162,7 +163,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] When validators leave until fewer remain than the minimum, an object is held by all of them, and creation still works.
 - [ ] Relation tests, at 100 and 200 validators:
   - with a third of hostile seats, the chance that all the holders of an object are hostile stays under one in a billion;
-  - a coin costs no more than an object at the minimum of copies. At 13 copies it would cost more, 1,000 against 845.
+  - a coin costs no more than an object at the minimum of copies. At 6 copies it would cost more, 400 against 390.
 - [ ] The scenarios that use 3 or 5 copies state it in their file.
 
 # Batch 7: gas per validator and per round

@@ -72,7 +72,7 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | A stake stays locked for twice the trust given to an old committee | 20 minutes, for 14 days | 21 days |
 | Drawing objects again takes under a hundredth of the link | Never drawn again | 43 KB per second, for 625 |
 | The price of a stored copy does not depend on the number of validators | Falls tenfold from 100 to 1,000 | Constant |
-| A coin costs no more than an object, which weighs more | Ten times more | Half |
+| A coin costs no more than an object, which weighs more | Ten times more | Two thirds |
 | A day of payments moves less than the whole supply | Ten times the supply | 0.02% of it |
 | Blocking payments for a day costs more than a third of consensus | No limit to fill | 21.8 million tokens, for 15 |
 
@@ -139,10 +139,10 @@ With the content hash in the state, as many validators as copies must all state 
 
 | Copies | Seats to add to 100 honest validators | Money to lock | A gigabyte for a year |
 |---|---|---|---|
-| 10 | 20 | 2.0% of the supply | 19 USD |
-| 13 | 32 | 3.2% | 21 USD |
-| **19** | 60 | 6.0% | 26 USD |
-| 30 | 116 | 11.6% | 34 USD |
+| 10 | 20 | 2.0% of the supply | 23 USD |
+| 13 | 32 | 3.2% | 25 USD |
+| **19** | 60 | 6.0% | 30 USD |
+| 30 | 116 | 11.6% | 38 USD |
 
 **Eighteen copies are the fewest that survive a third of hostile seats** at 200 validators. Nineteen do it with a margin of ten. Thirty copies were needed before the hash, when a quorum of holders was enough to rewrite an object.
 
@@ -155,7 +155,7 @@ Four limits come with this figure:
 
 Silence no longer freezes an object: a silent holder is replaced. An object is lost only when all its copies are, and nobody else kept its content.
 
-A small network cannot place nineteen copies, so its file sets a lower minimum. Below sixteen, the price of a copy has to rise as well: at thirteen, an object would pay less than a coin, although it weighs more.
+A small network cannot place nineteen copies, so its file sets a lower minimum. Below seven, the price of a copy has to rise as well: at six, an object would pay less than a coin, although it weighs more.
 
 ### Money and prices
 
@@ -168,15 +168,26 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 | Part of everyone, in gas | 0 | 8 per leaf changed, 1 per 192 bytes | The state tree and the link, above |
 | Object referenced | 10 | Nothing beside its bytes | A 4 KB object costs 23 by its weight, a small one less |
 | Deposit per copy | 1,000 divided by the number of validators | 65 | What 4 KB of disk costs, covered by the 5% a locked deposit loses to dilution each year |
-| Deposit per entry | 25 | 900 | The ledger and index lines kept by 200 validators, the hash included, on the same basis |
-| Deposit of a coin | 1,000, plus the entry | 1,000, plus the entry | About 300 bytes on 200 validators |
+| Deposit per entry | 25 | 1,200 | What every node keeps for an object without its content, on the same basis. The rule is below |
+| Deposit of a coin | 1,000, plus the entry | 400, plus the entry | Its 110 bytes of content on 200 validators |
 | Name | 100 per epoch | 13,700 per day, 5 tokens a year | A product choice, not a calculation |
 | Minimum stake | 1,000,000 | 100,000 tokens, 0.1% of the supply | Same share as today. At most 0.15%, or 200 validators could not all meet it. At least a third of an average stake, or seats become too cheap |
 | Return of a stake | Two epochs | 21 days | At least twice the seven days of trust. Cosmos uses the same two figures. The delay covers every way out: departure, partial withdrawal, delegation taken back |
 
+**The deposits follow a measure, not a figure.** A byte kept by 200 validators costs 3.19 units: the price of the disk, covered by the 5% a year of dilution. A deposit is the number of bytes measured times that price, rounded up to the next hundred.
+
+| What every node keeps | Bytes | Where the figure comes from |
+|---|---|---|
+| Line of the ledger | 149 | Measured |
+| Leaf of the state tree | 71 | Measured |
+| Line of the index, on disk | 150 | **Estimated**: the index lives in memory today |
+| **Entry** | **370** | 1,179 units, so 1,200 |
+
+The index has to be weighed on disk, on a million objects, before the code fixes the deposit. At 300 bytes instead of 150, the entry would cost 1,700.
+
 **Why storage stops dividing by the number of validators, and execution does not.** Execution is a flow: with more validators, each runs a smaller share, and the network really does more. Storage is a stock: ten copies stay ten copies, for years, whatever the size of the network.
 
-**A coin and another singleton cannot share a price.** Every node keeps both, but a coin weighs 300 bytes and another singleton can weigh 4 KB. At the price of a coin, someone could fill every node. The deposit of a singleton has to follow its real size. The transactions work decides how.
+**A coin and another singleton cannot share a price.** Every node keeps both, but a coin has 110 bytes of content and another singleton can have 4 KB. At the price of a coin, someone could fill every node. The deposit of a singleton has to follow its real size. The transactions work decides how.
 
 ### The price of a place in line
 
@@ -273,7 +284,7 @@ One table lists the values with their reasons, and replaces the fee table marked
 
 1. **Copies of an object:** 19 at least. Ten make storage a quarter cheaper, and forging an object three times cheaper.
 2. **Entering as a validator:** 100,000 tokens. Less opens the door wider, and lowers the price of the attack by as much.
-3. **The level of prices:** a payment costs a hundredth of a cent. Keeping a gigabyte for a year costs 26 USD with nineteen copies, 19 USD with ten. The Internet Computer asks 14 USD for thirteen copies, Amazon S3 0.28 USD.
+3. **The level of prices:** a payment costs a hundredth of a cent. Keeping a gigabyte for a year costs 30 USD with nineteen copies, 23 USD with ten. The Internet Computer asks 14 USD for thirteen copies, Amazon S3 0.28 USD.
 4. **A name:** 5 tokens a year, like ENS. A `.com` costs about 10 USD.
 5. **Who decides a change:** validators, with 80% of the stake.
 
@@ -282,7 +293,7 @@ One table lists the values with their reasons, and replaces the fee table marked
 - **Nothing here was run on a large network.** Clusters of 4, 10 and 20 nodes receive each vertex 3, 9 and 10 times, as the simulation of the relay says. At 100 validators, the copies are simulated and the bandwidth is computed. The object calls per second come from a simulation as well.
 - **The cost of the state tree** was measured on 40 million objects, not on the 100 million aimed at, with every file in memory. Read from the disk, a leaf costs 172 µs instead of 30, and the worst round 107 ms: the 7 GB of the tree have to stay in the memory of the machine. If the measure at 100 million leaves room, the 8 gas can go down to 6, and object calls go up by a tenth.
 - **A cut of the state** is counted with a quarter of coins, which weigh twice as much as the entry of an object. Past 43 coins for 100 objects, a newcomer changes cut once on the way.
-- **The price of storage counts a quarter of the server for its disk.** That is an estimate, and it is high next to the price of a bare drive. It moves the deposits and the 26 USD in proportion.
+- **The price of storage counts a quarter of the server for its disk.** That is an estimate, and it is high next to the price of a bare drive. It moves the deposits and the 30 USD in proportion.
 - **The real price of a token** is unknown. If it is worth ten times more, every price is ten times too high until the rules change.
 - **How people react to a price** is guessed: the simulation spreads them evenly between those who accept the normal price and those who accept a thousand times that.
 - **Silence, sanctions and the value held in one object** are not priced. A cheater who gets the stake back loses only the time it was locked.
