@@ -521,7 +521,8 @@ gh run download <run> -n TestScenarioCrash-7
 `runs` repeats each scenario, to measure how often it fails. The branch must be
 pushed; its commit is settled when the run starts. A red scenario leaves its
 log and its nodes' directories as an artifact, named after the scenario, with
-the number of the repetition when there are several.
+the number of the repetition when there are several. So does a red scenario of the
+CI's smoke job, in the artifact `smoke`; its log is the job's own output.
 
 ## Maintenance rule
 
