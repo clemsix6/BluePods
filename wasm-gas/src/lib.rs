@@ -233,4 +233,50 @@ mod tests {
             .count();
         assert_eq!(gas_imports, 1, "duplicate gas import");
     }
+
+    // A function without a loop: its body, a block and both arms of an if, each of a
+    // different length.
+    const STRAIGHT_WAT: &str = r#"
+        (module
+          (func (export "run") (param $n i32) (result i32)
+            (block $b
+              (br_if $b (local.get $n))
+              (local.set $n (i32.const 7)))
+            (if (result i32) (local.get $n)
+              (then (i32.add (i32.add (local.get $n) (i32.const 1)) (i32.const 2)))
+              (else (i32.const 0)))))
+    "#;
+
+    // charge_of returns the gas a sequence charges when it is entered, zero if none.
+    fn charge_of(func: &LocalFunction, seq_id: InstrSeqId, gas_fn: FunctionId) -> i32 {
+        match func.block(seq_id).instrs.as_slice() {
+            [(Instr::Const(price), _), (Instr::Call(call), _), ..] if call.func == gas_fn => {
+                match price.value {
+                    Value::I32(gas) => gas,
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn every_instruction_costs_one_gas() {
+        let wasm = wat::parse_str(STRAIGHT_WAT).expect("parse wat");
+        let mut module = Module::from_buffer(&wasm).expect("parse wasm");
+
+        instrument(&mut module).expect("instrument");
+
+        let gas_fn = gas_import_id(&module).expect("gas import present");
+        let func = local_func(&module);
+        let mut seqs = Vec::new();
+        collect_seqs(func, func.entry_block(), &mut seqs);
+        let charges: Vec<i32> = seqs
+            .iter()
+            .map(|(seq_id, _)| charge_of(func, *seq_id, gas_fn))
+            .collect();
+
+        // The body holds a block, a local.get and an if; then come the block and the arms.
+        assert_eq!(charges, [3, 4, 5, 1]);
+    }
 }
