@@ -33,7 +33,7 @@ func taggedATX(t *testing.T, idx int) []byte {
 	binary.LittleEndian.PutUint64(h[:], uint64(idx)+1)
 
 	hashVec := builder.CreateByteVector(h[:])
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(fmt.Sprintf("t%d", idx))
 

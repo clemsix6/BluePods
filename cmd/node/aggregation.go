@@ -27,7 +27,7 @@ func (n *Node) initAggregation() {
 			)
 
 			// Background scan for object redistribution
-			go n.scanObjectsForEpoch()
+			n.scans.Go(n.scanObjectsForEpoch)
 		})
 	}
 
@@ -183,15 +183,15 @@ func (n *Node) scanObjectsForEpoch() {
 
 	// Fetch objects we should hold but don't have, over the QUIC mesh.
 	for _, id := range result.NeedFetch {
-		go func(objectID [32]byte) {
-			data := n.fetchObjectFromHolder(objectID)
+		n.scans.Go(func() {
+			data := n.fetchObjectFromHolder(id)
 			if data == nil {
-				logger.Debug("epoch scan: fetch failed", "id_prefix", objectID[:4])
+				logger.Debug("epoch scan: fetch failed", "id_prefix", id[:4])
 				return
 			}
 
 			n.state.SetObject(data)
-		}(id)
+		})
 	}
 
 	// Objects to drop are handled lazily (not deleted immediately)

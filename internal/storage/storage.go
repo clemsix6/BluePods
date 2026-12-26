@@ -255,8 +255,11 @@ func prefixUpperBound(prefix []byte) []byte {
 }
 
 // Close stops the sync goroutine and closes the database. It performs a final
-// sync before closing to ensure durability. A round still open is dropped, as a
-// crash would drop it.
+// sync before closing to ensure durability.
+//
+// A round still open is dropped, as a crash would drop it, provided whoever writes it
+// has stopped: what a loop still running writes after that belongs to no round, and
+// can reach the disk.
 func (s *Storage) Close() error {
 	close(s.stopSync)
 	s.wg.Wait()

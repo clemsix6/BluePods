@@ -95,7 +95,7 @@ func buildATXWithOneProof(t *testing.T, funcName string) []byte {
 	builder := flatbuffers.NewBuilder(512)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -289,7 +289,7 @@ func TestExecuteTx_EmitsTxCommitted_FeeRejected(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	atxBytes := buildFeeTestATX(t, sender, gasCoinID, 50, nil) // max_gas=50 < MinGas=100
@@ -313,7 +313,7 @@ func TestExecuteTx_EmitsTxCommitted_Ownership(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	owner := Hash{0x02}
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
@@ -434,7 +434,7 @@ func TestDeductFees_EmitsFeesDeducted_Covered(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -478,7 +478,7 @@ func TestDeductFees_EmitsFeesDeducted_Partial(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 10, sender, 0)) // far below the fee
 
