@@ -60,6 +60,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioSponsored` | 5 |
 | functional | `TestScenarioHierarchy` | 5 |
 | functional | `TestScenarioDomains` | 5 |
+| functional | `TestScenarioCLI` | 5 |
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
