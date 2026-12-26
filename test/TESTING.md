@@ -65,6 +65,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
+| adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
@@ -341,6 +342,11 @@ carry: declared operations alongside a pod call or alongside
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
+
+`execution_error` is the only failure honest nodes report differently: a node
+that holds none of a transaction's mutable objects never runs the pod and records
+a success. It is also the only one that consumes a version. Every other reason
+leaves the objects the transaction named at the version they had.
 
 `ingress.tx.rejected`'s `reason` attribute is one of a fixed set, applied the
 same way at both ingress seams (a client submission and a gossiped body this
