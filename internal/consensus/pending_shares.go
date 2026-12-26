@@ -23,6 +23,18 @@ const (
 	// spreading it over a fixed fraction of the buffer makes its cost per arrival
 	// independent of the buffer's size.
 	pendingSlack = 4
+
+	// namesPerTick spreads the cost of asking for missing parents over the stalled ticks. A
+	// request goes through every name, and a tick goes by without one for each time it met
+	// this many. A few validators can fill their shares with invented parents, and a request
+	// at every tick would then hold the locks of the commit loop and of every arrival nearly
+	// all the time.
+	namesPerTick = 1 << 14
+
+	// linksPerName is how many links cost as much to go through as one name. In an honest
+	// network the waiting vertices of a round all name the same parents, so links are many
+	// and names few, and a late node must not wait for links as an attack waits for names.
+	linksPerName = 8
 )
 
 const (
@@ -56,6 +68,7 @@ type pendingShares struct {
 	bytes      int                        // bytes is the serialized size of all entries
 	arrivals   uint64                     // arrivals numbers the entries, so a resident wins over a newcomer of its round
 	settled    pendingLoad                // settled is what the last pass kept, lowered as entries leave
+	rest       int                        // rest is how many stalled ticks go by before missing parents are asked for again
 	nextAsking int                        // nextAsking rotates which share comes first when missing parents are asked for
 }
 
@@ -136,27 +149,50 @@ func (d *DAG) settlePendingSharesIfDue() {
 
 // settlePendingShares works out which shares hold each entry and brings every share back
 // within its bounds. It reads each waiting vertex a fixed number of times, whatever the
-// number of producers. Runs under pendingMu.
-func (d *DAG) settlePendingShares() {
+// number of producers. It returns what it costs, in names. Runs under pendingMu.
+func (d *DAG) settlePendingShares() int {
 	d.releaseDepartedProducers()
 
 	entries := d.pendingByRound()
 	holders := make([]producerSet, len(entries))
+	links := 0
 
 	// Children come first, so an entry has all its holders when it hands them down.
 	for i := len(entries) - 1; i >= 0; i-- {
 		holders[i] = d.holdersOf(entries[i])
-
-		for _, ref := range entries[i].parents() {
-			if name := d.pendingShares.names[ref]; name != nil {
-				name.holders = name.holders.union(holders[i])
-			}
-		}
+		links += d.handDown(entries[i], holders[i])
 	}
 
+	cost := len(d.pendingShares.names) + links/linksPerName
 	d.trimPendingEntries(entries, holders)
 	d.trimPendingNames()
 	d.pendingShares.settled = d.pendingLoad()
+
+	return cost
+}
+
+// handDown adds the holders of an entry to the vertices it names, and records those names if
+// they were not. It returns how many it read: none for an entry nobody known answers for.
+// Runs under pendingMu.
+func (d *DAG) handDown(entry *pendingEntry, holders producerSet) int {
+	if !holders.anyBut(strangers) {
+		entry.recorded = false
+		return 0
+	}
+
+	refs := entry.parents()
+	for _, ref := range refs {
+		name := d.pendingShares.names[ref]
+		if name == nil && !entry.recorded {
+			name = d.nameOf(ref)
+		}
+		if name != nil {
+			name.holders = name.holders.union(holders)
+		}
+	}
+	entry.recorded = true
+
+	return len(refs)
 }
 
 // releaseDepartedProducers takes back the slots of producers that left the validator

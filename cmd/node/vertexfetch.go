@@ -11,8 +11,14 @@ import (
 	"BluePods/internal/types"
 )
 
-// vertexFetchTimeout bounds one mesh vertex-fetch round-trip.
-const vertexFetchTimeout = 5 * time.Second
+const (
+	// vertexFetchTimeout bounds one mesh vertex-fetch round-trip.
+	vertexFetchTimeout = 5 * time.Second
+
+	// vertexFetchPatience is how long the first peer asked has to answer before a second
+	// one is asked too. It is well above an ordinary round-trip.
+	vertexFetchPatience = 500 * time.Millisecond
+)
 
 // meshVertexFetcher recovers a stalled commit cursor by requesting absent vertices
 // from mesh peers, either by hash (a decided anchor's missing ancestry) or by round
@@ -72,7 +78,78 @@ func (f *meshVertexFetcher) finish(h consensus.Hash) {
 	f.mu.Unlock()
 }
 
-// fetchOne asks each connected peer for the vertex until one returns it with a
+// askInTurn asks the peers that next gives, one after the other, until one has something
+// to answer. It returns nil when none does, or when the time of one round-trip is over: a
+// later stalled tick starts again, with the peers in another order.
+//
+// A peer that takes too long is not given up on, but the next one is asked meanwhile: a few
+// silent peers would otherwise keep a late node from ever catching up. The patience doubles
+// each time, so an answer that is only large, over a slow link, is not downloaded from every
+// peer at once.
+func askInTurn(next func() *network.Peer, ask func(*network.Peer) [][]byte) [][]byte {
+	ctx, cancel := context.WithTimeout(context.Background(), vertexFetchTimeout)
+	defer cancel()
+
+	answers := make(chan [][]byte)
+	patience := vertexFetchPatience
+
+	for waiting := 0; ; {
+		if peer := next(); peer != nil {
+			waiting++
+			go func() {
+				select {
+				case answers <- ask(peer):
+				case <-ctx.Done():
+				}
+			}()
+		}
+		if waiting == 0 {
+			return nil
+		}
+
+		select {
+		case answer := <-answers:
+			if len(answer) > 0 {
+				return answer
+			}
+			waiting--
+		case <-time.After(patience):
+			patience *= 2
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// peersInTurn returns a function that gives the connected peers one at a time, each once,
+// then nil while there is no other. Anyone can connect and stay silent, so validators come
+// first. The connected peers are read again at each call: the one that has the answer may
+// have connected since the last.
+func (f *meshVertexFetcher) peersInTurn() func() *network.Peer {
+	given := make(map[consensus.Hash]bool)
+
+	return func() *network.Peer {
+		var next *network.Peer
+
+		for _, peer := range f.node.network.Peers() {
+			if given[consensus.Hash(peer.PublicKey())] {
+				continue
+			}
+			next = peer
+			if f.node.dag.IsValidator(consensus.Hash(peer.PublicKey())) {
+				break
+			}
+		}
+
+		if next != nil {
+			given[consensus.Hash(next.PublicKey())] = true
+		}
+
+		return next
+	}
+}
+
+// fetchOne asks the connected peers for the vertex until one returns it with a
 // matching hash, then ingests it through the normal AddVertex path (picked up by the
 // commit loop on a later tick). A hash mismatch is discarded and the next peer tried.
 func (f *meshVertexFetcher) fetchOne(h consensus.Hash) {
@@ -84,15 +161,12 @@ func (f *meshVertexFetcher) fetchOne(h consensus.Hash) {
 
 	req := network.EncodeGetVertex(&network.GetVertexRequest{Hash: h})
 
-	for _, peer := range f.node.network.Peers() {
-		data := f.requestVertexFrom(peer, req, h)
-		if data == nil {
-			continue
+	f.ingest(askInTurn(f.peersInTurn(), func(peer *network.Peer) [][]byte {
+		if data := f.requestVertexFrom(peer, req, h); data != nil {
+			return [][]byte{data}
 		}
-
-		f.node.dag.AddVertex(data)
-		return
-	}
+		return nil
+	}))
 }
 
 // FetchRange requests the round span [from, to] from peers in its own goroutine and
@@ -127,7 +201,14 @@ func (f *meshVertexFetcher) finishRange(from, to uint64) {
 	f.mu.Unlock()
 }
 
-// fetchRange asks each connected peer for the vertices in [from, to] until one returns
+// ingest hands the vertices a peer served to the DAG.
+func (f *meshVertexFetcher) ingest(vertices [][]byte) {
+	for _, data := range vertices {
+		f.node.dag.AddVertex(data)
+	}
+}
+
+// fetchRange asks the connected peers for the vertices in [from, to] until one returns
 // a non-empty chunk, then ingests every vertex through the normal AddVertex path. Each
 // vertex is re-validated there (producer signature, parents), so a peer cannot inject a
 // forged or out-of-range vertex; the cursor promotes its pending buffer as the gap
@@ -141,17 +222,9 @@ func (f *meshVertexFetcher) fetchRange(from, to uint64) {
 
 	req := network.EncodeGetVertexRange(&network.GetVertexRangeRequest{From: from, To: to})
 
-	for _, peer := range f.node.network.Peers() {
-		vertices := f.requestRangeFrom(peer, req)
-		if len(vertices) == 0 {
-			continue
-		}
-
-		for _, data := range vertices {
-			f.node.dag.AddVertex(data)
-		}
-		return
-	}
+	f.ingest(askInTurn(f.peersInTurn(), func(peer *network.Peer) [][]byte {
+		return f.requestRangeFrom(peer, req)
+	}))
 }
 
 // requestRangeFrom performs one range request against a peer and returns the vertices

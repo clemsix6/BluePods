@@ -92,8 +92,9 @@ type DAG struct {
 
 	// Pending vertices buffer for out-of-order arrival
 	pendingMu       sync.Mutex
-	pendingShares   pendingShares          // pendingShares records who names the waiting vertices and bounds what each producer holds
-	pendingVertices map[Hash]*pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingShares   pendingShares            // pendingShares records who names the waiting vertices and bounds what each producer holds
+	pendingVertices map[Hash]*pendingEntry   // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingChildren map[Hash][]*pendingEntry // pendingChildren are the waiting vertices each absent parent holds back
 
 	// onBodyCheck is called each time the body of a received vertex is about to be
 	// read. It lets a test count them and is nil otherwise.
@@ -222,6 +223,7 @@ type DAG struct {
 	// supply invariant.
 	thermostat        thermostatParams // thermostat holds the issuance control loop parameters (zero = off)
 	issuanceRateMicro uint64           // issuanceRateMicro is the current per-epoch issuance rate in millionths
+	startDeferred     bool             // startDeferred leaves the background loops to an explicit Start
 
 	// Lifecycle
 	stop chan struct{}
@@ -295,7 +297,12 @@ func WithVotingCapMille(capMille uint64) Option {
 func WithThermostat(p thermostatParams) Option {
 	return func(d *DAG) {
 		d.thermostat = p
-		d.issuanceRateMicro = p.GenesisRateMicro
+
+		// A restart resumes from the rate persisted with its cursor: the control
+		// loop steps from the previous value, which nothing else can give back.
+		if _, restored := d.store.loadMetaUint64(issuanceRateKey); !restored {
+			d.issuanceRateMicro = p.GenesisRateMicro
+		}
 	}
 }
 
@@ -379,6 +386,12 @@ func WithImportData(vertices []VertexEntry, trackerEntries []ObjectTrackerEntry)
 // permanently wrong RootAt entry for a round the rest of the network holds a
 // real root for. New backfills the manager from this DAG's committed state and
 // seeds its frontier before either goroutine starts (see backfillIndex).
+//
+// idx must never be a nil-typed concrete pointer (e.g. a nil *index.Manager)
+// wrapped in the interface: `d.indexer != nil` is a check on the interface
+// value, and an interface holding a nil concrete pointer is itself non-nil, so
+// every nil-guarded feed site would call through to a nil receiver and panic.
+// Only omitting the option leaves indexer correctly unset.
 func WithIndexer(idx indexer) Option {
 	return func(d *DAG) {
 		d.indexer = idx
@@ -407,6 +420,17 @@ func WithFeeParams(params *FeeParams) Option {
 	}
 }
 
+// WithDeferredStart leaves the background loops to an explicit Start, for a
+// caller that still has setters to call on the DAG New returns. A node restarting
+// has undecided rounds on disk: loops running before the fee system, the holders
+// and the callbacks are wired would commit those rounds without them, and reach a
+// state no other node holds.
+func WithDeferredStart() Option {
+	return func(d *DAG) {
+		d.startDeferred = true
+	}
+}
+
 // New creates a DAG with the given parameters.
 // Options are applied before starting the background goroutines.
 func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster, systemPod Hash, epoch uint64, privKey ed25519.PrivateKey, executor Executor, opts ...Option) *DAG {
@@ -425,6 +449,7 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 		pubKey:              pubKey,
 		committed:           make(chan CommittedTx, channelBuffer),
 		pendingVertices:     make(map[Hash]*pendingEntry),
+		pendingChildren:     make(map[Hash][]*pendingEntry),
 		pendingRemovals:     make(map[Hash]bool),
 		epochFees:           make(map[uint64]uint64),
 		epochRoundsProduced: make(map[uint64]map[Hash]uint64),
@@ -464,11 +489,20 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 	// below read the index and one of them writes it.
 	d.backfillIndex()
 
+	if !d.startDeferred {
+		d.Start()
+	}
+
+	return d
+}
+
+// Start launches the background loops, the ones that decide rounds and keep the
+// node producing. New already does it unless WithDeferredStart was given; the
+// caller then calls Start once, when nothing is left to wire.
+func (d *DAG) Start() {
 	d.wg.Add(2)
 	go d.commitLoop()
 	go d.livenessLoop()
-
-	return d
 }
 
 // AddVertex validates and adds a vertex received from the network.
@@ -507,7 +541,7 @@ func (d *DAG) AddVertex(data []byte) bool {
 		// soon as a known producer's vertex names this one. The vertex set aside here
 		// may be that namer for others, which nothing else would then retry.
 		if d.isMissingParentError(err) || d.isUnknownProducerError(err) {
-			if d.bufferPendingVertex(hash, data) {
+			if d.bufferPendingVertex(hash, data, err) {
 				d.processPendingVertices()
 			}
 			return false
@@ -553,8 +587,7 @@ func (d *DAG) AddVertex(data []byte) bool {
 	// divergence that forks the committed log.
 	d.onVertexAdded(round)
 
-	// Try to process any pending vertices that might now have their parents
-	d.processPendingVertices()
+	d.releaseChildren(hash)
 
 	return !quarantined
 }
@@ -568,7 +601,9 @@ func (d *DAG) SubmitTx(tx []byte) {
 	d.tryProduceVertex()
 }
 
-// Committed returns a channel of finalized transactions.
+// Committed returns a channel of finalized transactions. The commit loop waits for
+// its reader when the channel is full, so the reader must start with the DAG and
+// must not call anything that takes the commit lock, such as LastCommittedRound.
 func (d *DAG) Committed() <-chan CommittedTx {
 	return d.committed
 }
@@ -638,6 +673,11 @@ func (d *DAG) Validators() [][]byte {
 // ValidatorsInfo returns all validators with their network addresses.
 func (d *DAG) ValidatorsInfo() []*ValidatorInfo {
 	return d.validators.All()
+}
+
+// IsValidator reports whether the key belongs to a registered validator.
+func (d *DAG) IsValidator(pubkey Hash) bool {
+	return d.validators.Contains(pubkey)
 }
 
 // OnValidatorAdded sets a callback that is called when a new validator is added.
@@ -860,7 +900,7 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 	}
 
 	// Under commitMu, like SeedGenesisValidator below and for the same reason:
-	// the commit loop is already running by the time genesis is seeded, and
+	// the commit loop may already be running by the time genesis is seeded, and
 	// TrackObject feeds the index trees — which the loop reads whenever it
 	// records a committed frontier. Every other writer of those trees is the
 	// commit path itself, so this lock is what keeps the genesis seed from
@@ -901,7 +941,7 @@ func (d *DAG) SeedGenesisValidator(is genesis.InitialState) {
 		d.validators.SetRewardCoin(is.Pubkey, is.CoinID)
 	}
 
-	// Under commitMu because the commit loop is already running.
+	// Under commitMu because the commit loop may already be running.
 	d.commitMu.Lock()
 	d.recordCommittedMember(is.Pubkey, d.lastCommitted)
 	d.commitMu.Unlock()
@@ -956,8 +996,9 @@ func (d *DAG) EpochHoldersCount() int {
 	return d.EpochHolders().Len()
 }
 
-// OnEpochTransition sets a callback that fires on epoch boundaries.
-// Used to trigger Rendezvous rebuilding and background scanning.
+// OnEpochTransition sets a callback that fires on epoch boundaries, once the holders
+// of the new epoch are frozen. It runs on the commit path, so it must not block: the
+// node starts there its background scan for the objects that changed holders.
 func (d *DAG) OnEpochTransition(fn func(epoch uint64)) {
 	d.onEpochTransition = fn
 }
@@ -1079,8 +1120,8 @@ func (d *DAG) updateRound(round uint64) {
 // tryProduceVertex attempts to produce a vertex if conditions are met, then
 // gossips whatever the attempt decided to send.
 //
-// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. A fan-out
-// costs up to sendStreamTimeout per peer that is not keeping up, and roundMu is
+// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. How long it
+// takes is up to the Broadcaster, which promises nothing, and roundMu is
 // the production lock every caller of SubmitTx takes — including handleSubmitTx,
 // which calls it inline on the client's request goroutine. Holding it across the
 // send queued every producer and every client submission behind the slowest peer

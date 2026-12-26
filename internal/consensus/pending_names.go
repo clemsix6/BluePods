@@ -30,6 +30,7 @@ type vertexRef struct {
 // that did the naming, so a parent still in flight is recognised when it arrives.
 type pendingName struct {
 	holders producerSet // holders are the shares whose history names the vertex
+	backed  bool        // backed marks, while unbackedNames runs, a name some waiting vertex makes
 }
 
 // isNamed reports whether the history of a known producer, or the commit loop, names
@@ -43,59 +44,58 @@ func (d *DAG) isNamed(hash Hash, round uint64) bool {
 
 // isNamedLocked is isNamed for a caller that holds pendingMu.
 func (d *DAG) isNamedLocked(ref vertexRef) bool {
-	name := d.pendingShares.names[ref]
-
-	return name != nil && name.holders.anyBut(strangers)
+	return d.pendingShares.names[ref] != nil
 }
 
-// nameParents records the references under the holders, leaving out what the store
-// already has. It reports whether a waiting vertex gained its first namer, which may be
-// all that vertex was waiting for. Runs under pendingMu.
+// nameParents adds the holders to the references, leaving out what the store already has.
+// A waiting vertex nobody known answered for names its own parents once it is named itself,
+// and so on down, so isNamed is exact between two passes. Any other waiting vertex is not
+// walked again: the next pass brings its history the holders it lacks. It reports whether
+// any waiting vertex gained its first name, which may be all that vertex was waiting for.
+// Runs under pendingMu.
 func (d *DAG) nameParents(refs []vertexRef, holders producerSet) bool {
-	s := &d.pendingShares
-	if s.names == nil {
-		s.names = make(map[vertexRef]*pendingName)
-	}
-
-	for _, ref := range refs {
-		if s.names[ref] == nil && !d.store.has(ref.hash) {
-			s.names[ref] = &pendingName{}
-		}
-	}
-
-	return d.spreadNames(refs, holders)
-}
-
-// spreadNames adds the holders to the references. A waiting vertex that gains its first
-// namer names its own parents at that moment, and so on down, so isNamed is exact
-// between two passes. A vertex that already had one is not walked again: the next pass
-// brings its history the holders it lacks. It reports whether any waiting vertex gained
-// its first namer. Runs under pendingMu.
-func (d *DAG) spreadNames(refs []vertexRef, holders producerSet) bool {
 	gained := false
 
 	for len(refs) > 0 {
 		ref := refs[len(refs)-1]
 		refs = refs[:len(refs)-1]
 
-		name := d.pendingShares.names[ref]
+		name := d.nameOf(ref)
 		if name == nil {
 			continue
 		}
-
-		named := name.holders.anyBut(strangers)
 		name.holders = name.holders.union(holders)
 
 		entry := d.pendingVertices[ref.hash]
-		if named || !holders.anyBut(strangers) || entry == nil || entry.round != ref.round {
+		if entry == nil || entry.round != ref.round || entry.recorded {
 			continue
 		}
 
-		gained = true
+		gained, entry.recorded = true, true
 		refs = append(refs, entry.parents()...)
 	}
 
 	return gained
+}
+
+// nameOf returns the record of a named vertex, made at the first use, or nil when the vertex
+// is stored. Runs under pendingMu.
+func (d *DAG) nameOf(ref vertexRef) *pendingName {
+	s := &d.pendingShares
+	if name := s.names[ref]; name != nil {
+		return name
+	}
+	if d.store.hasAt(ref) {
+		return nil
+	}
+
+	if s.names == nil {
+		s.names = make(map[vertexRef]*pendingName)
+	}
+	name := &pendingName{}
+	s.names[ref] = name
+
+	return name
 }
 
 // nameForCommit records what the stored history lacks under the commit loop's own
@@ -106,7 +106,7 @@ func (d *DAG) nameForCommit(absent []vertexRef) bool {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
-	// The spread consumes its input, and the caller keeps its own.
+	// nameParents consumes its input, and the caller keeps its own.
 	d.nameParents(slices.Clone(absent), producerSet{}.with(commitSlot))
 
 	return slices.ContainsFunc(absent, func(ref vertexRef) bool {
@@ -142,18 +142,24 @@ func (d *DAG) trimPendingNames() {
 // unbackedNames returns the names that no waiting vertex makes, lowest rounds first.
 // Runs under pendingMu.
 func (d *DAG) unbackedNames() []vertexRef {
-	backed := make(map[vertexRef]bool, len(d.pendingShares.names))
+	names := d.pendingShares.names
 	for _, entry := range d.pendingVertices {
+		if !entry.recorded {
+			continue
+		}
 		for _, ref := range entry.parents() {
-			backed[ref] = true
+			if name := names[ref]; name != nil {
+				name.backed = true
+			}
 		}
 	}
 
 	var unbacked []vertexRef
-	for ref := range d.pendingShares.names {
-		if !backed[ref] {
+	for ref, name := range names {
+		if !name.backed {
 			unbacked = append(unbacked, ref)
 		}
+		name.backed = false
 	}
 	sortRefs(unbacked)
 

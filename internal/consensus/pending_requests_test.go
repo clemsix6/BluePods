@@ -14,7 +14,8 @@ func inventedLinks(tag byte, count int, producer testValidator) []parentLink {
 
 // TestPendingShares_InventedParentsDelayNobody buffers a vertex with far more invented
 // parents than one share may ask for, all lower than the one an honest vertex waits for.
-// The first request has to carry the real one, and stay bounded.
+// The first request has to carry the real one, stay bounded, and hold nothing on behalf of
+// a stranger.
 func TestPendingShares_InventedParentsDelayNobody(t *testing.T) {
 	vals, dag := newPendingDAG(t)
 
@@ -32,7 +33,7 @@ func TestPendingShares_InventedParentsDelayNobody(t *testing.T) {
 	if !real {
 		t.Error("invented parents kept the real one out of the request")
 	}
-	if want := 2*maxPendingShareRequests + 1; len(asked) != want {
+	if want := maxPendingShareRequests + 1; len(asked) != want {
 		t.Errorf("asked for %d parents, want %d", len(asked), want)
 	}
 }

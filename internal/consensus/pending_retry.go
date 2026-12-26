@@ -4,62 +4,64 @@ import (
 	"errors"
 	"sort"
 
+	"BluePods/internal/events"
 	"BluePods/internal/logger"
 	"BluePods/internal/types"
 )
 
-// processPendingVertices retries vertices whose parents may now be available, whose
-// producer may have registered, or which may have been named.
-// Processes in a loop until no more progress is made.
+// processPendingVertices retries every waiting vertex, whatever it waits for: its parents
+// may now be stored, its producer may have registered, or it may have been named. Vertices
+// are sorted by round so parents are processed before children.
 func (d *DAG) processPendingVertices() {
-	for d.tryProcessPending() > 0 {
+	for _, entry := range d.snapshotPendingSorted() {
+		d.retryPending(entry)
 	}
 }
 
-// tryProcessPending attempts to process all pending vertices once.
-// Vertices are sorted by round so parents are processed before children.
-// Returns the number of vertices successfully processed.
-func (d *DAG) tryProcessPending() int {
-	processed := 0
-
-	for _, entry := range d.snapshotPendingSorted() {
-		if d.retryPending(entry) {
-			processed++
+// releaseChildren retries the vertices that waited for the one just stored, then those that
+// waited for them, and so on up. The others have nothing new to check, and retrying them at
+// each arrival would keep a late node from ever catching up. A vertex set aside while its
+// parent was being stored is missed here, and left to the next full pass.
+func (d *DAG) releaseChildren(hash Hash) {
+	for stored := []Hash{hash}; len(stored) > 0; stored = stored[1:] {
+		for _, child := range d.takeChildren(stored[0]) {
+			if d.retryPending(child) {
+				stored = append(stored, child.hash)
+			}
 		}
 	}
+}
 
-	return processed
+// takeChildren returns the vertices that wait for the given parent, and forgets that they do.
+func (d *DAG) takeChildren(hash Hash) []*pendingEntry {
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
+
+	children := d.pendingChildren[hash]
+	delete(d.pendingChildren, hash)
+
+	return children
 }
 
 // retryPending validates one buffered vertex again and stores it when nothing blocks
 // it any more. What its own bytes settle is not checked again: that was done before it
 // was buffered. Returns true if the vertex was stored.
 func (d *DAG) retryPending(entry *pendingEntry) bool {
-	if parent := entry.absent.Load(); parent != nil && !d.store.has(parent.hash) {
-		return false
+	found := 0
+	if parent := entry.absent.Load(); parent != nil {
+		if !d.store.has(parent.hash) {
+			return false
+		}
+		found = parent.place
 	}
 
 	vertex := types.GetRootAsVertex(entry.data, 0)
 
-	err := d.validateInContext(vertex)
+	err := d.validateInContext(vertex, found)
 	quarantined := isQuarantineVerdict(err)
 
 	if err != nil && !quarantined {
-		// Keep in buffer if parents are missing or producer is unknown. These
-		// conditions resolve when the parents arrive, or when the producer registers
-		// or the vertex is named.
-		var absent *absentParent
-		if errors.As(err, &absent) {
-			entry.absent.Store(absent)
-			return false
-		}
-		if d.isUnknownProducerError(err) {
-			return false
-		}
-
-		// Other validation error, remove from buffer
-		d.removePendingVertex(entry.hash)
-		logger.Debug("pending vertex rejected", "round", entry.round, "error", err)
+		d.keepOrRefuse(entry, err)
 		return false
 	}
 
@@ -67,6 +69,25 @@ func (d *DAG) retryPending(entry *pendingEntry) bool {
 	d.forgetStoredVertex(entry.hash, entry.round)
 
 	return stored
+}
+
+// keepOrRefuse leaves an entry in the buffer when what blocks it can still resolve, a
+// parent that arrives, a producer that registers or a name it gains, and drops it otherwise.
+func (d *DAG) keepOrRefuse(entry *pendingEntry, reason error) {
+	var absent *absentParent
+	if errors.As(reason, &absent) {
+		d.pendingMu.Lock()
+		d.awaitParent(entry, absent)
+		d.pendingMu.Unlock()
+		return
+	}
+	if d.isUnknownProducerError(reason) {
+		return
+	}
+
+	d.removePendingVertex(entry.hash)
+	logger.Debug("pending vertex rejected", "round", entry.round, "error", reason)
+	events.VertexRejected(entry.hash, classifyRejection(reason))
 }
 
 // storePending adds a validated pending vertex to the store. Returns false if the
@@ -87,6 +108,8 @@ func (d *DAG) storePending(vertex *types.Vertex, entry *pendingEntry, quarantine
 
 	if quarantined {
 		d.reportQuarantine(vertex, entry.hash, entry.producer, entry.round)
+	} else {
+		events.VertexReceived(entry.hash, entry.producer, entry.round)
 	}
 
 	d.onVertexAdded(entry.round)

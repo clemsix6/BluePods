@@ -222,7 +222,7 @@ func TestValidateParents_Missing(t *testing.T) {
 	)
 	vertex := types.GetRootAsVertex(data, 0)
 
-	err := dag.validateParents(vertex)
+	err := dag.validateParents(vertex, 0)
 	if err == nil {
 		t.Fatal("expected error for missing parent")
 	}
@@ -254,7 +254,7 @@ func TestValidateParents_WrongRound(t *testing.T) {
 	)
 	vertex := types.GetRootAsVertex(data, 0)
 
-	err := dag.validateParents(vertex)
+	err := dag.validateParents(vertex, 0)
 	if err == nil {
 		t.Fatal("expected error for parent round mismatch")
 	}

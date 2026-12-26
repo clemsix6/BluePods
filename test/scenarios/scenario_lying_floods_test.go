@@ -25,7 +25,7 @@ func TestScenarioEquivocation(t *testing.T) {
 		before := highestCommitted(c)
 
 		for _, story := range twoStories(t, c, liar) {
-			requireStored(t, c, liar, story)
+			requireStored(t, c, story)
 		}
 
 		requireHonestProgress(t, c)
@@ -38,7 +38,7 @@ func TestScenarioEquivocation(t *testing.T) {
 		before := highestCommitted(c)
 		round, below := inProgress(liar)
 		for _, parent := range below {
-			requireStored(t, c, liar, harness.Forged{Link: parent, Round: round - 1})
+			requireStored(t, c, harness.Forged{Link: parent, Round: round - 1})
 		}
 
 		vertices := make([]harness.Forged, flood)

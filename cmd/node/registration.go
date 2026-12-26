@@ -71,7 +71,7 @@ func (n *Node) registerAsValidator() error {
 // registrationBLSClaim returns the BLS public key this node registers and the
 // proof of possession binding it to this node's Ed25519 identity, both nil when
 // no BLS key was derived. The two travel together: the commit path refuses a
-// registration that claims a key without a valid proof, since an unproven key
+// registration without a key and a valid proof of it, since an unproven key
 // admitted into the attestation aggregate is forgeable by whoever chose it.
 func (n *Node) registrationBLSClaim() (blsPubkey, blsPoP []byte) {
 	if n.blsKey == nil {
@@ -119,7 +119,7 @@ func submitTxOverQUIC(addr string, body []byte) error {
 		NextProtos:         []string{registrationALPN},
 	}
 
-	conn, err := quic.DialAddr(dialCtx, addr, tlsConfig, &quic.Config{})
+	conn, err := network.Dial(dialCtx, addr, tlsConfig, &quic.Config{})
 	if err != nil {
 		return fmt.Errorf("dial %s:\n%w", addr, err)
 	}

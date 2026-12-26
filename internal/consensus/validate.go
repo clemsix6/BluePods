@@ -75,18 +75,19 @@ func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
 		return err
 	}
 
-	return d.validateInContext(v)
+	return d.validateInContext(v, 0)
 }
 
 // validateInContext runs the checks that read more than the vertex's own bytes. It is all
 // that is left to check of a pending vertex, whose own bytes were checked before it was set
-// aside.
+// aside. An earlier check may have found its first parents stored: found is how many, and
+// they are not looked at again.
 //
 // A refusal for good depends only on the vertex's bytes and on its parents' bytes.
 // Whatever depends on how far this node has come (an absent parent, a producer it does
 // not know) is a wait: a node that refused for good a vertex its peers stored and cited
 // could never complete a causal batch that reaches it.
-func (d *DAG) validateInContext(v *types.Vertex) error {
+func (d *DAG) validateInContext(v *types.Vertex, found int) error {
 	// 4. A committee member must answer for the vertex
 	if err := d.validateProducer(v); err != nil {
 		return err
@@ -100,7 +101,7 @@ func (d *DAG) validateInContext(v *types.Vertex) error {
 	// 6. Every parent must be stored and sit in the round just below. Whether they
 	// carry a stake quorum is not an ingress question: the commit rule reads it from
 	// the committee snapshot (vertexAdmissibility).
-	if err := d.validateParents(v); err != nil {
+	if err := d.validateParents(v, found); err != nil {
 		return err
 	}
 
@@ -252,7 +253,8 @@ func validateHeaderHash(v *types.Vertex) error {
 
 // absentParent is the wait of a vertex whose parent is not stored.
 type absentParent struct {
-	hash Hash // hash is the first parent found absent
+	hash  Hash // hash is the first parent found absent
+	place int  // place is its rank in the list, so how many parents before it are stored
 }
 
 // Error names the absent parent.
@@ -264,9 +266,16 @@ func (e *absentParent) Error() string {
 // below. An absent parent is a wait whoever the link names as its producer: that name is
 // only a claim by the child's author, and a child stored without its parent would be cited
 // by honest producers and leave every node unable to complete the causal batches that reach
-// it, for good if the parent does not exist.
-func (d *DAG) validateParents(v *types.Vertex) error {
-	for _, ref := range parentRefs(v, v.Round()) {
+// it, for good if the parent does not exist. The check starts after the first found parents.
+func (d *DAG) validateParents(v *types.Vertex, found int) error {
+	if v.Round() == 0 {
+		return nil // round zero has nothing below it
+	}
+
+	var link types.VertexLink
+	for i := found; i < v.ParentsLength(); i++ {
+		v.Parents(&link, i)
+		ref := vertexRef{hash: extractLinkHash(&link), round: v.Round() - 1}
 		if d.store.hasAt(ref) {
 			continue
 		}
@@ -275,7 +284,7 @@ func (d *DAG) validateParents(v *types.Vertex) error {
 		// whether it is absent or from another round.
 		parent := d.store.get(ref.hash)
 		if parent == nil {
-			return &absentParent{hash: ref.hash}
+			return &absentParent{hash: ref.hash, place: i}
 		}
 		if parent.Round() != ref.round {
 			return fmt.Errorf("parent round mismatch: expected %d, got %d:\n%w", ref.round, parent.Round(), errParentRound)

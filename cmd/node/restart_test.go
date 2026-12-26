@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,5 +107,62 @@ func TestBuildValidatorSetRestoresLiveSetOnRestart(t *testing.T) {
 	}
 	if oInfo.RewardCoin != otherCoin {
 		t.Errorf("second validator reward coin after restart = %x, want %x", oInfo.RewardCoin[:4], otherCoin[:4])
+	}
+}
+
+// TestHoldersSurviveARestart registers a validator in the middle of an epoch, then
+// restarts the node. Until the next boundary the validators holding each object
+// stay the ones frozen for the epoch, as on the nodes that did not restart.
+func TestHoldersSurviveARestart(t *testing.T) {
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const epochLength = 8
+
+	open := func() (*Node, func()) {
+		n, free := newFetchTestNodeAt(t, dir, key)
+		n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, epochLength
+		if err := n.initConsensus(); err != nil {
+			t.Fatalf("initConsensus: %v", err)
+		}
+		stop := sync.OnceFunc(func() {
+			n.dag.Close()
+			free()
+		})
+		t.Cleanup(stop)
+
+		return n, stop
+	}
+
+	n, stop := open()
+	waitForCommit(t, n.dag, 0, epochLength+1)
+	epoch := n.dag.Epoch()
+	n.dag.ValidatorSet().AddWithStake(consensus.Hash{0xAB}, "10.0.0.9:9009", [48]byte{9}, 55_000, 0, false)
+	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1)
+	requireSoleHolder(t, n, "before the restart")
+	stop()
+
+	restarted, _ := open()
+	requireSoleHolder(t, restarted, "after the restart")
+	if n := restarted.dag.ValidatorSet().Len(); n != 2 || restarted.dag.Epoch() != epoch {
+		t.Fatalf("restarted with %d validators in epoch %d, want 2 in epoch %d: the test proves nothing", n, restarted.dag.Epoch(), epoch)
+	}
+}
+
+// requireSoleHolder checks that the node holds every object that has one holder.
+func requireSoleHolder(t *testing.T, n *Node, when string) {
+	t.Helper()
+
+	const objects = 32
+	held := 0
+	for i := range objects {
+		if n.isHolder([32]byte{byte(i)}, 1) {
+			held++
+		}
+	}
+	if held != objects {
+		t.Errorf("%s, the node holds %d objects out of %d while its epoch has no other holder", when, held, objects)
 	}
 }

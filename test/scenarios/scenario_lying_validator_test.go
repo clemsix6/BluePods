@@ -30,7 +30,7 @@ func TestScenarioLyingValidator(t *testing.T) {
 		before := highestCommitted(c)
 		tied := liar.Graft(liar.Forge(0))
 
-		requireStored(t, c, liar, tied)
+		requireStored(t, c, tied)
 		requireHonestProgress(t, c)
 
 		if most := requireSameCommits(t, c, before); most < tied.Round {
@@ -54,10 +54,10 @@ func TestScenarioLyingValidator(t *testing.T) {
 		withheld, child := withholdParent(liar, 0)
 		liar.Send(child)
 		requireHonestProgress(t, c)
-		requireNotStored(t, c, liar, child)
+		requireNotStored(t, c, child)
 
 		liar.Send(withheld)
-		requireStored(t, c, liar, child)
+		requireStored(t, c, child)
 	})
 
 	// Every mention of a parent costs a check.
@@ -83,7 +83,7 @@ func TestScenarioLyingValidator(t *testing.T) {
 		round, below := inProgress(liar)
 		v := liar.ForgeHeavy(round, largestVertex-largestVertex/8, below...)
 		liar.SendTo(0, v)
-		requireStored(t, c, liar, v)
+		requireStored(t, c, v)
 		requireHonestProgress(t, c)
 	})
 
@@ -93,13 +93,13 @@ func TestScenarioLyingValidator(t *testing.T) {
 		round, below := inProgress(liar)
 		v := liar.Forge(round, harness.Link{Hash: below[0].Hash, Producer: liar.Pubkey()})
 		liar.Send(v)
-		requireStored(t, c, liar, v)
+		requireStored(t, c, v)
 		requireHonestProgress(t, c)
 	})
 
 	lie(t, c, liar, "names_a_parent_of_another_round", func(t *testing.T) {
 		round, stored := inProgress(liar)
-		requireStored(t, c, liar, harness.Forged{Link: stored[0], Round: round - 1})
+		requireStored(t, c, harness.Forged{Link: stored[0], Round: round - 1})
 
 		v := liar.Forge(round+1, stored[0])
 		liar.Send(v)

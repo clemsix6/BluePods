@@ -56,7 +56,9 @@ func TestScenarioLaggingNode(t *testing.T) {
 		// Storing them once their parents come proves that they were there all along.
 		for i := range count {
 			liar.Send(parents[i])
-			waitHeld(t, liar, laggingIndex, children[i])
+			_, err := c.Node(laggingIndex).WaitEvent(stepCtx(t), "consensus.vertex.received",
+				harness.Attr("vertex", hexID(children[i].Hash)))
+			requireNoErr(t, err)
 		}
 	})
 
@@ -117,17 +119,6 @@ func waitRound(t *testing.T, liar *harness.Liar, round uint64) {
 	for deadline := time.Now().Add(stepTimeout); liar.Round() < round; time.Sleep(eventPollInterval) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the honest nodes are at round %d after %v, want %d", liar.Round(), stepTimeout, round)
-		}
-	}
-}
-
-// waitHeld blocks until node index stores v, failing the test after stepTimeout.
-func waitHeld(t *testing.T, liar *harness.Liar, index int, v harness.Forged) {
-	t.Helper()
-
-	for deadline := time.Now().Add(stepTimeout); !liar.Holds(index, v.Hash); time.Sleep(verdictPoll) {
-		if time.Now().After(deadline) {
-			t.Fatalf("node %d never stored the forged vertex of round %d", index, v.Round)
 		}
 	}
 }

@@ -2,6 +2,8 @@ package consensus
 
 import (
 	"encoding/hex"
+	"errors"
+	"slices"
 	"sync/atomic"
 
 	"BluePods/internal/logger"
@@ -16,9 +18,10 @@ type pendingEntry struct {
 	round    uint64 // round is the vertex round, which orders retries and evictions
 	producer Hash   // producer is the vertex producer, whose share holds the entry when it is known
 	arrival  uint64 // arrival orders entries of the same round
+	recorded bool   // recorded is set while the vertices it names are in the record of names
 
 	// absent is the parent the last check found absent. Until it arrives there is nothing
-	// else to check, and a vertex names thousands of them.
+	// else to check, and the next check starts from it: a vertex names thousands of them.
 	absent atomic.Pointer[absentParent]
 }
 
@@ -34,10 +37,10 @@ func (e *pendingEntry) parents() []vertexRef {
 
 // bufferPendingVertex sets aside a vertex whose identity and signature are proven, and
 // records what it names before any share is applied, so the names hold even if the
-// vertex itself finds no room. Vertices are deduplicated by hash. It reports whether the
-// vertex names another that was waiting for a name, in which case the caller must retry
-// the buffer.
-func (d *DAG) bufferPendingVertex(hash Hash, data []byte) bool {
+// vertex itself finds no room. Vertices are deduplicated by hash. The reason is the verdict
+// that set it aside. It reports whether the vertex names another that was waiting for a
+// name, in which case the caller must retry the buffer.
+func (d *DAG) bufferPendingVertex(hash Hash, data []byte, reason error) bool {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
@@ -49,7 +52,12 @@ func (d *DAG) bufferPendingVertex(hash Hash, data []byte) bool {
 	entry := d.newPendingEntry(ref, data)
 	d.pendingVertices[hash] = entry
 	d.pendingShares.bytes += len(entry.data)
-	gained := d.nameParents(entry.parents(), d.holdersOf(entry))
+	gained := d.recordNames(entry)
+
+	var absent *absentParent
+	if errors.As(reason, &absent) {
+		d.awaitParent(entry, absent)
+	}
 	d.settlePendingSharesIfDue()
 
 	logger.Debug("buffered pending vertex",
@@ -72,6 +80,46 @@ func (d *DAG) newPendingEntry(ref vertexRef, data []byte) *pendingEntry {
 		producer: extractProducer(types.GetRootAsVertex(data, 0)),
 		arrival:  d.pendingShares.arrivals,
 	}
+}
+
+// recordNames records what the entry names, unless nobody known answers for it: names serve
+// the known producers' history, and anyone can sign vertices that name whatever they like.
+// It reports whether another waiting vertex gained its first name. Runs under pendingMu.
+func (d *DAG) recordNames(entry *pendingEntry) bool {
+	holders := d.holdersOf(entry)
+	if !holders.anyBut(strangers) {
+		return false
+	}
+	entry.recorded = true
+
+	return d.nameParents(entry.parents(), holders)
+}
+
+// awaitParent holds the entry back until the parent arrives. Runs under pendingMu.
+func (d *DAG) awaitParent(entry *pendingEntry, parent *absentParent) {
+	if d.pendingVertices[entry.hash] != entry {
+		return // it left the buffer since the check
+	}
+
+	d.stopAwaiting(entry)
+	entry.absent.Store(parent)
+	d.pendingChildren[parent.hash] = append(d.pendingChildren[parent.hash], entry)
+}
+
+// stopAwaiting takes the entry out of the children of the parent it waits for. Runs under
+// pendingMu.
+func (d *DAG) stopAwaiting(entry *pendingEntry) {
+	parent := entry.absent.Load()
+	if parent == nil {
+		return
+	}
+
+	children := slices.DeleteFunc(d.pendingChildren[parent.hash], func(child *pendingEntry) bool { return child == entry })
+	if len(children) == 0 {
+		delete(d.pendingChildren, parent.hash)
+		return
+	}
+	d.pendingChildren[parent.hash] = children
 }
 
 // highestPendingRound returns the greatest round among the buffered vertices of
@@ -159,4 +207,5 @@ func (d *DAG) dropPending(hash Hash) {
 
 	delete(d.pendingVertices, hash)
 	d.pendingShares.bytes -= len(entry.data)
+	d.stopAwaiting(entry)
 }

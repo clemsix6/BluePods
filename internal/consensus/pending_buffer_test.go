@@ -150,7 +150,7 @@ func TestPendingBuffer_ShareIsBoundedInBytes(t *testing.T) {
 	const quarter = maxPendingShareBytes / 4
 	for _, round := range []uint64{9, 7, 8, 5, 6} {
 		data := append(buildOrphan(t, vals[1], round, vals[0]), make([]byte, quarter)...)
-		dag.bufferPendingVertex(vertexHashOf(data), data)
+		dag.bufferPendingVertex(vertexHashOf(data), data, nil)
 	}
 
 	held := pendingRounds(dag, vals[1].pubKey)
@@ -174,7 +174,7 @@ func TestPendingBuffer_EqualRoundKeepsTheResident(t *testing.T) {
 
 	for _, v := range append(residents, newcomer) {
 		data := append(buildOrphan(t, v, 5, vals[0]), make([]byte, half)...)
-		dag.bufferPendingVertex(vertexHashOf(data), data)
+		dag.bufferPendingVertex(vertexHashOf(data), data, nil)
 	}
 
 	for _, v := range residents {

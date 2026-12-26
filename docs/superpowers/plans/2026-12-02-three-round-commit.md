@@ -209,6 +209,19 @@ The integration test stalled at round 0 without any attack. `frontierLeafToRebro
 - [x] **Commit:** `No node stores a vertex the network cannot complete, check cheaply or serve`.
 - **As built:** `vertex_limits.go` holds the limits of a vertex and the production that obeys them (`fillVertex` replaces `takePendingTxs`). `validateVertex` settles everything the bytes settle, then calls `validateInContext`, which is all a pending vertex goes through again. An absent parent is the typed error `absentParent`, and the waiting entry keeps it.
 
+### Task 1.11: A silent peer costs a short wait (§3.6)
+
+- [x] Tests first: `cmd/node/silent_peers_test.go`.
+- [x] **Commit:** `Silent peers no longer keep a late node behind`.
+- **As built:** `vertexfetch.go` asks through `askInTurn`, over `peersInTurn`, which reads the connected peers again at each turn and gives validators first (`DAG.IsValidator`).
+
+### Task 1.12: An arrival costs what waits for it (§3.6)
+
+- [x] Tests first: `late_node_test.go`, `pending_cost_test.go`, and the lines of the buffer the review found without a test.
+- [x] **Commit:** `A late node catches up whatever waits beside it`.
+- **As built:** `DAG.pendingChildren` lists waiting vertices under the parent they lack. `AddVertex` calls `releaseChildren(hash)`; `processPendingVertices` is the full pass, run by the liveness loop, a registration, and a vertex set aside that names others waiting. `absentParent` holds the parent's place, and `validateInContext(v, found)` goes on from there. `settlePendingShares` returns what it read, and `pendingMissingParents` rests in proportion. A vertex stored or refused after a wait is announced like any other.
+- `raceDetector` sizes the tests that measure speed: under the race detector they look for races only.
+
 ---
 
 # Batch 2 — Three-round decision rule (`review`, complex: dispatch with `model: opus`)

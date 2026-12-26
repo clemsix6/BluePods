@@ -623,12 +623,13 @@ func newDomainEnv(t *testing.T) *domainEnv {
 
 	validators, vs := newTestValidatorSet(3)
 	params := DefaultFeeParams()
-	dag := New(newTestStorage(t), vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil, WithFeeParams(&params))
+	idx := &domainIndexer{}
+	dag := New(newTestStorage(t), vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil,
+		WithFeeParams(&params), WithIndexer(idx))
 	disableTxAuth(dag)
 
-	env := &domainEnv{t: t, dag: dag, domains: newMockDomainStore(), idx: &domainIndexer{}, producer: validators[0].pubKey}
+	env := &domainEnv{t: t, dag: dag, domains: newMockDomainStore(), idx: idx, producer: validators[0].pubKey}
 	dag.SetDomainStore(env.domains)
-	dag.SetIndexer(env.idx)
 
 	return env
 }

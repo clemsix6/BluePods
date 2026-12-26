@@ -108,22 +108,30 @@ func inventedParents(count int) []harness.Link {
 	return links
 }
 
-// requireStored fails the test unless every honest node stores v.
-func requireStored(t *testing.T, c *harness.Cluster, liar *harness.Liar, v harness.Forged) {
+// requireStored fails the test unless every honest node stores v, at once or after waiting.
+func requireStored(t *testing.T, c *harness.Cluster, v harness.Forged) {
 	t.Helper()
 
-	waitVerdict(t, c, v, func(n *harness.Node) bool { return liar.Holds(n.Index, v.Hash) })
+	waitVerdict(t, c, v, func(n *harness.Node) bool { return stored(n, v) })
 }
 
 // requireNotStored fails the test if an honest node stored v.
-func requireNotStored(t *testing.T, c *harness.Cluster, liar *harness.Liar, v harness.Forged) {
+func requireNotStored(t *testing.T, c *harness.Cluster, v harness.Forged) {
 	t.Helper()
 
 	for _, n := range c.Alive() {
-		if liar.Holds(n.Index, v.Hash) {
+		if stored(n, v) {
 			t.Fatalf("node %d stored the forged vertex of round %d", n.Index, v.Round)
 		}
 	}
+}
+
+// stored reports whether n announced that it stored v, whether it came from another or from n.
+func stored(n *harness.Node, v harness.Forged) bool {
+	vertex := harness.Attr("vertex", hexID(v.Hash))
+
+	return len(n.Journal().Events("consensus.vertex.received", vertex)) > 0 ||
+		len(n.Journal().Events("consensus.vertex.produced", vertex)) > 0
 }
 
 // requireRefused fails the test unless every honest node refuses v for good, and for reason:

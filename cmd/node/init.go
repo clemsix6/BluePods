@@ -96,6 +96,7 @@ func (n *Node) initConsensus() error {
 		n.state,
 		opts...,
 	)
+	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (bootstrap construction site). Every construction
 	// path must do this, or a decided anchor whose ancestry never gossips stalls.
@@ -104,6 +105,7 @@ func (n *Node) initConsensus() error {
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
 	n.seedGenesisState()
+	n.dag.Start()
 
 	return nil
 }

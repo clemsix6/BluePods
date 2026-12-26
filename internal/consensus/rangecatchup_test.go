@@ -130,7 +130,7 @@ func TestWaitStall_DeepGapClosesInBoundedRoundTrips(t *testing.T) {
 	// absent block beneath it.
 	for r := uint64(bufLo); r <= bufHi; r++ {
 		fv := spine[r]
-		dag.bufferPendingVertex(fv.hash, fv.data)
+		dag.bufferPendingVertex(fv.hash, fv.data, nil)
 	}
 
 	roundTrips := 0

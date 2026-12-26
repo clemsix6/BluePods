@@ -237,3 +237,95 @@ func TestPendingShares_VertexWhoseNameWasCapped(t *testing.T) {
 		t.Error("the vertex is not named again")
 	}
 }
+
+// TestPendingShares_OnlyAbsentParentsAreNamed sets a vertex aside over stored parents and an
+// absent one. Only that one is worth a name.
+func TestPendingShares_OnlyAbsentParentsAreNamed(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+	ingestRound(t, dag, vals, 0)
+
+	absent := inventedLinks(1, 1, vals[0])
+	dag.AddVertex(buildTestVertexWithParentLinks(t, vals[1], 1, 0, append(storedLinks(dag, 0), absent...)))
+
+	if load := dag.pendingLoad(); load.entries != 1 || load.names != 1 {
+		t.Errorf("the buffer holds %+v, want one vertex and one name", load)
+	}
+}
+
+// TestPendingShares_StoredParentIsNeverAskedFor stores a named parent behind the buffer's
+// back, as a request that ends between two locks does. Its name must go, not be asked for.
+func TestPendingShares_StoredParentIsNeverAskedFor(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+
+	parent := buildTestVertexWithParentLinks(t, vals[0], 0, 0, nil)
+	dag.AddVertex(buildTestVertexWithParentLinks(t, vals[1], 1, 0, []parentLink{linkTo(parent, vals[0])}))
+	if asked := dag.pendingMissingParents(); len(asked) != 1 {
+		t.Fatalf("setup: asked for %d parents, want 1", len(asked))
+	}
+
+	dag.store.add(parent, vertexHashOf(parent), 0, vals[0].pubKey)
+	if asked := dag.pendingMissingParents(); len(asked) != 0 {
+		t.Error("a stored parent was asked for")
+	}
+	if dag.isNamed(vertexHashOf(parent), 0) {
+		t.Error("a stored parent is still named")
+	}
+}
+
+// requireChildrenIndexed fails unless each waiting vertex known to lack a parent is listed
+// once under that parent, and nothing else is listed. Once the parent is there, a vertex may
+// still wait, for a name.
+func requireChildrenIndexed(t *testing.T, dag *DAG) {
+	t.Helper()
+
+	listed := make(map[*pendingEntry]int)
+	for parent, children := range dag.pendingChildren {
+		for _, child := range children {
+			listed[child]++
+			if absent := child.absent.Load(); absent == nil || absent.hash != parent {
+				t.Error("a vertex is listed under a parent it does not wait for")
+			}
+			if dag.pendingVertices[child.hash] != child {
+				t.Error("a vertex that left the buffer is still listed")
+			}
+		}
+	}
+
+	for _, entry := range dag.pendingVertices {
+		if absent := entry.absent.Load(); absent != nil && !dag.store.has(absent.hash) && listed[entry] != 1 {
+			t.Errorf("a waiting vertex of round %d is listed %d times", entry.round, listed[entry])
+		}
+	}
+}
+
+// TestPendingChildren_FollowTheBuffer moves vertices through the buffer in every way they
+// can: a parent that arrives, one stored behind the buffer's back, an eviction, a
+// removal while it is being checked, a purge.
+func TestPendingChildren_FollowTheBuffer(t *testing.T) {
+	vals, dag := newPendingDAG(t)
+
+	first, second := buildTestVertexWithParentLinks(t, vals[0], 0, 0, nil), buildTestVertexWithParentLinks(t, vals[2], 0, 0, nil)
+	links := append([]parentLink{linkTo(first, vals[0]), linkTo(second, vals[2])}, inventedLinks(1, 1, vals[0])...)
+	dag.AddVertex(buildTestVertexWithParentLinks(t, vals[1], 1, 0, links))
+	requireChildrenIndexed(t, dag)
+
+	dag.store.add(first, vertexHashOf(first), 0, vals[0].pubKey)
+	dag.processPendingVertices()
+	requireChildrenIndexed(t, dag)
+
+	dag.AddVertex(second)
+	requireChildrenIndexed(t, dag)
+
+	fillShare(t, dag, vals[3], 7)
+	fillShare(t, dag, vals[3], 6)
+	settledHashes(dag)
+	requireChildrenIndexed(t, dag)
+
+	checked := dag.snapshotPendingSorted()[0]
+	dag.removePendingVertex(checked.hash)
+	dag.keepOrRefuse(checked, checked.absent.Load())
+	requireChildrenIndexed(t, dag)
+
+	dag.PurgePendingBeforeRound(7)
+	requireChildrenIndexed(t, dag)
+}

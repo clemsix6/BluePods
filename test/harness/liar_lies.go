@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"context"
 	"crypto/ed25519"
 	"time"
 
@@ -124,27 +123,6 @@ func (l *Liar) TellTwoStories() [2]Forged {
 		l.t.Fatalf("the honest nodes completed no round in %v: nothing to tell two stories of", graftTimeout)
 		return [2]Forged{}
 	}
-}
-
-// Holds reports whether node index has stored a vertex, by asking it. A node announces a
-// vertex it stores at once, but not one it first set aside, so its events cannot tell.
-func (l *Liar) Holds(index int, hash [32]byte) bool {
-	l.t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), liarRequestTimeout)
-	defer cancel()
-
-	data, err := l.peer(index).Request(ctx, network.EncodeGetVertex(&network.GetVertexRequest{Hash: hash}))
-	if err != nil {
-		l.t.Fatalf("ask node %d for a vertex: %v", index, err)
-	}
-
-	resp, err := network.DecodeGetVertexResp(data)
-	if err != nil {
-		l.t.Fatalf("read the answer of node %d: %v", index, err)
-	}
-
-	return resp.Found
 }
 
 // peer returns the connection to node index, failing the test when there is none.

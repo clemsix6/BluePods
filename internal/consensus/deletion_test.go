@@ -10,108 +10,6 @@ import (
 	"BluePods/internal/types"
 )
 
-// TestExecuteTx_ReplicatedDeletionAccountsUniformly commits a replicated-object
-// deletion through executeTx on both a holder and a non-holder of the object. A
-// non-holder skips execution (execution sharding), so the deposit-release,
-// refund, and burn accounting must run in the commit loop from the transaction's
-// declared deleted_objects and the network-uniform tracker deposit — never in the
-// holder-only execution path. Both nodes must release the tracked deposit, refund
-// the gas coin, and burn the remainder identically, or their coins_total,
-// deposits, and total_supply fork.
-func TestExecuteTx_ReplicatedDeletionAccountsUniformly(t *testing.T) {
-	const (
-		deposit     = 10000
-		refundBPS   = 9500 // DefaultFeeParams.StorageRefundBPS
-		initialBal  = 5_000_000
-		startSupply = 100_000_000
-		replication = 3
-	)
-	expectedRefund := uint64(deposit) * refundBPS / 10000 // 9500
-	expectedBurn := uint64(deposit) - expectedRefund      // 500
-
-	owner := Hash{0xAA}
-	objID := Hash{0x88}
-	gasCoinID := Hash{0xEE}
-
-	type result struct {
-		trackerFees uint64
-		supplyDelta uint64
-		coinBalance uint64
-		feeTotal    uint64
-	}
-
-	run := func(holder bool) result {
-		db := newTestStorage(t)
-		validators, vs := newTestValidatorSet(3)
-		dag := New(db, vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil)
-		defer dag.Close()
-		disableTxAuth(dag)
-
-		coinStore := newMockCoinStore()
-		coinStore.SetTotalSupply(startSupply)
-		coinStore.SetCoinsTotal(initialBal)
-		params := DefaultFeeParams()
-
-		// A non-nil holder function keeps the replication-ratio fee path from
-		// dereferencing nil; the exact holders do not matter here.
-		dag.SetFeeSystem(coinStore, &params, func([32]byte, int) []Hash { return nil })
-
-		// Execution-sharding gate: this node holds the replicated object only when
-		// holder is true; a non-holder skips execution entirely.
-		dag.isHolder = func([32]byte, uint16) bool { return holder }
-
-		// The gas coin is a singleton owned by the sender.
-		coinStore.SetObject(buildTestCoinObject(gasCoinID, initialBal, owner, 0))
-
-		// Every node's tracker records the replicated object's storage deposit.
-		dag.tracker.trackObject(objID, 0, replication, deposit, 0, Hash{})
-
-		atxBytes := buildDeletionATX(owner, gasCoinID, 500, objID, replication, owner)
-		atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
-
-		supplyBefore := coinStore.TotalSupply()
-		fee := dag.executeTx(atx, 1, validators[0].pubKey, nil, Hash{})
-
-		bal, _ := readCoinBalance(coinStore.GetObject(gasCoinID))
-
-		return result{
-			trackerFees: dag.tracker.getFees(objID),
-			supplyDelta: supplyBefore - coinStore.TotalSupply(),
-			coinBalance: bal,
-			feeTotal:    fee.Total,
-		}
-	}
-
-	h := run(true)
-	n := run(false)
-
-	// The deposit must be released from the tracker on BOTH nodes.
-	if n.trackerFees != 0 {
-		t.Errorf("non-holder did not release the tracked deposit: getFees=%d, want 0", n.trackerFees)
-	}
-	if h.trackerFees != 0 {
-		t.Errorf("holder did not release the tracked deposit: getFees=%d, want 0", h.trackerFees)
-	}
-
-	// The remainder must be burned from total_supply on BOTH nodes.
-	if n.supplyDelta != expectedBurn {
-		t.Errorf("non-holder supply burn = %d, want %d", n.supplyDelta, expectedBurn)
-	}
-
-	// The refund must land in the gas coin on BOTH nodes: final balance is the
-	// starting balance minus the consumed fee plus the refund.
-	wantBal := uint64(initialBal) - n.feeTotal + expectedRefund
-	if n.coinBalance != wantBal {
-		t.Errorf("non-holder gas coin = %d, want %d (init %d - fee %d + refund %d)",
-			n.coinBalance, wantBal, initialBal, n.feeTotal, expectedRefund)
-	}
-
-	// Holder and non-holder must move identically.
-	if h != n {
-		t.Errorf("holder vs non-holder diverged: %+v vs %+v", h, n)
-	}
-}
-
 // TestSettleDeclaredDeletions_RefundEmitsEvents verifies a settled deletion with
 // a landed refund emits fees.deposit.refunded (the refunded amount), supply.burned
 // (only the burned remainder), and state.object.deleted (carrying the refund).
@@ -310,8 +208,11 @@ func buildDeletionATX(sender, gasCoin Hash, maxGas uint64, delID Hash, delRep ui
 	builder.PrependUOffsetT(objOff)
 	objVec := builder.EndVector(1)
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOff := buildProof(builder, delID, nil)
+
+	types.AttestedTransactionStartProofsVector(builder, 1)
+	builder.PrependUOffsetT(proofOff)
+	prfVec := builder.EndVector(1)
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)

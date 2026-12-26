@@ -103,3 +103,26 @@ func TestProduction_NothingSignedAnnouncesNothing(t *testing.T) {
 		t.Errorf("a node that signed nothing announced %d vertices", len(leaves))
 	}
 }
+
+// TestProduction_LastVertexIsAnnouncedAtAPace asks a stuck node for its last vertex twice in
+// a row. Every arrival can trigger production, so an announcement each time would be a storm.
+func TestProduction_LastVertexIsAnnouncedAtAPace(t *testing.T) {
+	members, _ := newTestValidatorSet(4)
+	node := newIngressNode(t, members)
+	if len(node.produce()) != 1 {
+		t.Fatal("setup: the node did not produce")
+	}
+
+	node.lastRebroadcast = time.Time{}
+	if leaves := node.frontierLeafToRebroadcast(); len(leaves) != 1 {
+		t.Fatalf("announced %d vertices, want its last one", len(leaves))
+	}
+	if leaves := node.frontierLeafToRebroadcast(); len(leaves) != 0 {
+		t.Error("announced its last vertex twice in a row")
+	}
+
+	node.lastRebroadcast = time.Now().Add(-livenessTimeout)
+	if leaves := node.frontierLeafToRebroadcast(); len(leaves) != 1 {
+		t.Error("stayed silent once the interval had passed")
+	}
+}

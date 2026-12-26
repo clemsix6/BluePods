@@ -264,7 +264,7 @@ func (t *QUICTransport) roundTrip(request []byte) ([]byte, error) {
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), quicDialTimeout)
 	defer dialCancel()
 
-	conn, err := quic.DialAddr(dialCtx, t.nodeAddr, t.tlsConfig, t.quicConfig)
+	conn, err := network.Dial(dialCtx, t.nodeAddr, t.tlsConfig, t.quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s:\n%w", t.nodeAddr, err)
 	}

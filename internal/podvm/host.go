@@ -17,12 +17,16 @@ type execContext struct {
 }
 
 // buildHostModule creates the "env" module with host functions.
+//
+// The pod calls gas once per block of instructions, thousands of times a call, so that
+// one is registered without WithFunc, which goes through reflection every time: it took
+// longer than the code it counted.
 func (p *Pool) buildHostModule(ctx context.Context, execCtx *execContext) (api.Module, error) {
 	return p.runtime.NewHostModuleBuilder("env").
 		NewFunctionBuilder().
-		WithFunc(func(ctx context.Context, cost uint32) {
-			hostGas(ctx, execCtx, cost)
-		}).
+		WithGoFunction(api.GoFunc(func(_ context.Context, stack []uint64) {
+			hostGas(execCtx, api.DecodeU32(stack[0]))
+		}), []api.ValueType{api.ValueTypeI32}, nil).
 		Export("gas").
 		NewFunctionBuilder().
 		WithFunc(func(ctx context.Context) uint32 {
@@ -44,7 +48,7 @@ func (p *Pool) buildHostModule(ctx context.Context, execCtx *execContext) (api.M
 
 // hostGas handles gas metering.
 // Panics if gas limit is exceeded to abort execution.
-func hostGas(ctx context.Context, execCtx *execContext, cost uint32) {
+func hostGas(execCtx *execContext, cost uint32) {
 	execCtx.gasUsed += uint64(cost)
 
 	if execCtx.gasUsed > execCtx.gasLimit {

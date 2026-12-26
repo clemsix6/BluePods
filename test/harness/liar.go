@@ -18,7 +18,7 @@ const (
 	// liarPoll is the period at which a Liar looks for a round it can sign a vertex for.
 	liarPoll = 5 * time.Millisecond
 
-	// liarRequestTimeout bounds one question a Liar asks a node.
+	// liarRequestTimeout bounds one request for the rounds a Liar missed.
 	liarRequestTimeout = 5 * time.Second
 
 	// liarFetchPause separates two requests for the rounds a Liar missed.

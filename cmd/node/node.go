@@ -52,8 +52,12 @@ type Node struct {
 	// Aggregation components
 	blsKey     *aggregation.BLSKeyPair                          // blsKey is the BLS key for signing attestations
 	attHandler *aggregation.Handler                             // attHandler responds to attestation requests
-	rendezvous *aggregation.Rendezvous                          // rendezvous computes object-holder mappings
 	isHolder   func(objectID [32]byte, replication uint16) bool // isHolder reports whether this node currently holds a replicated object
+
+	// scans tracks the scan each epoch change starts and the fetches that follow it.
+	// They outlive the commit that starts them and use the state, so Close waits for
+	// them before closing storage.
+	scans gosync.WaitGroup
 
 	// Faucet serialization. Every faucet split mutates the single genesis reserve
 	// coin, so concurrent requests would all read the same version and lose the
@@ -177,21 +181,20 @@ func (n *Node) runBootstrap() error {
 	n.snapManager.SetDomainExporter(n.state)
 	n.snapManager.Start()
 
-	go n.processCommitted()
-
 	events.NodeReady(n.dag.LastCommittedRound())
 
 	return n.serve()
 }
 
 // processCommitted handles committed transactions from the DAG, feeding the
-// stats source and the tx-status index before logging.
+// stats source and the tx-status index before logging. Every construction path
+// starts it right after the DAG, and it takes no lock of the commit loop, which
+// waits for it whenever the stream is full.
 func (n *Node) processCommitted() {
 	for tx := range n.dag.Committed() {
-		round := n.dag.LastCommittedRound()
 		n.stats.record(tx)
-		n.txIndex.markCommitted(tx, round)
-		n.txIndex.prune(round)
+		n.txIndex.markCommitted(tx)
+		n.txIndex.prune(tx.Round)
 
 		hash := hex.EncodeToString(tx.Hash[:8])
 		if tx.Success {
@@ -298,6 +301,9 @@ func (n *Node) Close() error {
 	if n.network != nil {
 		n.network.Close()
 	}
+
+	// The DAG starts no scan once closed, and a closed network ends their fetches.
+	n.scans.Wait()
 
 	if n.podPool != nil {
 		n.podPool.Close()
