@@ -87,10 +87,12 @@ type ConsistentCut struct {
 }
 
 // ExportConsistentCut captures the whole snapshot cut under one commitMu hold: the
-// commit cursor, the regime blob, the committed-flagged vertices of the last
-// historyRounds rounds, the tracker entries, the validator set, the supply and
-// issuance counters, and a storage snapshot for object/signature/domain
-// collection. Holding commitMu excludes the commit loop, so every field reflects
+// commit cursor, the regime blob, the committed-flagged vertices of every round left
+// to decide and of the historyRounds rounds below them, the tracker entries, the
+// validator set, the supply and issuance counters, and a storage snapshot for
+// object/signature/domain collection. The history counts back from the commit cursor
+// and not from the newest round: a joiner never walks below the window, so a round
+// left to decide outside it would be decided later without its vertices. Holding commitMu excludes the commit loop, so every field reflects
 // the same committed frontier. The vertex window's upper bound is read INSIDE the
 // hold too: a bound read before it could be outrun by a commit burst the cut
 // blocked behind, leaving committed vertices just below the cursor out of the
@@ -100,10 +102,8 @@ func (d *DAG) ExportConsistentCut(historyRounds uint64) ConsistentCut {
 	defer d.commitMu.Unlock()
 
 	toRound := d.round.Load()
-	fromRound := uint64(0)
-	if toRound > historyRounds {
-		fromRound = toRound - historyRounds
-	}
+	firstOpen := min(toRound, d.lastCommitted)
+	fromRound := firstOpen - min(firstOpen, historyRounds)
 
 	return ConsistentCut{
 		Cursor:         d.lastCommitted,

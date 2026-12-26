@@ -126,9 +126,9 @@ func lastDecidedRound(cursor uint64) uint64 {
 	return cursor - 1
 }
 
-// vertexHistoryRounds is how many rounds of vertices to include in snapshot.
-// This should be large enough to cover the buffer period plus some safety margin.
-// Too small causes chain divergence when new nodes miss intermediate rounds.
+// vertexHistoryRounds is how many decided rounds of vertices a snapshot includes, on top
+// of every round its source has yet to decide. It must cover the rounds that pass while
+// a joiner buffers and applies the snapshot, or the joiner misses the rounds in between.
 const vertexHistoryRounds = 100
 
 // createSnapshot creates a new snapshot and stores it.
