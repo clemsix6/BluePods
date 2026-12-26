@@ -380,6 +380,12 @@ func WithImportData(vertices []VertexEntry, trackerEntries []ObjectTrackerEntry)
 // permanently wrong RootAt entry for a round the rest of the network holds a
 // real root for. New backfills the manager from this DAG's committed state and
 // seeds its frontier before either goroutine starts (see backfillIndex).
+//
+// idx must never be a nil-typed concrete pointer (e.g. a nil *index.Manager)
+// wrapped in the interface: `d.indexer != nil` is a check on the interface
+// value, and an interface holding a nil concrete pointer is itself non-nil, so
+// every nil-guarded feed site would call through to a nil receiver and panic.
+// Only omitting the option leaves indexer correctly unset.
 func WithIndexer(idx indexer) Option {
 	return func(d *DAG) {
 		d.indexer = idx
@@ -1100,8 +1106,8 @@ func (d *DAG) updateRound(round uint64) {
 // tryProduceVertex attempts to produce a vertex if conditions are met, then
 // gossips whatever the attempt decided to send.
 //
-// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. A fan-out
-// costs up to sendStreamTimeout per peer that is not keeping up, and roundMu is
+// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. How long it
+// takes is up to the Broadcaster, which promises nothing, and roundMu is
 // the production lock every caller of SubmitTx takes — including handleSubmitTx,
 // which calls it inline on the client's request goroutine. Holding it across the
 // send queued every producer and every client submission behind the slowest peer

@@ -84,9 +84,14 @@ func NewCluster(t *testing.T, size int, opts ...Option) *Cluster {
 		t.Fatalf("read system pod: %v", err)
 	}
 
+	dir, err := os.MkdirTemp(t.ArtifactDir(), "cluster-")
+	if err != nil {
+		t.Fatalf("create cluster dir: %v", err)
+	}
+
 	c := &Cluster{
 		t:           t,
-		dir:         t.TempDir(),
+		dir:         dir,
 		binaryPath:  binPath,
 		systemPod:   podPath,
 		systemPodID: blake3.Sum256(podBytes),

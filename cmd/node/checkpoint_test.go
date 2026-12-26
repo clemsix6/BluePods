@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/index"
 	"BluePods/internal/logger"
 )
@@ -283,10 +283,10 @@ func TestVerifySyncedState_InsecureBootstrapSkipsLoudly(t *testing.T) {
 
 // captureLogs redirects the process logger into a buffer for the duration of
 // one test, restoring a silent logger afterwards.
-func captureLogs(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T) *eventstest.Buffer {
 	t.Helper()
 
-	buf := &bytes.Buffer{}
+	buf := &eventstest.Buffer{}
 	logger.UseJSON(buf)
 	t.Cleanup(func() { logger.SetOutput(io.Discard) })
 

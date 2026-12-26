@@ -76,7 +76,7 @@ func TestATXVerifierRejectsRewrittenOwner(t *testing.T) {
 	// hash over the copy they hold, which binds that owner.
 	realObj := buildTestObjectWithOwner(objID, replication, realOwner)
 	obj := types.GetRootAsObject(realObj, 0)
-	hash := attest.ComputeObjectHash(obj.ContentBytes(), obj.Version(), obj.OwnerBytes())
+	hash := attest.ComputeObjectHash(obj)
 
 	holders := attest.ComputeHolders(vs, objID, replication)
 
@@ -137,7 +137,7 @@ func buildVerifierFixture(t *testing.T, attestationEpoch uint64) (*validators.Va
 	objID := [32]byte{0x42}
 	objData := buildTestObject(objID, replication)
 	obj := types.GetRootAsObject(objData, 0)
-	hash := attest.ComputeObjectHash(obj.ContentBytes(), obj.Version(), obj.OwnerBytes())
+	hash := attest.ComputeObjectHash(obj)
 
 	holders := attest.ComputeHolders(vs, objID, replication)
 
@@ -400,7 +400,7 @@ func signQuorumATX(t *testing.T, signVS *validators.ValidatorSet, keys map[valid
 
 	objData := buildTestObject(objID, uint16(replication))
 	obj := types.GetRootAsObject(objData, 0)
-	hash := attest.ComputeObjectHash(obj.ContentBytes(), obj.Version(), obj.OwnerBytes())
+	hash := attest.ComputeObjectHash(obj)
 
 	holders := attest.ComputeHolders(signVS, objID, replication)
 

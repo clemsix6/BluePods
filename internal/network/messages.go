@@ -7,11 +7,7 @@ import (
 	"BluePods/internal/logger"
 )
 
-// Client message-type tags. Tags 0x01-0x03 are reserved for the attestation
-// protocol and the FlatBuffers-based snapshot messages have no tag (they are
-// matched heuristically). Client messages all use explicit tags >= 0x04 so the
-// request router can classify them before falling back to the snapshot
-// heuristic, which keys on RequestId() > 0.
+// Message-type tags. Tags 0x01-0x03 are reserved for the attestation protocol.
 const (
 	// MsgTagSubmitTx carries a raw transaction or a full ATX for submission.
 	MsgTagSubmitTx = 0x04
@@ -134,6 +130,12 @@ const (
 	// MsgTagGetValidatorTreeResp carries that leaf set and the anchor its root
 	// is a component of.
 	MsgTagGetValidatorTreeResp = 0x24
+
+	// MsgTagGetSnapshot requests the state snapshot a joining node starts from.
+	MsgTagGetSnapshot = 0x25
+
+	// MsgTagGetSnapshotResp carries that snapshot, compressed.
+	MsgTagGetSnapshotResp = 0x26
 )
 
 // EncodeGossipTx wraps a transaction body for gossip on the one-way message
@@ -157,10 +159,8 @@ func DecodeGossipTx(data []byte) (body []byte, ok bool) {
 }
 
 // clientRequestTags is the exact set of first-byte tags a node serves as client
-// requests. Classification matches this set rather than a broad ">= 0x04" range:
-// a snapshot request is an untagged FlatBuffer whose root offset (0x0c) falls in
-// that range, so a range test would misroute it. Only request tags appear here;
-// response tags are never received as inbound requests.
+// requests. Only request tags appear here; response tags are never received as
+// inbound requests.
 var clientRequestTags = map[byte]struct{}{
 	MsgTagSubmitTx:         {},
 	MsgTagGetObject:        {},
@@ -178,12 +178,10 @@ var clientRequestTags = map[byte]struct{}{
 	MsgTagListChildren:     {},
 	MsgTagGetAncestors:     {},
 	MsgTagGetValidatorTree: {},
+	MsgTagGetSnapshot:      {},
 }
 
-// IsClientMessage reports whether data carries a known client request tag. It is
-// used to classify a request before the snapshot heuristic. Matching the exact
-// request-tag set (not a range) keeps a snapshot request, whose FlatBuffer root
-// offset happens to land in the client-tag range, from being misrouted here.
+// IsClientMessage reports whether data carries a known client request tag.
 func IsClientMessage(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -402,7 +400,6 @@ func DecodeGetValidatorsResp(data []byte) (*GetValidatorsResponse, error) {
 
 	resp := &GetValidatorsResponse{Epoch: binary.BigEndian.Uint64(data[1:9])}
 	count := int(binary.BigEndian.Uint32(data[9:13]))
-	resp.Validators = make([]ValidatorEntry, 0, count)
 
 	off := 13
 	for i := 0; i < count; i++ {

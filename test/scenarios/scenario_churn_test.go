@@ -183,7 +183,7 @@ func waitEpochHolders(t *testing.T, cli *client.Client, want int) {
 	ctx, cancel := context.WithTimeout(context.Background(), churnBoundaryTimeout)
 	defer cancel()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
