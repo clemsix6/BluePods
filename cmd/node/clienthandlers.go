@@ -367,7 +367,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 			continue
 		}
 
-		if obj := n.requestObjectFrom(holder, reqBytes); isObject(obj, id) {
+		if obj := n.requestObjectFrom(context.Background(), holder, reqBytes); isObject(obj, id) {
 			return obj
 		}
 	}
@@ -400,27 +400,33 @@ func buildHolderObjectRequest(id [32]byte) network.GetObjectRequest {
 // requestObjectFrom sends a LocalOnly GetObject request to one holder over the
 // mesh. It returns the object bytes, or nil if the holder is unreachable or
 // its local state lacks the object.
-func (n *Node) requestObjectFrom(holder consensus.Hash, reqBytes []byte) []byte {
-	peer := n.network.GetPeer(holder[:])
-	if peer == nil {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), interNodeFetchTimeout)
-	defer cancel()
-
-	respBytes, err := peer.Request(ctx, reqBytes)
-	if err != nil {
-		logger.Debug("inter-node object fetch failed", "id_prefix", reqBytes[1:5], "error", err)
-		return nil
-	}
-
-	resp, err := network.DecodeGetObjectResp(respBytes)
+func (n *Node) requestObjectFrom(ctx context.Context, holder consensus.Hash, reqBytes []byte) []byte {
+	resp, err := network.DecodeGetObjectResp(n.requestHolder(ctx, holder, reqBytes))
 	if err != nil || !resp.Found {
 		return nil
 	}
 
 	return resp.Data
+}
+
+// requestHolder sends one request to a holder over the mesh and returns its answer, or
+// nil if the holder is unreachable or does not answer in time.
+func (n *Node) requestHolder(ctx context.Context, holder consensus.Hash, request []byte) []byte {
+	peer := n.network.GetPeer(holder[:])
+	if peer == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, interNodeFetchTimeout)
+	defer cancel()
+
+	answer, err := peer.Request(ctx, request)
+	if err != nil {
+		logger.Debug("inter-node object request failed", "id_prefix", request[1:5], "error", err)
+		return nil
+	}
+
+	return answer
 }
 
 // handleGetValidators returns the epoch-frozen holder snapshot plus the current

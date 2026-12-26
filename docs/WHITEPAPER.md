@@ -334,7 +334,7 @@ The output is bounded by what only holders can see. A pod may set the parent of 
 
 Object versions in MutableRefs are incremented, whether the pod succeeded or failed. Created objects receive deterministic IDs computed as `BLAKE3(tx_hash || index_u32_LE)` and are stored by their respective holders (computed via Rendezvous Hashing). This eliminates the need for a separate object creation transaction, so finality is achieved in 2 rounds instead of 4. A deletion, declared or from the pod-output carve-out, settles the same way: the storage deposit is released, 95% refunded to the gas coin of the deleting transaction and 5% burned, and the object leaves the tracker and both hierarchy trees.
 
-When a validator becomes a new holder of an existing object (due to an epoch change or another validator departing), it recovers the object from the remaining holders via the routing mechanism. The DAG contains the trace of the transaction that created the object, allowing verification of authenticity.
+When a validator becomes a new holder of an existing object (due to an epoch change or another validator departing), it recovers the object from the holders of the previous epoch, and trusts none of them alone. It asks them all to attest the object at the version its own tracker holds, and stores only a copy whose hash a quorum of them attests, the same quorum a transaction's inputs need. The holders of the previous epoch keep attesting for one more epoch for that purpose. Until enough of them answer, the new holder keeps asking.
 
 ---
 

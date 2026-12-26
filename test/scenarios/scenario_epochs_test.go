@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,6 +23,13 @@ const (
 
 	// epochsBoundaryTimeout bounds one wait for the next epoch boundary.
 	epochsBoundaryTimeout = 3 * time.Minute
+
+	// epochsReplication is how many nodes hold the object that changes hands.
+	epochsReplication = 3
+
+	// epochsMaxObjects bounds the search for an object held by a node about to leave:
+	// about half of them are.
+	epochsMaxObjects = 30
 )
 
 // TestScenarioEpochs drives a 10-node, 50-round-epoch cluster through the
@@ -29,7 +37,8 @@ const (
 // epoch sequence on every node; rewards distribution observed as a typed
 // event; the per-node supply identity checked across a boundary; and
 // validator deregistration deferred to the boundary, witnessed by the
-// epoch.transitioned removed list and the shrinking validator count.
+// epoch.transitioned removed list and the shrinking validator count; and an
+// object whose holder leaves, taken over unchanged by the next one.
 //
 // The supply-identity step holds on every node across the boundary, because
 // the nine non-founder registrations each stamp a zero deposit rather than an
@@ -56,9 +65,106 @@ func TestScenarioEpochs(t *testing.T) {
 		requireSupplyIdentity(t, c)
 	})
 
+	moving := createObjectLeavingItsHolders(t, c, cli, node0)
+
 	t.Run("deregister_deferred_to_boundary", func(t *testing.T) {
 		testDeregisterDeferred(t, c, cli, node0)
 	})
+
+	t.Run("objects_follow_their_holders", func(t *testing.T) {
+		requireObjectAdopted(t, c, moving)
+	})
+}
+
+// movingObject is a replicated object one of whose holders is about to leave.
+type movingObject struct {
+	id      [32]byte           // id is the object's ID
+	holders map[int]bool       // holders are the nodes that store it before the departure
+	body    *client.ObjectInfo // body is the object as they store it
+}
+
+// createObjectLeavingItsHolders creates objects until one is held by a node
+// testDeregisterDeferred removes, and returns that one.
+func createObjectLeavingItsHolders(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) movingObject {
+	t.Helper()
+
+	w, gasCoin := fundedWallet(stepCtx(t), t, cli, node0, 10_000_000)
+
+	for i := range epochsMaxObjects {
+		id, hash, err := w.CreateObject(cli, epochsReplication, []byte{byte(i)}, gasCoin)
+		requireNoErr(t, err)
+		requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+		waitHolders(stepCtx(t), t, c, id, epochsReplication)
+
+		holders := holderSet(t, c, id)
+		if !holders[epochsScenarioSize-2] && !holders[epochsScenarioSize-1] {
+			continue
+		}
+
+		body, err := cli.GetObject(id)
+		requireNoErr(t, err)
+
+		return movingObject{id: id, holders: holders, body: body}
+	}
+
+	t.Fatalf("none of %d objects is held by a node about to leave", epochsMaxObjects)
+
+	return movingObject{}
+}
+
+// requireObjectAdopted waits for a node that did not hold the object to announce it took
+// a copy, and checks every copy in the cluster is the one its first holders had.
+func requireObjectAdopted(t *testing.T, c *harness.Cluster, moving movingObject) {
+	t.Helper()
+
+	idHex := hex.EncodeToString(moving.id[:])
+
+	ctx, cancel := context.WithTimeout(context.Background(), epochsBoundaryTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(eventPollInterval)
+	defer ticker.Stop()
+
+	for !adoptedByNewHolder(c, moving, idHex) {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("no node took over object %s from the holders that left", idHex)
+		}
+	}
+
+	for _, n := range c.Alive() {
+		data, err := client.NewQUICTransport(n.QUICAddr).GetObjectLocal(moving.id)
+		requireNoErr(t, err)
+		if data == nil {
+			continue
+		}
+
+		got, err := client.ParseObject(data)
+		requireNoErr(t, err)
+
+		if !reflect.DeepEqual(got, moving.body) {
+			t.Fatalf("node %d holds %+v, want %+v", n.Index, got, moving.body)
+		}
+	}
+}
+
+// adoptedByNewHolder reports whether a node outside the object's first holders recorded
+// its adoption.
+func adoptedByNewHolder(c *harness.Cluster, moving movingObject, idHex string) bool {
+	for _, n := range c.Alive() {
+		if moving.holders[n.Index] {
+			continue
+		}
+
+		for _, ev := range n.Journal().Events("state.object.adopted") {
+			if ev.Attrs["object"] == idHex {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // waitNextBoundary blocks until node0 records one more epoch.transitioned

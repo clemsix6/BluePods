@@ -296,6 +296,7 @@ must be called out in the commit that does it.
 | `state.object.updated` | object, tx, version |
 | `state.object.deleted` | object, tx, refund |
 | `state.object.reparented` | object, tx, kind, parent, version |
+| `state.object.adopted` | object, version |
 | `state.domain.registered` | name, object, tx |
 | `state.domain.updated` | name, object, tx |
 | `state.domain.renewed` | name, expiry, tx |
