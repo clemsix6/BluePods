@@ -1,6 +1,6 @@
 # Object dates and network time
 
-**Goal:** The network agrees on the time of each round it decides. Every object carries the date it was created and the date it last changed. The protocol writes both, and whatever vouches for the object's content vouches for its dates, so a pod can rely on them.
+**Goal:** The network agrees on the time of each round it decides. Every object carries the date it was created and the date it last changed. The protocol writes both, and the root of the shared state vouches for them, so a pod can rely on them.
 
 **Why now:** An object says how many times it changed, never when. A pod has no notion of time at all, so it cannot hold a deadline, a waiting period or an expiry. Nodes are about to forget old rounds (`2026-12-26-forgetting-history-design.md`): from then on, the object is the only place left that can say when it was created. And an epoch no longer has a stable length, so whatever must last for people waits for a clock: name leases, issuance, the return of a stake.
 
@@ -21,7 +21,7 @@ Out of scope:
 
 - **A log, or the past versions of an object.** An application that wants a lasting record creates an object for it. The deposit is its price, and the object is now dated.
 - **What uses the time.** Name leases, issuance, the limit on validator changes, the return of a stake and sanctions will be counted in network time, each in its own work. Epochs and transaction lifetimes keep counting rounds.
-- **Proving a date to a client that trusts no node.** For a replicated object a client can already check the signatures of its holders. For a singleton the provable state allows it, and the message that asks for it is separate work.
+- **Proving a date to a client that trusts no node.** The provable state allows it, since its root covers both dates. The message that asks for the proof is separate work.
 - **Precision.** A date is right to within a few seconds, and late after a stop of the whole network (section 4). A pod must not hang anything on a few seconds, nor use the time as a source of randomness.
 
 It would be a failure, even if everything else worked, that:
@@ -46,8 +46,8 @@ It would be a failure, even if everything else worked, that:
 
 | Place | What it trades off |
 |---|---|
-| **Two fields of the object** (chosen) | Covered by the hash its holders sign and the state root contains, and read by a pod together with the object |
-| The entry every node keeps for each object | Every node would know the date. But a node that does not hold an object never learns whether a call on it failed, so the date would have to move on failure too |
+| **The entry every node keeps, for a replicated object. The object itself, for a singleton** (chosen) | Every node can write both dates, and the state root covers them. It rests on the content hash design, where every node learns how a call ended |
+| Two fields of every object | Only its holders could date a replicated object, and a transaction that carries a copy would need someone to vouch for its dates |
 | An index beside the objects | One more structure to sign, send and check |
 
 ## 4. The time of a round
@@ -80,7 +80,7 @@ What follows:
 
 **No vertex is refused for its clock.** Two nodes receive a vertex at two moments and have two clocks, so one would refuse what the other stores and cites, which is how a chain halts (three-round commit design, section 3.6). A wrong clock weighs its producer's stake in the median and nothing more.
 
-**Where it is kept:** with the commit cursor, in the same write, together with the clock that the anchor of that round signed (zero when the round is skipped). Both are the same on every node, so both go in the record of the provable state (its section 4), and a joining node receives them proven. If this lands before the provable state, today's snapshot carries the time beside the round it describes. It needs nothing more, since it also carries the vertices.
+**Where it is kept:** with the commit cursor, in the same write, before the state root of the round is computed. The time goes in that root itself, beside the round number, on 8 bytes (provable state design, section 4), so a client can tell how old a state is. The clock that the anchor of the round signed, zero when the round is skipped, goes in the record. Both are the same on every node, and a joining node receives them proven. If this lands before the provable state, today's snapshot carries the time beside the round it describes. It needs nothing more, since it also carries the vertices.
 
 **Why that one clock.** A node that joins through a cut never receives the vertices already applied, only their producers and their hashes. An anchor is the only vertex applied at its own round, and the next anchor almost always cites it. Without its clock, the newcomer would count one producer less in its first median, and could end with other dates, hence another state root, than everyone else.
 
@@ -134,29 +134,36 @@ Both are in milliseconds. The command that assembles the file writes the step at
 
 ## 5. The dates of an object
 
-`Object` gains two fields, `created_at` and `updated_at`, in milliseconds. The protocol alone writes them, like the deposit.
+Every object has two dates, `created_at` and `updated_at`, in milliseconds. The protocol alone writes them, like the deposit.
+
+- **Replicated object:** they sit in its tracking entry, which every node keeps, and in its leaf of the shared state. Its stored body has none.
+- **Singleton, stake position:** they are two fields of `Object`, covered by the hash of its content.
 
 | What happens | `created_at` | `updated_at` |
 |---|---|---|
 | The object is created, by a pod or at genesis | time of the round, or birth date | same as `created_at` |
-| A call succeeds and returns the object | unchanged | time of the round, even if the content is identical |
-| A call fails, or succeeds without returning the object | unchanged | unchanged, although the version advances |
+| A call that may modify the object succeeds | unchanged | time of the round, whether the pod returned the object or not |
+| That call fails | unchanged | unchanged, although the version advances |
 | Its owner or its parent changes | unchanged | time of the round |
 | The protocol debits or credits a coin: fee, refund, reward, stake | unchanged | time of the round |
 | A stake position grows, by a delegation or a reward | unchanged | time of the round |
 | Another object is attached under it, or leaves it | unchanged | unchanged |
-| A node receives the body from its holders | as attested | as attested |
+| A node receives the body from another | unchanged | unchanged |
 
-**A failed call leaves the date alone, although it advances the version.** The version moves on every node, including those that never run the call and cannot know it failed. The date lives in the body, which only the nodes that run the call hold. If it moved, a pod that imposes a wait since the last change would see each early attempt start the wait again.
+**A failed call leaves the date alone, although it advances the version.** If the date moved, a pod that imposes a wait since the last change would see each early attempt start the wait again.
+
+**A successful call dates every object it may modify.** A node that did not run the call learns that it succeeded, not which objects the pod returned.
+
+**The date is that of the round that applied the call.** When only a few validators run a call, the others learn its outcome a few rounds later (content hash design, section 4). They then write the time of the round that applied it, as if they had known at once. No later change of the object can have run meanwhile, so a date never goes back.
 
 **What a pod returns in these fields is ignored,** on creation as on update.
 
 **A stake position keeps its creation date.** The protocol builds it again from nothing at each change today, so the date has to be carried over. A position that empties is deleted, and the next one is a new object.
 
-**What vouches for the dates.** `attest.ComputeObjectHash` covers both fields, and the existing test that walks the schema fails until it does. From there:
+**What vouches for the dates:** the state root, for every object (provable state design, section 4). Until it lands, a joining node takes them on trust, like the rest.
 
-- **Replicated object:** the quorum of its holders signs the dates with the content. A transaction carrying a copy with another date is refused.
-- **Singleton:** the state root contains the same hash (provable state design, section 4). Until that lands, a joining node takes a singleton's dates on trust, like its content.
+- **Replicated object:** its leaf holds both dates. A transaction carries the content of the object and never its dates, so nobody can hand a pod a false one.
+- **Singleton:** its leaf holds the hash of its content. `attest.ComputeObjectHash` covers both fields, and the existing test that walks the schema fails until it does.
 
 ## 6. What a pod sees
 
@@ -172,7 +179,9 @@ if ctx.now() < meta.updated_at + ONE_DAY_MS {
 }
 ```
 
-The dates are those before the call. The one exception is the coin that pays for the transaction: it was debited first, so it already has the date of the round.
+The dates are those before the call. For a replicated object, the node takes them from its entry. The one exception is the coin that pays for the transaction: it was debited first, so it already has the date of the round.
+
+A validator that runs a call later than the others gives the pod the same time and the same dates: both are part of the input that every node keeps until the call is settled (content hash design, section 6).
 
 The behaviour of the system pod does not change. It is rebuilt on the new SDK, so its identity changes.
 
@@ -190,6 +199,7 @@ Decided by the supervisor:
 - Every object carries its creation date and its last-update date, written in the object and proven, for pods to use.
 - There is no log system. Objects are enough.
 - What lasts for people is counted in network time: name leases, issuance, the return of a stake, sanctions. Epochs stay in rounds.
+- The hash of every object's content is in the shared state. It follows that the dates of a replicated object leave its body for its entry, and that a successful call dates every object it may modify.
 
 Calls of this design:
 
@@ -208,7 +218,7 @@ Left to the builder: the names of storage keys, and how the time travels inside 
 | Area | Change |
 |---|---|
 | `types/object.fbs`, `types/podio.fbs` | Three fields, the Go and Rust code generated from them, and `internal/validation/shapes.go` once it exists |
-| `internal/consensus` | The time computed at each decided round and saved with the cursor; every write the protocol makes on a coin, a position or an owner |
+| `internal/consensus` | The time computed at each decided round and saved with the cursor; the two dates of a replicated object in its tracking entry; every write the protocol makes on a coin, a position or an owner |
 | `internal/state` | Creation and update; the executor receives the time |
 | `internal/attest` | The object hash |
 | `internal/genesis`, `cmd/cli`, network file | The birth date and the step |
@@ -222,9 +232,10 @@ Left to the builder: the names of storage keys, and how the time travels inside 
 | Three-round commit (#16) | It defines what an anchor and its parents are, and the committee that weighs them |
 | Object kind (#19) and size limit (#31) | Same schema, same generated files, same functions in the state and the SDK |
 | Network file (#33) | It holds the birth date and the step |
-| Provable state (#58) | Not required. Whichever lands second adds the two values of section 4 to the record |
+| Provable state (#58) | Not required. The time has its place in the root and the clock of the last anchor in the record, both zero until this work fills them |
+| Content hash (#95) | For the dates of replicated objects only: before it, a node that does not run a call never learns how it ended. The time of a round and the dates of singletons do not wait for it |
 
-**Order.** The time comes first, alone: the network file, the median and its step, the status, the events. Issuance and name leases wait for it as much as the dates do. Then the dates, then what a pod sees.
+**Order.** The time comes first, alone: the network file, the median and its step, the status, the events. Issuance and name leases wait for it as much as the dates do. Then the dates of singletons, and what a pod sees. The dates of replicated objects come with the content hash design.
 
 ## 10. Tests
 
@@ -233,23 +244,23 @@ Left to the builder: the names of storage keys, and how the time travels inside 
 - **Step:** a median far ahead moves the time by the step and no more; the same at the first round, with false clocks at launch; after a stop of a day, the time catches up without a jump and ends on the real one. With more than a third of false clocks, then half, it goes no faster than the table of section 4 says.
 - **Alert:** the gap that passes one minute, ahead and behind, then closes; the share of the stake that agrees; nothing from a node that is catching up; a node with a wrong clock goes on signing.
 - **Same everywhere:** nodes that receive the same vertices in random orders give every round the same time. So do a restarted node and a node that joined, whose first round after the cut is tested apart, with an anchor that cites the anchor of the cut.
-- **Each row of the table in section 5,** for a singleton and for a replicated object, read back from storage and not from the return value. A second holder ends with the same hash.
+- **Each row of the table in section 5,** for a singleton and for a replicated object, read back from storage and not from the return value. A node that does not hold the object ends with the same dates.
 - **Epoch boundary:** a reward moves the date of a coin and of a position to the time of the round that closed the epoch, and the position keeps its creation date.
 - **A pod that lies:** dates returned on creation and on update are ignored.
-- **A changed copy:** a transaction carrying an object with another date is refused, and the genuine one still passes.
+- **A call settled later:** its objects keep their former dates until then, and take the time of the round that applied it. A validator that runs it late gives the pod the same time and the same dates as the first ones.
 - **In a pod:** a test pod reads the time and the dates, and applies a waiting period: refused before, accepted after, and a refused attempt does not extend it.
 - **Scenario:** create, wait, update and transfer an object on a cluster. Every node gives the same dates, before and after one of them restarts.
 
 ## 11. Observable changes
 
-- **Breaking, formats:** the object and its hash, the input of a pod, the identity of the system pod, the network file (two mandatory fields). No public network runs, and existing data directories are recreated.
+- **Breaking, formats:** the object and its hash, the tracking entry, the input of a pod, the identity of the system pod, the network file (two mandatory fields). No public network runs, and existing data directories are recreated.
 - **Additive:** the event and the event attribute, the status, the client library and the command line.
 
 **Documents of record.** They change in the same work as the code, once it is certain, and not before.
 
 | Where | What |
 |---|---|
-| Whitepaper, section 2 "Objects" | The two fields |
+| Whitepaper, section 2 "Objects" | The two dates, and where they are kept |
 | Whitepaper, section 5 "The DAG structure" and "Commit rule and finality" | What a producer's timestamp is for, and the time of a round |
 | Whitepaper, section 7 "Post-execution" | The sentence saying that the DAG holds the trace of the creation of an object, already false for a node that joined |
 | Whitepaper, section 8 "Host interface", "Input and output", "SDK and developer experience" | A pod still cannot read the machine's clock, and receives the time of the round |
