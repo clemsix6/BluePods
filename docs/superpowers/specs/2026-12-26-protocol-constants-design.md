@@ -86,7 +86,10 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | Payments per second, always possible | 500 | 333 |
 | Object calls per second, 100 validators | 770 | 510 |
 | Object calls per second, 200 validators | 1,510 | 1,010 |
-| Calls per second on one single object | 300 | 200 |
+| Calls per second that only read one same object | 300 | 200 |
+| Changes per second to one same object | 1 to 2 | 1 to 2 |
+
+**The last line has nothing to do with gas.** A transaction names the version of the object it changes, so the next one has to wait for the result of the one before: 0.6 to 0.7 s on a worldwide network, simulated by the signatures study. An object that many people change is limited by this, whatever its price. An application spreads such a load over several objects.
 
 The two halves exist because a busy object would otherwise block every payment: its holders would be full, and a payment needs all the validators.
 
