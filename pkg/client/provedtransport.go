@@ -12,12 +12,12 @@ import (
 // caller's, through VerifiedAnchor's methods, which is the whole point of a
 // light client that trusts no node.
 
-// GetValidatorTree fetches an epoch's validator leaf set over QUIC. The
+// GetValidatorTree fetches an epoch's validator leaf set. The
 // response is Found only for the epoch the serving node's index tree currently
 // describes; otherwise it still reports the epoch that node does hold, which
 // tells a client one boundary behind where to walk to.
-func (t *QUICTransport) GetValidatorTree(epoch uint64) (*network.GetValidatorTreeResponse, error) {
-	resp, err := t.roundTrip(network.EncodeGetValidatorTree(&network.GetValidatorTreeRequest{Epoch: epoch}))
+func (t *Transport) GetValidatorTree(epoch uint64) (*network.GetValidatorTreeResponse, error) {
+	resp, err := t.send(network.EncodeGetValidatorTree(&network.GetValidatorTreeRequest{Epoch: epoch}))
 	if err != nil {
 		return nil, fmt.Errorf("get validator tree:\n%w", err)
 	}
@@ -25,12 +25,12 @@ func (t *QUICTransport) GetValidatorTree(epoch uint64) (*network.GetValidatorTre
 	return network.DecodeGetValidatorTreeResp(resp)
 }
 
-// ResolveDomainProved resolves a name over QUIC and returns the whole proved
+// ResolveDomainProved resolves a name and returns the whole proved
 // answer: the raw domain leaf, its inclusion or absence proof, and the
 // anchoring block they were taken against. It is the verifiable counterpart of
 // DomainResolve, which returns the node's unproven word.
-func (t *QUICTransport) ResolveDomainProved(name string) (*network.DomainResolveResponse, error) {
-	resp, err := t.roundTrip(network.EncodeDomainResolve(&network.DomainResolveRequest{Name: name}))
+func (t *Transport) ResolveDomainProved(name string) (*network.DomainResolveResponse, error) {
+	resp, err := t.send(network.EncodeDomainResolve(&network.DomainResolveRequest{Name: name}))
 	if err != nil {
 		return nil, fmt.Errorf("resolve domain:\n%w", err)
 	}
@@ -38,11 +38,11 @@ func (t *QUICTransport) ResolveDomainProved(name string) (*network.DomainResolve
 	return network.DecodeDomainResolveResp(resp)
 }
 
-// ListChildren enumerates a parent's children over QUIC — an owner key or an
+// ListChildren enumerates a parent's children — an owner key or an
 // object ID — returning the top-tree proof of the parent's subtree root
 // together with the raw child-leaf stream the client rebuilds that root from.
-func (t *QUICTransport) ListChildren(parent [32]byte) (*network.ListChildrenResponse, error) {
-	resp, err := t.roundTrip(network.EncodeListChildren(&network.ListChildrenRequest{ParentID: parent}))
+func (t *Transport) ListChildren(parent [32]byte) (*network.ListChildrenResponse, error) {
+	resp, err := t.send(network.EncodeListChildren(&network.ListChildrenRequest{ParentID: parent}))
 	if err != nil {
 		return nil, fmt.Errorf("list children:\n%w", err)
 	}
@@ -50,10 +50,10 @@ func (t *QUICTransport) ListChildren(parent [32]byte) (*network.ListChildrenResp
 	return network.DecodeListChildrenResp(resp)
 }
 
-// GetAncestors walks an object's parent edges upward over QUIC, one proof per
+// GetAncestors walks an object's parent edges upward, one proof per
 // hop, and returns them in walk order.
-func (t *QUICTransport) GetAncestors(object [32]byte) (*network.GetAncestorsResponse, error) {
-	resp, err := t.roundTrip(network.EncodeGetAncestors(&network.GetAncestorsRequest{ObjectID: object}))
+func (t *Transport) GetAncestors(object [32]byte) (*network.GetAncestorsResponse, error) {
+	resp, err := t.send(network.EncodeGetAncestors(&network.GetAncestorsRequest{ObjectID: object}))
 	if err != nil {
 		return nil, fmt.Errorf("get ancestors:\n%w", err)
 	}

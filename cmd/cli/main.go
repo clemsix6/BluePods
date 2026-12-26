@@ -73,6 +73,9 @@ Commands:
                                          Hand a name to a new owner
   domain delete <name> <gas-coin-hex>    Remove a name from the registry
   domain resolve <name>                  Resolve a name to its object ID
+  web-entry <host:port>                  Print the record web pages use to reach the
+                                         node whose key is at --key, listening for
+                                         them at host:port. Contacts nobody
 `)
 }
 
@@ -213,6 +216,8 @@ func dispatch(e *env, cmd string, args []string) error {
 		return cmdObjects(e, args)
 	case "domain":
 		return cmdDomain(e, args)
+	case "web-entry":
+		return cmdWebEntry(e, args)
 	default:
 		usage()
 		return fmt.Errorf("unknown command: %s", cmd)

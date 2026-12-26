@@ -9,23 +9,25 @@ import (
 
 	"BluePods/internal/network"
 	"BluePods/internal/types"
-	"BluePods/pkg/daemon"
 )
 
-// Client connects to a BluePods node over QUIC. It submits singleton-only
-// transactions raw and routes transactions that touch replicated objects through
-// the client daemon (rendezvous, attestation collection, ATX assembly).
-type Client struct {
-	nodeAddr  string         // nodeAddr is the node's QUIC address (e.g. "127.0.0.1:9000")
-	systemPod [32]byte       // systemPod is the system pod ID
-	transport *QUICTransport // transport is the SDK's QUIC request transport
-	daemon    *daemon.Daemon // daemon collects attestations for replicated objects
+// submitter sends a signed transaction, with whatever it must carry.
+type submitter interface {
+	SubmitTransaction(ctx context.Context, rawTx []byte) ([]byte, error)
 }
 
-// Wallet holds a keypair and tracks owned coins.
+// Client asks a BluePods node and submits transactions to the network. How requests travel
+// and who gathers the attestations of replicated objects depend on how it was created.
+type Client struct {
+	systemPod [32]byte   // systemPod is the system pod ID
+	transport *Transport // transport asks the node
+	submitter submitter  // submitter sends the signed transactions
+}
+
+// Wallet signs with a key and tracks owned coins.
 type Wallet struct {
-	privKey ed25519.PrivateKey     // privKey is the Ed25519 private key
-	pubKey  ed25519.PublicKey      // pubKey is the Ed25519 public key
+	signer  Signer                 // signer holds the key and signs with it
+	pubKey  ed25519.PublicKey      // pubKey is the signer's public key
 	coins   map[[32]byte]*CoinInfo // coins tracks owned coins by ID
 	objects map[[32]byte]bool      // objects tracks IDs of created objects
 
@@ -62,31 +64,6 @@ type ValidatorInfo struct {
 	QUICAddr string   // QUICAddr is the QUIC endpoint
 }
 
-// NewClient creates a client connected to a node over QUIC. It synchronizes the
-// validator set and epoch through the daemon (MsgGetValidators / MsgStatus). The
-// system pod ID is supplied by the caller, as it is not network-discoverable over
-// the client QUIC surface.
-func NewClient(nodeAddr string, systemPod [32]byte) (*Client, error) {
-	d, err := daemon.New([]string{nodeAddr})
-	if err != nil {
-		return nil, fmt.Errorf("init daemon:\n%w", err)
-	}
-
-	// Confirm the node is reachable and synced for status.
-	if _, err := NewQUICTransport(nodeAddr).Status(); err != nil {
-		return nil, fmt.Errorf("get status:\n%w", err)
-	}
-
-	c := &Client{
-		nodeAddr:  nodeAddr,
-		systemPod: systemPod,
-		transport: NewQUICTransport(nodeAddr),
-		daemon:    d,
-	}
-
-	return c, nil
-}
-
 // SystemPod returns the system pod ID.
 func (c *Client) SystemPod() [32]byte {
 	return c.systemPod
@@ -94,25 +71,36 @@ func (c *Client) SystemPod() [32]byte {
 
 // NewWallet creates a new wallet with a random Ed25519 keypair.
 func NewWallet() *Wallet {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 
-	return &Wallet{
-		privKey: priv,
-		pubKey:  pub,
-		coins:   make(map[[32]byte]*CoinInfo),
-		objects: make(map[[32]byte]bool),
-	}
+	return NewWalletFromKey(priv)
 }
 
 // NewWalletFromKey creates a wallet from an existing Ed25519 private key.
 // Used for integration testing where a node's private key is loaded from file.
 func NewWalletFromKey(privKey ed25519.PrivateKey) *Wallet {
+	return NewWalletFromSigner(keySigner{key: privKey})
+}
+
+// NewWalletFromSigner creates a wallet whose key is held elsewhere. It can do all a wallet
+// does except what needs the secret itself: Save and RegisterValidator.
+func NewWalletFromSigner(s Signer) *Wallet {
 	return &Wallet{
-		privKey: privKey,
-		pubKey:  privKey.Public().(ed25519.PublicKey),
+		signer:  s,
+		pubKey:  s.PublicKey(),
 		coins:   make(map[[32]byte]*CoinInfo),
 		objects: make(map[[32]byte]bool),
 	}
+}
+
+// secret returns the wallet's private key, or an error when its signer keeps it.
+func (w *Wallet) secret() (ed25519.PrivateKey, error) {
+	s, ok := w.signer.(keySigner)
+	if !ok {
+		return nil, errNoSecret
+	}
+
+	return s.key, nil
 }
 
 // Pubkey returns the wallet's public key as a 32-byte array.
@@ -147,7 +135,7 @@ func (w *Wallet) SetCheckpoint(cp Checkpoint) {
 	w.checkpoint = &cp
 }
 
-// Faucet requests tokens from the node's faucet over QUIC.
+// Faucet requests tokens from the node's faucet.
 // Returns the minted coinID and the transaction hash.
 func (c *Client) Faucet(pubkey [32]byte, amount uint64) ([32]byte, [32]byte, error) {
 	coinID, txHash, err := c.transport.Faucet(pubkey, amount)
@@ -158,25 +146,22 @@ func (c *Client) Faucet(pubkey [32]byte, amount uint64) ([32]byte, [32]byte, err
 	return coinID, txHash, nil
 }
 
-// Validators returns the list of active validators from the daemon's synced set.
+// Validators returns the active validators, as the node reports them.
 func (c *Client) Validators() ([]ValidatorInfo, error) {
-	vs := c.daemon.Validators()
-	if vs == nil {
-		return nil, fmt.Errorf("validator set not synced")
+	reported, err := c.transport.Validators()
+	if err != nil {
+		return nil, fmt.Errorf("get validators:\n%w", err)
 	}
 
-	all := vs.All()
-	result := make([]ValidatorInfo, len(all))
-
-	for i, v := range all {
-		result[i].Pubkey = v.Pubkey
-		result[i].QUICAddr = v.QUICAddr
+	result := make([]ValidatorInfo, len(reported.Validators))
+	for i, v := range reported.Validators {
+		result[i] = ValidatorInfo{Pubkey: v.Pubkey, QUICAddr: v.QUICAddr}
 	}
 
 	return result, nil
 }
 
-// GetObject retrieves an object by ID from the node over QUIC.
+// GetObject retrieves an object by ID from the node.
 func (c *Client) GetObject(id [32]byte) (*ObjectInfo, error) {
 	data, err := c.transport.GetObject(id)
 	if err != nil {
@@ -206,12 +191,12 @@ func (c *Client) GetObjectLocal(id [32]byte) (*ObjectInfo, error) {
 	return parseObject(data), nil
 }
 
-// Status returns the node's consensus status and operational counters over QUIC.
+// Status returns the node's consensus status and operational counters.
 func (c *Client) Status() (*network.StatusResponse, error) {
 	return c.transport.Status()
 }
 
-// GetTxStatus returns a transaction's status (state and failure reason) over QUIC.
+// GetTxStatus returns a transaction's status (state and failure reason).
 func (c *Client) GetTxStatus(hash [32]byte) (*network.GetTxStatusResponse, error) {
 	return c.transport.GetTxStatus(hash)
 }
@@ -224,7 +209,7 @@ func (c *Client) Fingerprint() (*network.FingerprintResponse, error) {
 }
 
 // GetIndexAnchor returns the node's cached quorum-attested index anchor
-// bundle (see QUICTransport.GetIndexAnchor).
+// bundle (see Transport.GetIndexAnchor).
 func (c *Client) GetIndexAnchor() (*network.GetIndexAnchorResponse, error) {
 	return c.transport.GetIndexAnchor()
 }
@@ -248,8 +233,8 @@ func (c *Client) ClearPartition() error {
 }
 
 // ParseObject parses an Object FlatBuffer into an ObjectInfo. It is exported for
-// callers (such as the integration tests) that fetch raw object bytes over the
-// QUIC transport and need to decode them.
+// callers (such as the integration tests) that fetch raw object bytes through a
+// Transport and need to decode them.
 func ParseObject(data []byte) *ObjectInfo {
 	return parseObject(data)
 }
@@ -272,12 +257,9 @@ func parseObject(data []byte) *ObjectInfo {
 	return info
 }
 
-// submit routes a signed raw transaction through the daemon. A singleton-only
-// transaction is submitted raw and wrapped by the validator; a transaction that
-// touches replicated objects has its attestations collected and is submitted as
-// an ATX.
+// submit sends a signed raw transaction, with the attestations it needs if any.
 func (c *Client) submit(rawTx []byte) error {
-	if _, err := c.daemon.SubmitTransaction(context.Background(), rawTx); err != nil {
+	if _, err := c.submitter.SubmitTransaction(context.Background(), rawTx); err != nil {
 		return fmt.Errorf("submit transaction:\n%w", err)
 	}
 

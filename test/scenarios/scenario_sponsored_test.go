@@ -68,7 +68,8 @@ func testSponsoredSuccess(t *testing.T, c *harness.Cluster, cli *client.Client, 
 	// rejection case instead of chasing a real epoch boundary).
 	const farFutureEpoch = uint64(1_000_000)
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, farFutureEpoch)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, farFutureEpoch)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)
@@ -129,7 +130,8 @@ func testExpiredSponsorshipRejected(t *testing.T, c *harness.Cluster, cli *clien
 
 	const expiredValidUntil = uint64(0)
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, expiredValidUntil)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, expiredValidUntil)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)

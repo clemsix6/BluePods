@@ -337,7 +337,8 @@ func testSponsoredHierarchyTransfer(t *testing.T, c *harness.Cluster, node0 *har
 	// testSponsoredSuccess in scenario_sponsored_test.go.
 	const farFutureEpoch = uint64(1_000_000)
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, farFutureEpoch)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, farFutureEpoch)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)

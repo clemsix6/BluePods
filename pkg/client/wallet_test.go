@@ -105,7 +105,10 @@ func TestLoadWalletMissingCheckpointKeyIsCompatible(t *testing.T) {
 	path := filepath.Join(dir, "wallet.json")
 
 	w := NewWallet()
-	priv := w.privKey
+	priv, err := w.secret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
 
 	oldShape := `{"key":"` + hex.EncodeToString(priv) + `","coins":[],"objects":[]}`
 	if err := os.WriteFile(path, []byte(oldShape), 0600); err != nil {
@@ -128,7 +131,10 @@ func TestLoadWalletInvalidCheckpointHexIsError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "wallet.json")
 
-	priv := NewWallet().privKey
+	priv, err := NewWallet().secret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
 	badShape := `{"key":"` + hex.EncodeToString(priv) + `","coins":[],"objects":[],` +
 		`"checkpoint":{"epoch":1,"index_root":"not-hex","validator_set_hash":"` +
 		hex.EncodeToString(make([]byte, 32)) + `"}}`

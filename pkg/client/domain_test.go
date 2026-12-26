@@ -16,14 +16,14 @@ import (
 // no object version, unlike reparent/delete.
 func TestDomainRegisterOpTxCarriesNameObjectAndTerm(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, gasCoin [32]byte
 	objectID[0] = 0x11
 	gasCoin[0] = 0x22
 
 	op := genesis.DeclaredOp{Kind: domainRegisterOpKind, Name: "alpha", ObjectID: objectID[:], TermEpochs: 10}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -49,13 +49,13 @@ func TestDomainRegisterOpTxCarriesNameObjectAndTerm(t *testing.T) {
 // (a renewal touches neither), and no mutable ref.
 func TestDomainRenewOpTxCarriesNameAndTerm(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var gasCoin [32]byte
 	gasCoin[0] = 0x33
 
 	op := genesis.DeclaredOp{Kind: domainRenewOpKind, Name: "alpha", TermEpochs: 5}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -78,14 +78,14 @@ func TestDomainRenewOpTxCarriesNameAndTerm(t *testing.T) {
 // as target, and no mutable ref.
 func TestDomainTransferOpTxCarriesNameAndNewOwner(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var newOwner, gasCoin [32]byte
 	newOwner[0] = 0x44
 	gasCoin[0] = 0x55
 
 	op := genesis.DeclaredOp{Kind: domainTransferOpKind, Name: "alpha", Target: newOwner[:]}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -113,14 +113,14 @@ func TestDomainTransferOpTxCarriesNameAndNewOwner(t *testing.T) {
 // the test rather than trivially agreeing with itself.
 func TestDomainUpdateOpTxCarriesNameAndObject(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, gasCoin [32]byte
 	objectID[0] = 0x12
 	gasCoin[0] = 0x34
 
 	op := domainUpdateOpFor("alpha", objectID)
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -146,13 +146,13 @@ func TestDomainUpdateOpTxCarriesNameAndObject(t *testing.T) {
 // TestDomainUpdateOpTxCarriesNameAndObject.
 func TestDomainDeleteOpTxCarriesName(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var gasCoin [32]byte
 	gasCoin[0] = 0x56
 
 	op := domainDeleteOpFor("alpha")
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -174,14 +174,14 @@ func TestDomainDeleteOpTxCarriesName(t *testing.T) {
 // actually covered by what the sender signs.
 func TestDomainRegisterOpTxRoundTripsAuthenticity(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var objectID, gasCoin [32]byte
 	objectID[0] = 0x66
 	gasCoin[0] = 0x77
 
 	op := genesis.DeclaredOp{Kind: domainRegisterOpKind, Name: "beta", ObjectID: objectID[:], TermEpochs: 20}
-	txBytes, txHash := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, txHash := mustBuild(t)(w.buildOpsTx(nil, gasCoin, op))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 	if !bytes.Equal(tx.HashBytes(), txHash[:]) {

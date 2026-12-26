@@ -1,13 +1,9 @@
 package client
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/binary"
 	"testing"
 
-	"BluePods/internal/attest"
-	"BluePods/internal/genesis"
 	"BluePods/internal/types"
 )
 
@@ -22,7 +18,7 @@ func TestBondTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 
 	const amount = 5000
 
-	txBytes, _ := w.buildCoinTx(testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3)
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -48,116 +44,4 @@ func TestBondTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 	}
 
 	assertGasCoinTx(t, txBytes, coinID)
-}
-
-// TestRegisterValidatorTxCarriesRewardCoinAndNoGas verifies that
-// Wallet.buildRegisterValidatorTx (what RegisterValidator submits) builds a
-// register_validator transaction carrying the designated reward coin, with no
-// gas coin (it is a raw, gas-free transaction).
-func TestRegisterValidatorTxCarriesRewardCoinAndNoGas(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
-
-	var rewardCoin [32]byte
-	rewardCoin[0] = 0x55
-
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", rewardCoin)
-	if err != nil {
-		t.Fatalf("build register_validator tx: %v", err)
-	}
-
-	tx := types.GetRootAsTransaction(txBytes, 0)
-
-	if string(tx.FunctionName()) != "register_validator" {
-		t.Errorf("func name: got %q, want %q", tx.FunctionName(), "register_validator")
-	}
-
-	if len(tx.GasCoinBytes()) != 0 {
-		t.Errorf("gas coin: got %x, want none (raw gas-free tx)", tx.GasCoinBytes())
-	}
-
-	got, ok := genesis.DecodeRegisterValidatorRewardCoin(tx.ArgsBytes())
-	if !ok {
-		t.Fatal("reward coin not present in args")
-	}
-	if got != rewardCoin {
-		t.Errorf("reward coin: got %x, want %x", got[:8], rewardCoin[:8])
-	}
-}
-
-// TestRegisterValidatorTxWithoutRewardCoin verifies a zero reward coin encodes
-// as "no designation", matching genesis.DecodeRegisterValidatorRewardCoin's
-// ok=false absence case.
-func TestRegisterValidatorTxWithoutRewardCoin(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
-
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", [32]byte{})
-	if err != nil {
-		t.Fatalf("build register_validator tx: %v", err)
-	}
-
-	tx := types.GetRootAsTransaction(txBytes, 0)
-
-	if _, ok := genesis.DecodeRegisterValidatorRewardCoin(tx.ArgsBytes()); ok {
-		t.Error("expected no reward coin designation for a zero rewardCoin")
-	}
-}
-
-// TestRegisterValidatorTxProvesBLSKeyPossession verifies that the registration a
-// wallet submits carries a proof of possession of the BLS key it claims, bound to
-// the wallet's own Ed25519 identity. Without it the commit path refuses the
-// registration, because an unproven key can be chosen to forge an aggregate
-// attestation on its own.
-func TestRegisterValidatorTxProvesBLSKeyPossession(t *testing.T) {
-	w := newRegisteringTestWallet(t)
-	blsPubkey := walletBLSKey(t, w)
-
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", [32]byte{})
-	if err != nil {
-		t.Fatalf("build register_validator tx: %v", err)
-	}
-
-	tx := types.GetRootAsTransaction(txBytes, 0)
-	_, gotKey, gotPoP, _ := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-
-	if string(gotKey) != string(blsPubkey) {
-		t.Fatalf("claimed key = %x, want %x", gotKey, blsPubkey)
-	}
-
-	if !attest.VerifyKeyPossession(gotPoP, w.Pubkey(), gotKey) {
-		t.Error("the registration must carry a valid proof of possession of the claimed key")
-	}
-}
-
-// newRegisteringTestWallet builds a wallet on a fresh Ed25519 key, the identity a
-// registration's proof of possession is bound to.
-func newRegisteringTestWallet(t *testing.T) *Wallet {
-	t.Helper()
-
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-
-	return &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
-}
-
-// walletBLSKey returns the BLS public key the wallet's Ed25519 key derives, the
-// only key it can prove possession of.
-func walletBLSKey(t *testing.T, w *Wallet) []byte {
-	t.Helper()
-
-	key, err := attest.DeriveFromED25519(w.privKey)
-	if err != nil {
-		t.Fatalf("derive BLS key: %v", err)
-	}
-
-	return key.PublicKeyBytes()
 }

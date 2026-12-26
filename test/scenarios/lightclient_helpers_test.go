@@ -35,7 +35,7 @@ const networkPollInterval = 100 * time.Millisecond
 // the node reports serving. That label is unauthenticated — acceptable in
 // this fixture, unlike the client's own epoch walk (lightclient.go's
 // advance), which only ever re-asks for an epoch its quorum authenticated.
-func mintCheckpoint(t *testing.T, transport *client.QUICTransport) client.Checkpoint {
+func mintCheckpoint(t *testing.T, transport *client.Transport) client.Checkpoint {
 	t.Helper()
 
 	bundle, err := transport.GetIndexAnchor()
