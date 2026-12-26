@@ -6,6 +6,7 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
+	"BluePods/internal/faultlab"
 	"BluePods/internal/state"
 	"BluePods/internal/types"
 )
@@ -171,7 +172,11 @@ func deductCoinFee(store CoinStore, coinID [32]byte, fee uint64) (deducted uint6
 	}
 
 	if balance >= fee {
-		newData := writeCoinBalance(data, balance-fee)
+		left := balance - fee
+		if faultlab.Once("balance_off", fmt.Sprintf("coin %x", coinID[:4])) {
+			left++
+		}
+		newData := writeCoinBalance(data, left)
 		store.SetObject(newData)
 		store.SubCoins(fee)
 

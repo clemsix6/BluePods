@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"BluePods/internal/events"
+	"BluePods/internal/faultlab"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/types"
@@ -97,7 +98,18 @@ func lastDecidedRound(cursor uint64) uint64 {
 // forward on every decision.
 func (d *DAG) commitNextRound() bool {
 	round := d.lastCommitted
+	faultlab.SetRound(round)
+	if faultlab.On("freeze_commit") {
+		faultlab.Once("freeze_commit", "cursor frozen")
+		return false
+	}
+	if keys := d.validators.SortedKeys(); len(keys) > 0 && faultlab.Once("validator_live", "stake off by one") {
+		d.validators.SetSelfStake(keys[0], d.validators.Get(keys[0]).SelfStake+1)
+	}
 	status := d.anchorStatus(round)
+	if status.kind == anchorCommit && faultlab.Once("skip_round", fmt.Sprintf("skipped round %d", round)) {
+		status = anchorDecision{kind: anchorSkip}
+	}
 
 	if status.kind == anchorWait {
 		d.onWaitStall(round)
@@ -685,6 +697,10 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
+	if tx.MutableRefsLength() > 0 && faultlab.Once("tx_lost", fmt.Sprintf("dropped tx %x func=%s", txHash[:4], funcName)) {
+		return FeeSplit{}
+	}
+
 	// Commit-once guard: a transaction can reach the commit path more than once
 	// when several producers include the same gossiped transaction in their
 	// vertices. The first occurrence proceeds; later occurrences are skipped so
@@ -797,7 +813,12 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	if d.executor != nil {
 		// Re-serialize AttestedTransaction as standalone buffer
 		atxBytes := serializeAttestedTx(atx)
-		err := d.executor.Execute(atxBytes)
+		var err error
+		if atx.ObjectsLength() > 0 && faultlab.Once("exec_lost", fmt.Sprintf("tx %x func=%s", txHash[:4], funcName)) {
+			logger.Debug("fault: execution dropped")
+		} else {
+			err = d.executor.Execute(atxBytes)
+		}
 		success = err == nil
 		if err != nil {
 			logger.Error("executor error", "func", funcName, "error", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/events"
+	"BluePods/internal/faultlab"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/podvm"
@@ -557,6 +558,15 @@ func (s *State) applyCreatedObjects(output *types.PodExecuteOutput, txHash [32]b
 		}
 
 		data := rebuildObjectWithIDAndFees(id, &obj, fees)
+		if n := obj.ContentLength(); obj.Replication() > 0 && n > 0 {
+			o := types.GetRootAsObject(data, 0)
+			if faultlab.Once("replica_content", fmt.Sprintf("object %x", id[:4])) {
+				o.ContentBytes()[n-1] ^= 0xff
+			}
+			if faultlab.Once("replica_version", fmt.Sprintf("object %x", id[:4])) {
+				data = rebuildObjectWithVersion(o, obj.Version()+1)
+			}
+		}
 		s.objects.set(id, data)
 
 		// Eagerly sign the created object at its initial version, binding its owner
@@ -792,6 +802,10 @@ func (s *State) ensureMutableVersions(tx *types.Transaction) {
 		}
 
 		obj := types.GetRootAsObject(objData, 0)
+		if obj.Replication() == 0 && faultlab.Once("version_singleton", fmt.Sprintf("object %x", id[:4])) {
+			s.objects.set(id, rebuildObjectWithVersion(obj, targetVersion+1))
+			continue
+		}
 		if obj.Version() == targetVersion {
 			continue
 		}

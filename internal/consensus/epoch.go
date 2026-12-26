@@ -3,9 +3,11 @@ package consensus
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"sort"
 
 	"BluePods/internal/events"
+	"BluePods/internal/faultlab"
 	"BluePods/internal/logger"
 	"BluePods/internal/validators"
 )
@@ -548,6 +550,9 @@ func (d *DAG) snapshotEpochHolders() {
 		}
 
 		// Include validator if it was NOT a new addition, or if churn allowed it in.
+		if len(validators) > 1 && v == validators[len(validators)-1] && faultlab.Once("holders_off", fmt.Sprintf("left %x out of the frozen set", v.Pubkey[:4])) {
+			continue
+		}
 		if !additionSet[v.Pubkey] || allowedSet[v.Pubkey] {
 			d.epochHolders.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
 		}
