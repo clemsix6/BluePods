@@ -40,10 +40,10 @@ Out of scope, in the order they should follow:
 It would be a failure, even if everything else worked, that:
 
 - a reader, slow or hostile, could delay a commit;
-- a node announced a success it neither saw nor obtained from enough holders;
+- a node announced a success it did not see;
 - a validator kept a record on disk that grows for the explorer.
 
-**What users will notice:** a link to a transaction shows its details for a limited time: about 1 hour 20 on a quiet network, 8 minutes at full pace, and 3 minutes at 1,000 transactions per second. Section 6 says what remains afterwards.
+**What users will notice:** a link to a transaction shows its details for a limited time: about 1 hour 20 on a quiet network, 6 minutes at 100 transactions per second, and less than 2 minutes at 1,000. Section 6 says what remains afterwards.
 
 ## 3. Approaches
 
@@ -80,13 +80,13 @@ The number of transactions of a round is known once it is final, and may still r
 - **10,000 rounds, and 64 MB.** The byte limit comes first. Dropping always starts with the oldest round and takes everything filed under it, so it costs what it drops and never a pass over the rest.
 - **Never older than the vertices.** The body of a transaction is read from its vertex, so the window starts at the oldest round the node still has if that is more recent. An operator may keep fewer rounds, and a node that just joined has only those since its starting point.
 
-| Case, 100 validators | Memory | Reach |
+| Case, 100 validators | Rounds kept | Reach |
 |---|---|---|
-| 100 transactions per second, 20 rounds per second | about 25 MB | 8 minutes |
-| Idle, 2 rounds per second | about 7 MB | 1 hour 20 |
-| 1,000 transactions per second | 64 MB, the limit | about 3 minutes |
+| Idle, 2 rounds per second | 10,000, the limit | 1 hour 23 |
+| 100 transactions per second, 20 rounds per second | 7,721 | 6 minutes 26 |
+| 1,000 transactions per second, 20 rounds per second | 2,209 | 1 minute 50 |
 
-These figures are calculated, with about 330 bytes per transaction and 700 per round: a smaller transaction entry measured 190 bytes, and the object, the payer and the arguments are added here.
+Measured by filling a window with made-up rounds, with one entry per vertex and 482 bytes per transaction. The 64 MB are what the window counts for itself. The process takes up to 16% more.
 
 ### How it is fed
 
@@ -114,23 +114,13 @@ A decided transaction always comes with an outcome, in a list, in the feed and o
 | Refused | Before execution: version conflict, fee, owner, declared operation, registration, stake |
 | Succeeded | Applied |
 | Failed | The pod failed: its changes are discarded and the fee is kept. The objects it named still move to their next version |
-| Not known | With one reason: the holders are being asked, too few answered, they disagree, or it is no longer remembered. A screen shows the reason |
+| Not known | With one reason: only the holders of the objects ran it and this node is not one of them, or it is no longer remembered. A screen shows the reason |
 
-A second field says where the outcome comes from: **every node**, or **holders**, with the keys of those that agree. The first field keeps its meaning whatever the second one says. Separate work will make every node learn every outcome; on that day only the second field changes, and no screen does.
+A second field says who ran the transaction: **every node**, or **the holders only**. Separate work (#95) will make every node learn every outcome. On that day the outcomes that are not known fill in, the feed announces them, and no screen changes.
 
-**Who knows the outcome follows a rule every node applies alike.** Every node executes a transaction that creates an object, modifies none, or modifies at least one object everyone holds, and every node applies declared operations. A payment is always in that case. Any other transaction is entrusted to the holders of the objects it modifies, and a node that did not execute it asks them. It never says success by default.
+**Who knows the outcome follows a rule every node applies alike.** Every node executes a transaction that creates an object, modifies none, or modifies at least one object everyone holds, and every node applies declared operations. A payment is always in that case. Any other transaction is entrusted to the holders of the objects it modifies, and a node that did not execute it says that it does not know the outcome. It never says success by default, and it asks nobody.
 
 **A refused copy is not a refused transaction.** A malformed shape, a bad proof or a bad signature is found before the network remembers the hash, and anyone can wrap a transaction badly or put a known hash on a forged one. An expired copy is treated the same way, because it proves nothing about an earlier one: anyone can send an old, successful transaction again after its last epoch. Such copies never appear in a list or in the feed. A success is never replaced by a later copy.
-
-### Asking the holders
-
-- **Whom.** The holders of the modified object that has the most of them.
-- **How many.** The node retains an outcome once `n - quorum + 1` of the `n` holders give the same one, where `quorum` is the attestation threshold of the object: 4 of 10, or 17 of 50. It never settles for one when the object has two holders or more, which the formula alone would allow with three. As long as fewer than that many holders lie, at least one of those that agree is honest, and all honest holders have the same outcome. It asks that many at first, and the others if some do not answer within two seconds or disagree.
-- **When.** Only for a transaction the node is about to show: on its page, in a list, or described in a feed someone reads. A node nobody reads asks nothing.
-- **At what price.** One message carries up to 100 hashes, and a node sends each holder at most two of them per second. A holder answers from its own window, by one lookup per hash, and never asks further. The window keeps what was learned, so a page opened a hundred times costs one question. An outcome that stayed unknown is asked for again when someone looks, at most every ten seconds.
-- **What the reader sees.** The page of a transaction waits for the answer. A list and the feed do not: the outcome starts as not known, being asked, and the feed announces it when it arrives, usually within a second.
-
-**What this answer is worth.** The node believed several holders, so one lying holder cannot change the outcome, except for an object that has only one. The client believes the node: it holds no proof that the holders said so. The library says it in those words. The question the node puts to a holder is open to anyone, so a client that wants to can put it to the holders itself. The library does not do it in this version, since a payment is never in that case.
 
 **What a client can check by itself:** that the transaction is the one its sender signed, and which holders attested the objects it names. Once the provable state records an outcome per transaction, it can also prove the outcome of every transaction that every node executed or refused, a payment included. The request that gives this proof is specified with the browser entry, beside the proof of an object.
 
@@ -139,7 +129,7 @@ A second field says where the outcome comes from: **every node**, or **holders**
 The node still has the set of executed transactions, which remembers each one until its last epoch, and one epoch more with the provable state, and which will record its outcome (accepted for the provable state). It then answers with the outcome, without details. Two limits remain:
 
 - until that record exists, it only says that the transaction was decided;
-- for a transaction entrusted to holders, the record says no more than that. Its outcome is lost once the window has passed, until every node learns every outcome.
+- for a transaction entrusted to holders, the record says no more than that, until every node learns every outcome.
 
 History brings the details back.
 
@@ -154,7 +144,6 @@ The format stays the one of `internal/network`: one stream per request, a length
 | `ListRounds(before round)` | The rounds of the window, latest first | 64 |
 | `GetRound(round)` | The same record, with the hash of each vertex | one round |
 | `ListTransactions(before position)`, `ListTransactions(of round)` | The transactions of the window, latest first | 100 |
-| `GetOutcomes(hashes)` | For each transaction, the outcome if this node executed it. Never forwarded | 100 |
 | `GetTransaction(hash)` | Section 6, with the signed transaction as its sender signed it, and for each replicated object the epoch and the holders of its attestation | one transaction |
 | `Identify(32 bytes)` | Which of these it is: object, transaction, vertex, validator, key that owns objects | five flags |
 | `Subscribe` | Section 9 | a stream |
@@ -165,7 +154,7 @@ The format stays the one of `internal/network`: one stream per request, a length
 - The objects of a validator are not counted here: with a million objects and 100 validators that is about 40 seconds of computation.
 - Who delegates to a validator is not answered here: without an index it reads every coin, 1.6 seconds for a million, measured.
 
-**What an answer is worth is decided by the client library**, never by the node: a lying node would pick the best label. The library knows which answers it verified, and presents the others as the word of one node. Times of arrival, times to final and holder answers are always observations.
+**What an answer is worth is decided by the client library**, never by the node: a lying node would pick the best label. The library knows which answers it verified, and presents the others as the word of one node. Times of arrival, times to final and the clock of the node are always observations.
 
 ## 8. Status
 
@@ -177,9 +166,12 @@ The format stays the one of `internal/network`: one stream per request, a length
 - the median time to final over the last hundred rounds, absent while the node is catching up;
 - the number of live objects, the total supply, the validators registered and in the committee;
 - the curve of section 5;
-- what it already gives: system pod, peers, start of the strict regime.
+- what it already gives: system pod, peers, start of the strict regime;
+- **the clock of this node when it answers**, in milliseconds, under a name that says so. It is read at that moment, not at the last round.
 
 The number of live objects is one counter written with each round. A node that does not have it yet computes it once from the object tracker.
+
+**What the clock of the node is for.** When the network has stopped, a page that opens can say for how long: this clock minus the arrival of the last vertex, two readings of one clock. It is never compared with the time of a round, which belongs to the network, nor with the clock of the reader, which may be wrong.
 
 **The time of a round** is the network time of the object dates design, the same on every node. Until it lands, the clock signed by the anchor stands in for it, which is also the same everywhere but chosen by one validator.
 
@@ -200,7 +192,7 @@ Every 100 ms, if anything happened, the node closes one announcement and numbers
 - **the vertices received**, grouped by round: producer, transactions carried, time of arrival, and the share of the stake that has signed so far;
 - **the rounds decided**, with their time, whether their own anchor was committed or skipped, and the rounds that became final with them;
 - **the transactions decided**, in the form `ListTransactions` gives. At most twenty are described, and the announcement says how many it leaves out. A client that wants them all lists them by round;
-- **the outcomes learned from holders**, for transactions announced before;
+- **the outcomes this node learns later**, for transactions announced before. None until every node learns every outcome;
 - **a validator seen for the first time**, with the short number that stands for it in this series.
 
 An announcement is encoded once and kept in a buffer of 8 MB shared by all readers. A reader is a position in that buffer: it has no queue, and one more reader costs one more copy to the network.
@@ -247,10 +239,10 @@ The browser entry carries these messages unchanged, over its own transport. The 
 
 - Window: each bound alone and both together; the cost of dropping does not depend on what stays; a round dropped takes its transactions with it; a late vertex on a final round; two vertices of one producer in one round, whose stake counts once; a node whose vertices start later than the window.
 - Finality: the anchor of a round does not make the other vertices of that round final; a skipped round becomes final with the next committed anchor.
-- Outcome: each case of the rule, computed alike by a holder and by another node; holders that lie, one fewer than the threshold and as many as it, with one, two, three and ten holders; holders that disagree, do not answer, or did not execute; a success followed by a damaged copy, or by an expired one; a damaged copy followed by the genuine one; a forged transaction that carries the hash of a pending one.
+- Outcome: each case of the rule, computed alike by a holder and by another node; a call that fails on its holders, which another node says it does not know; a success followed by a damaged copy, or by an expired one; a damaged copy followed by the genuine one; a forged transaction that carries the hash of a pending one.
 - Requests: each limit, each continuation, an empty window, a truncated or oversized message.
 - Feed: resuming at the first and at the last number of the buffer, and just before it; another series; no acknowledgement; an acknowledgement for a number never sent; a reader that never reads.
-- Status: it answers while a commit is held up, and gives the last decided round.
+- Status: it answers while a commit is held up, and gives the last decided round. After a stop, the clock of the node goes on while the last arrival stays.
 
 **Speed.** With 64 readers, one of them stuck, a commit takes at most 5% longer than with none. The benchmark ships with the code, and this threshold is fixed here, before any run.
 
@@ -259,7 +251,7 @@ The browser entry carries these messages unchanged, over its own transport. The 
 - a client follows the feed through payments, object writes and a refused transaction, and what it saw matches the events of the node, with no gap and nothing twice;
 - the connection is cut, then resumed without loss;
 - the node restarts: new series, snapshot, and the window says where it starts;
-- a pod fails on a replicated object: a node that does not hold it shows the failure on the page, in the list and in the feed. With every holder stopped, it says that the outcome is not known and why.
+- a pod fails on a replicated object: a holder shows the failure on the page, in the list and in the feed. A node that does not hold it says that it does not know the outcome, and why, in the same three places.
 
 `TestScenarioCLI` covers the new commands. Fuzz targets (#26) cover the new messages.
 
@@ -279,7 +271,7 @@ The browser entry carries these messages unchanged, over its own transport. The 
 | Forgetting old rounds | Gives the oldest round of a node, which `Status` reports and the window respects. Either order |
 | Object dates | Gives the network time. Either order: the field does not change, only what fills it |
 | Provable state | Its outcome per transaction (accepted) extends section 6 beyond the window. Its list of declared local keys must include the counter of objects |
-| Every node learns every outcome | Separate work, being specified. It ends the questions to holders of section 6, without changing an answer's first field |
+| Every node learns every outcome (#95) | It fills in the outcomes section 6 leaves not known, without changing the form of an answer |
 | Browser entry | Carries these messages. Its spec refers to this one |
 
 ## 15. Reported, not fixed
