@@ -87,9 +87,10 @@ state(F) = blake3("bluepods/state/v1" || F || objects || domains || transactions
 | `record` | name of the entry | every other shared value (below) |
 
 - **Every object has a leaf**: every tracked object, and every stored singleton. Delegation positions have no tracking entry, so nothing would cover them, while rewards are shared out from them. Their leaf takes zeros for the tracking fields.
-- **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects, tracking entries and domains do not change, and the whole family can be computed again from them.
+- **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects and domains do not change, a tracking entry gains one hash (next point but one), and the whole family can be computed again from them.
 - **Hash rules** are those of the existing trees, with one difference: an object ID and a transaction hash are already hash outputs, so they are the position themselves. Leaves are then stored in tree order. A domain's leaf also keeps its name, since its position is the hash of it.
-- **Content hash** is `attest.ComputeObjectHash`, the hash holders attest. It covers the fields and not the bytes of their encoding, so a different layout cannot split the network. It is filled for singletons only, and zero for a replicated object: a node that does not hold it does not know its content, and every node must compute the same root.
+- **Content hash of a singleton:** `attest.ComputeObjectHash`, the hash holders attest. It covers the fields and not the bytes of their encoding, so a different layout cannot split the network.
+- **Content hash of a replicated object:** the hash of its kind and its content alone, from its creation until a transaction first hands it to a pod to modify, and zero from then on. Every node runs a creation, so every node knows what the object holds. A transfer or a change of parent is applied by every node and touches neither, and the leaf already covers the version, the owner and the deposit. A pod that modifies replicated objects only runs on their holders: the other nodes know neither what it wrote nor whether it failed, and every node must compute the same root. The hash takes 32 bytes at the end of the tracking entry, since a node without the body could not compute it again.
 - **Transactions** form one tree per last epoch; the section root hashes the sorted list of (epoch, root). Forgetting an epoch drops one tree. An epoch is forgotten **one epoch after it ends**, not when it ends: a transaction applied in the last round of its last epoch would otherwise be in no signed root, and nobody could prove what became of it.
 
 ### The status of a transaction
@@ -191,7 +192,8 @@ Simulated with one million coins and a source that lies in a quarter of its answ
 Their leaves are proven like the others; their bodies never travel in the state. What a node must hold follows from the record:
 
 - **Which epoch and which holders.** The epoch of the cut, and the frozen holder sets of the record, which the state root proves. Once the node has caught up, its own boundaries take over. A node that enters the committee later follows the ordinary path of a new holder.
-- **How a body is accepted.** Like any new holder's copy: a quorum of the holders attests its hash at the version of the leaf. A single node is never enough.
+- **How a body is accepted.** When the leaf has a content hash, one copy that matches it is enough, whoever gives it: the node takes the kind and the content from the copy, and every other field from the leaf. Otherwise, as for any new holder: a quorum of the holders attests its hash at the version of the leaf, and a single node is never enough.
+- **Why the leaf has that hash.** A holder that was away used to replay the round and get its copy. Once old rounds are forgotten it comes back through a cut, and a quorum of holders may never exist: with 10 copies and 4 holders away at the creation, 6 have the object and 7 are needed. Nobody could ever use it again. With 100 validators, that is 11% of the objects created while 20 of them are away, and 49% with 3 copies.
 - **When the quorum does not answer.** The join completes anyway, or one lost object would close the network to newcomers. The node records the object as missing, answers that it does not have it, never attests it, and keeps asking. If the object changes in the meantime, it asks for the new version.
 
 ## 7. Returning over an existing directory
@@ -228,6 +230,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 
 ## 9. What stays open
 
+- **An object a pod has modified, once fewer than a quorum of its holders still have it.** Its leaf has no content hash, so a holder that lost its copy needs a quorum of the others. With 10 copies that takes four losses. With 3 copies or fewer the quorum is all of them: one lost disk, and nobody can use the object again. This is already the case today. The promised minimum is 10 copies, and nothing in the code enforces it yet.
 - **Freshness.** Every step proves that a state is genuine, none that it is recent. Asking several nodes narrows it. A joiner whose every contact is controlled can still be shown an old state.
 - **Old committees.** The planned exit returns a stake two boundaries after the seat is lost. Two thirds of a committee older than that can sign a false state and lose nothing. The longer a node may stay away and return alone, the more it relies on people who no longer have a stake. The supervisor settled on seven days, knowing this. It becomes a real protection once stakes stay locked for longer than that after a departure.
 - **A stopped network.** A joiner goes live once a quorum attests a round after its cut. If the network is stopped and needs that very node to start again, nothing attests anything. This is already the case today: a validator that lost its directory cannot be the one that restarts the network.
@@ -238,6 +241,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 
 - **The reported attack**: a relay changes one balance under a genuine trust checkpoint. The join must fail with that source, and succeed with an honest one.
 - **One lie per field**: every field of every leaf, every entry of the record, an applied vertex, a delegation position, a hidden object, an added one, a hash, a vertex with a false signature. Each is refused, and the test enumerates the fields so that a new one cannot be forgotten.
+- **Objects created while holders are away**: with 10 copies and 4 holders away, the 4 come back through a cut, take the object from a single peer, and it can be used again. A copy with another content, or with a genuine content and another owner, is refused. The hash is the same on every node after a transfer, and gone on every node after a pod was given the object, whether the pod failed or not.
 - **Same root**: random operations against the reference computation; two nodes fed the same transactions in a different arrival order; a joiner and its source at every round after the join.
 - **Status**: a holder and a node that holds nothing, a pod that fails, and the same root on both. The test must fail if each node writes the result it saw. One case per way out of a transaction. A status written over in a later round changes the root on every node alike.
 - **Quorum**: producers that skip the round of a cut still prove it. A judge that is now a minority of the committee gets a round that satisfies it.
