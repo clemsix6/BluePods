@@ -26,16 +26,12 @@ func committeeOf(t *testing.T, dag *DAG, epoch uint64) []byte {
 }
 
 // openFounded opens a DAG over a storage with the given founders, its loops held back.
-// The live set is the one the storage holds, if any, as at a node's restart.
 func openFounded(t *testing.T, db *storage.Storage, founders *ValidatorSet, opts ...Option) *DAG {
 	t.Helper()
 
 	opts = append(opts, WithEpochLength(foundingEpochLen), WithDeferredStart())
-	if live := LoadLiveValidators(db); live != nil {
-		opts = append(opts, WithSyncedValidators(live))
-	}
 
-	dag := New(db, snapshotOf(founders), nil, testSystemPod, 0, newTestValidator().privKey, nil, opts...)
+	dag := New(db, newLiveSet(founders.All()), nil, testSystemPod, 0, newTestValidator().privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
 	disableTxAuth(dag)
 
@@ -112,6 +108,9 @@ func TestFoundersStayTheCommitteeOfEpoch0(t *testing.T) {
 	dag = openFounded(t, db, founders)
 	if !bytes.Equal(committeeOf(t, dag, 0), want) {
 		t.Fatal("a restart in epoch 0 changed its committee")
+	}
+	if live := dag.validators.Get(registrant.pubKey); live == nil || live.SelfStake == 0 {
+		t.Fatal("a restart in epoch 0 lost the registrant or its stake")
 	}
 
 	dag.commitMu.Lock()
@@ -272,5 +271,53 @@ func TestRegistrationRoundDoesNotSplitEpoch0(t *testing.T) {
 	}
 	if earlyIndex.Root() != lateIndex.Root() {
 		t.Fatal("the index roots differ once both nodes applied the same registrations")
+	}
+}
+
+// TestLiveSetAuthority opens a node over each source of a live set. The snapshot's set
+// wins over the disk's, and the founders are only the start of a chain nothing was
+// persisted for: a persisted set left empty stays empty.
+func TestLiveSetAuthority(t *testing.T) {
+	vals, founders := newTestValidatorSet(4)
+	founders.SetRewardCoin(vals[0].pubKey, Hash{0xC0})
+	setOf := func(key byte) *ValidatorSet {
+		set := NewValidatorSet(nil)
+		set.AddWithStake(Hash{key}, "192.0.2.1:9000", [48]byte{key}, 70, 5, false)
+		set.SetRewardCoin(Hash{key}, Hash{key, 1})
+
+		return set
+	}
+	disk, snapshot, empty := setOf(1), setOf(2), NewValidatorSet(nil)
+
+	for name, tc := range map[string]struct {
+		persisted *ValidatorSet // persisted is the set on disk, nil when there is none
+		given     *ValidatorSet // given is the snapshot's set, nil when there is none
+		want      *ValidatorSet // want is the live set the node must start from
+	}{
+		"fresh chain":            {want: founders},
+		"disk":                   {persisted: disk, want: disk},
+		"empty disk":             {persisted: empty, want: empty},
+		"snapshot":               {given: snapshot, want: snapshot},
+		"snapshot over the disk": {persisted: disk, given: snapshot, want: snapshot},
+		"empty snapshot":         {persisted: disk, given: empty, want: empty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newTestStorage(t)
+			if tc.persisted != nil {
+				newStore(db).saveCommitCursorBatch(3, []storage.KeyValue{{Key: liveValidatorsKey, Value: encodeLiveValidators(tc.persisted)}})
+			}
+			var opts []Option
+			if tc.given != nil {
+				opts = append(opts, WithSyncedValidators(tc.given.All()))
+			}
+
+			dag := openFounded(t, db, founders, opts...)
+			if !bytes.Equal(encodeLiveValidators(dag.validators), encodeLiveValidators(tc.want)) {
+				t.Errorf("live set of %d validators, want the %d of its source", dag.validators.Len(), tc.want.Len())
+			}
+			if !bytes.Equal(committeeOf(t, dag, 0), encodeHolderSnapshot(founders)) {
+				t.Error("the committee of epoch 0 followed the live set")
+			}
+		})
 	}
 }

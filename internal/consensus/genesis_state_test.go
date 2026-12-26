@@ -7,13 +7,17 @@ import (
 	"BluePods/internal/types"
 )
 
-// TestSeedGenesis_SeedsCoinAndValidator confirms SeedGenesis seeds the genesis
-// coin into the coin store and the founding validator (with its self-stake) into
-// the validator set, without injecting any pending transactions.
-func TestSeedGenesis_SeedsCoinAndValidator(t *testing.T) {
+// TestSeedGenesis_SeedsTheLedger confirms SeedGenesis seeds the genesis coin and the
+// supply counters, without injecting any pending transactions and without touching the
+// founder's stake, which the engine already holds.
+func TestSeedGenesis_SeedsTheLedger(t *testing.T) {
 	db := newTestStorage(t)
 	founder := newTestValidator()
+	cfg := genesis.Config{InitialMint: 1000, GenesisStake: 300, QUICAddress: "quic://x:1"}
+	is := genesis.BuildInitialState(cfg, founder.pubKey)
+
 	vs := NewValidatorSet([]Hash{founder.pubKey})
+	vs.SetSelfStake(founder.pubKey, is.SelfStake)
 	mock := &mockBroadcaster{}
 
 	dag := New(db, vs, mock, testSystemPod, 0, founder.privKey, nil)
@@ -22,9 +26,6 @@ func TestSeedGenesis_SeedsCoinAndValidator(t *testing.T) {
 	store := newMockCoinStore()
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(store, &params, nil)
-
-	cfg := genesis.Config{InitialMint: 1000, GenesisStake: 300, QUICAddress: "quic://x:1"}
-	is := genesis.BuildInitialState(cfg, founder.pubKey)
 
 	dag.SeedGenesis(is)
 

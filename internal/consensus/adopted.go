@@ -62,5 +62,7 @@ func HasAdoptedState(db *storage.Storage) bool {
 		return false
 	}
 
-	return len(LoadLiveValidators(db)) > 0
+	live, _ := loadLiveValidators(db)
+
+	return len(live) > 0
 }

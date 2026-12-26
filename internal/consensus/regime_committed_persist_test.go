@@ -63,7 +63,7 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	db1.Close()
 
 	// Phase 2: restart over the same data dir. The live set is rebuilt from durable
-	// state exactly as the node does (LoadLiveValidators). A single founder is given, so
+	// state exactly as the node does A single founder is given, so
 	// the other members can only come from the restored set.
 	db2, err := storage.New(dir)
 	if err != nil {
@@ -71,14 +71,13 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	}
 	defer db2.Close()
 
-	restored := LoadLiveValidators(db2)
-	if len(restored) != len(vals) {
-		t.Fatalf("live validator set not restored from durable state: %+v", restored)
-	}
-
 	dag2 := New(db2, stakedSet(keysOf(vals[:1])), nil, testSystemPod, 0, vals[0].privKey, nil,
-		WithEpochLength(epochLen), WithListenerMode(), WithSyncedValidators(restored))
+		WithEpochLength(epochLen), WithListenerMode())
 	defer dag2.Close() // before db2, which its loops read
+
+	if restored := dag2.validators.Len(); restored != len(vals) {
+		t.Fatalf("live set restored with %d validators, want %d", restored, len(vals))
+	}
 
 	// Cross the next boundary and read the frozen committee under the same lock.
 	dag2.commitMu.Lock()

@@ -240,8 +240,7 @@ type crashNode struct {
 	dag   *DAG             // dag is the consensus engine
 }
 
-// openCrashNode boots a node over dir the way cmd/node does: the live validator
-// set comes from disk when a round was ever committed there, else from the founders.
+// openCrashNode boots a node over dir the way cmd/node does.
 func openCrashNode(t *testing.T, w *crashWorld, dir string) *crashNode {
 	t.Helper()
 
@@ -256,9 +255,6 @@ func openCrashNode(t *testing.T, w *crashWorld, dir string) *crashNode {
 		WithListenerMode(), WithEpochLength(crashEpochLength), WithFeeParams(&w.params),
 		WithDomainStore(n.st), WithIndexer(n.idx), WithThermostat(testThermostatParams()),
 		WithDeferredStart(),
-	}
-	if live := LoadLiveValidators(db); live != nil {
-		opts = append(opts, WithSyncedValidators(live))
 	}
 	n.dag = New(db, w.founders(), &mockBroadcaster{}, testSystemPod, 0, newTestValidator().privKey, &crashPod{node: n}, opts...)
 

@@ -12,7 +12,6 @@ import (
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
 	"BluePods/internal/network"
-	"BluePods/internal/podvm"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/sync"
@@ -233,38 +232,38 @@ func TestSyncedLiveSetIsTheSnapshots(t *testing.T) {
 }
 
 // TestStorageDepositFollowsTheLiveSet creates an object before and after a registration in
-// epoch 0. The deposit stamped on it is a share of the live validators, as the fee
-// debited at commit is, and not of the committee of the epoch.
+// epoch 0, then after a restart. The deposit stamped on it is a share of the live
+// validators, as the fee debited at commit is, and not of the committee of the epoch. A
+// node that restarted stamps the same one, or its state leaves the network's.
 func TestStorageDepositFollowsTheLiveSet(t *testing.T) {
-	wasm, err := os.ReadFile("../../pods/pod-system/build/pod.wasm")
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Skip("instrumented pod.wasm not found, run: cd pods/pod-system && make release")
+		t.Fatal(err)
 	}
-	pool := podvm.New()
-	defer pool.Close()
+	n, stop := openLoneFounder(t, dir, key)
 
-	n := newFetchTestNode(t)
-	n.cfg.Bootstrap = true
-	n.state = state.New(n.storage, pool)
-	if n.systemPod, err = pool.Load(wasm, nil); err != nil {
-		t.Fatalf("load system pod: %v", err)
-	}
-	if err := n.initConsensus(); err != nil {
-		t.Fatalf("initConsensus: %v", err)
-	}
-	n.dag.Close() // the test executes in place of the commit loop
-
-	registrant := consensus.Hash{0xAA}
-	for _, live := range []int{1, 2} {
-		if live == 2 {
-			n.dag.ValidatorSet().AddWithStake(registrant, "192.0.2.1:9000", [48]byte{3}, 1000, 0, false)
-		}
-
+	requireDeposit := func(when string, salt byte, live int) {
+		t.Helper()
 		want := consensus.StorageDeposit(1, live, n.feeParams().StorageFee, n.feeParams().IndexEntryFee)
-		if got := depositOfNewObject(t, n, byte(live)); got != want {
-			t.Errorf("%d live validators: deposit %d, want %d", live, got, want)
+		if got := depositOfNewObject(t, n, salt); got != want {
+			t.Errorf("%s: deposit %d, want %d", when, got, want)
 		}
 	}
+
+	requireDeposit("founder alone", 1, 1)
+
+	n.dag.ValidatorSet().AddWithStake(consensus.Hash{0xAA}, "192.0.2.1:9000", [48]byte{3}, 1000, 0, false)
+	requireDeposit("after a registration", 2, 2)
+
+	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 2) // a round begun before the registration may not carry it
+	stop()
+
+	n, _ = openLoneFounder(t, dir, key)
+	if holders, ok := n.dag.HoldersForEpoch(0); !ok || holders.Len() != 1 {
+		t.Fatal("fixture: the registrant entered the committee, which the deposit could then follow")
+	}
+	requireDeposit("after a restart", 3, 2)
 }
 
 // depositOfNewObject executes the creation of an object kept by one holder and returns

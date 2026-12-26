@@ -53,10 +53,9 @@ const (
 // ENTIRE cluster, bootstrap node included, and brings it back from a cold
 // start. No other scenario ever restarts the bootstrap: TestScenarioCrash
 // explicitly kills a non-bootstrap victim instead, because bootstrap's
-// restart takes a different code path (cmd/node's seedGenesisState /
-// consensus.DAG.SeedGenesisValidator), and this scenario exercises that
-// path: rebuilding the live validator set from durable state and re-seeding
-// the founder merge-safely.
+// restart takes a different code path (cmd/node's seedGenesisState), and this
+// scenario exercises that path: rebuilding the live validator set from durable
+// state without seeding genesis again.
 //
 // Phase A gives the founder's self-stake a live divergence from its genesis
 // value (an extra bond on top of the genesis self-stake) before stopping
@@ -71,7 +70,7 @@ const (
 // the discriminating sub-test for the durable validator-set restore.
 //
 // The restart rebuilds the live validator set from the snapshot persisted
-// with the commit cursor (buildValidatorSet loads it), so every validator's
+// with the commit cursor (consensus.New loads it), so every validator's
 // stake comes back and totalBonded no longer collapses to the founder's bare
 // genesis self-stake. Any residual per-node supply-identity gap at teardown
 // is the small per-registration storage-deposit leak from this cluster's
@@ -80,11 +79,9 @@ const (
 //
 // founder_stake_preserved asserts the CORRECT behavior and holds: the
 // founder's totalBonded and coinsTotal survive a bootstrap restart
-// unchanged. The bootstrap start rebuilds the live validator set from
-// durable state — buildValidatorSet (cmd/node/init.go) restores the set
-// persisted with the commit cursor rather than starting from the bare local
-// identity — and SeedGenesisValidator is merge-safe, so it never regresses
-// the founder's live self-stake or reward coin back to genesis. The bond
+// unchanged. The consensus engine starts from the live set persisted with the
+// commit cursor, and reads the founders' genesis stakes on a fresh chain
+// only. The bond
 // applied in Phase A therefore stays bonded, and the coin debited to fund it
 // stays debited. See the sub-test for the exact before/after numbers logged
 // as evidence.

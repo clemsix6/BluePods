@@ -195,6 +195,7 @@ func TestComputeFingerprint_SupplyInvariantAtGenesis(t *testing.T) {
 	cfg := genesis.Config{InitialMint: 1_000_000, GenesisStake: 300_000, QUICAddress: "quic://founder:9000"}
 	is := genesis.BuildInitialState(cfg, owner)
 
+	dag.ValidatorSet().AddWithStake(is.Pubkey, is.QUIC, [48]byte{}, is.SelfStake, 0, false)
 	dag.SeedGenesis(is)
 
 	fp := ComputeFingerprint(dag, st)

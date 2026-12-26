@@ -267,18 +267,18 @@ func encodeLiveValidators(set *ValidatorSet) []byte {
 	return buf
 }
 
-// LoadLiveValidators decodes the live validator set persisted with the commit cursor,
-// or nil when none was persisted (a fresh chain). A restarting node rebuilds its live
-// validator set from this — stake, delegated total, jail flag, BLS key, QUIC address,
-// and reward coin — the local equivalent of the set a snapshot carries (see
-// WithSyncedValidators).
-func LoadLiveValidators(db *storage.Storage) []*ValidatorInfo {
+// loadLiveValidators decodes the live validator set persisted with the commit cursor.
+// persisted is false when no round ever wrote one, which an empty set does not mean. A
+// restarting node rebuilds its live validator set from this — stake, delegated total,
+// jail flag, BLS key, QUIC address, and reward coin — the local equivalent of the set a
+// snapshot carries (see WithSyncedValidators).
+func loadLiveValidators(db *storage.Storage) (infos []*ValidatorInfo, persisted bool) {
 	data, err := db.Get(liveValidatorsKey)
 	if err != nil || len(data) == 0 {
-		return nil
+		return nil, false
 	}
 
-	return decodeLiveValidators(data)
+	return decodeLiveValidators(data), true
 }
 
 // decodeLiveValidators rebuilds the validator infos serialized by encodeLiveValidators.

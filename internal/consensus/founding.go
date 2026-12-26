@@ -1,5 +1,7 @@
 package consensus
 
+import "BluePods/internal/storage"
+
 // freezeFounders makes the founders the committee of epoch 0, whatever the disk or a
 // snapshot said. New calls it after every option, so nothing can install another
 // committee behind it, and before the index is rebuilt from the frozen holders.
@@ -38,19 +40,40 @@ func (d *DAG) startCommittedMembers(founders *ValidatorSet) {
 	}
 }
 
-// WithSyncedValidators gives the live validator set when it is not the founders: the
-// one of the last committed round, restored from disk or carried by a snapshot.
+// startingLiveSet returns the live validator set a node starts from: the one of its
+// last committed round, or the founders when no round was ever committed there.
+//
+// Only the absence of a persisted set means a fresh chain. A set persisted empty, or
+// with a founder at zero stake, is what the chain made of it: reading the founders
+// again there would bring back stakes whose coins are already in someone's hands.
+func startingLiveSet(db *storage.Storage, founders *ValidatorSet) *ValidatorSet {
+	infos, persisted := loadLiveValidators(db)
+	if !persisted {
+		return founders
+	}
+
+	return newLiveSet(infos)
+}
+
+// newLiveSet builds a live validator set from the validators a storage or a snapshot
+// carries.
+func newLiveSet(infos []*ValidatorInfo) *ValidatorSet {
+	live := NewValidatorSet(nil)
+	for _, v := range infos {
+		live.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
+
+		// AddWithStake builds holder snapshots too and leaves the reward coin
+		// out. Without it this node would skip credits every other node applies.
+		live.SetRewardCoin(v.Pubkey, v.RewardCoin)
+	}
+
+	return live
+}
+
+// WithSyncedValidators gives the live validator set a snapshot carries. It prevails over
+// the one on disk and over the founders, even empty.
 func WithSyncedValidators(infos []*ValidatorInfo) Option {
 	return func(d *DAG) {
-		live := NewValidatorSet(nil)
-		for _, v := range infos {
-			live.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-
-			// AddWithStake builds holder snapshots too and leaves the reward coin
-			// out. Without it this node would skip credits every other node applies.
-			live.SetRewardCoin(v.Pubkey, v.RewardCoin)
-		}
-
-		d.validators = live
+		d.validators = newLiveSet(infos)
 	}
 }

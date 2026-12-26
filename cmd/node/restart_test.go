@@ -3,12 +3,20 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/zeebo/blake3"
+
 	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
+	"BluePods/internal/podvm"
+	"BluePods/internal/state"
+	nodesync "BluePods/internal/sync"
 )
 
 // waitForCommit blocks until the DAG advances its commit cursor at least minRound
@@ -162,4 +170,111 @@ func requireSoleHolder(t *testing.T, n *Node, when string) {
 	if held != objects {
 		t.Errorf("%s, the node holds %d objects out of %d while its epoch has no other holder", when, held, objects)
 	}
+}
+
+// openLoneFounder starts a network of one over a data directory, with the real system
+// pod. stop closes the node and frees the directory, for a test that restarts it.
+func openLoneFounder(t *testing.T, dir string, key ed25519.PrivateKey) (n *Node, stop func()) {
+	t.Helper()
+
+	wasm, err := os.ReadFile("../../pods/pod-system/build/pod.wasm")
+	if err != nil {
+		t.Skip("instrumented pod.wasm not found, run: cd pods/pod-system && make release")
+	}
+	pool := podvm.New()
+
+	n, free := newFetchTestNodeAt(t, dir, key)
+	n.cfg.Bootstrap = true
+	n.state = state.New(n.storage, pool)
+	if n.systemPod, err = pool.Load(wasm, nil); err != nil {
+		t.Fatalf("load system pod: %v", err)
+	}
+	if err := n.initConsensus(); err != nil {
+		t.Fatalf("initConsensus: %v", err)
+	}
+
+	stop = sync.OnceFunc(func() {
+		n.dag.Close()
+		free()
+		pool.Close()
+	})
+	t.Cleanup(stop)
+
+	return n, stop
+}
+
+// buildUnbondTx builds the withdrawal of a founder's stake into its starting coin, which
+// also pays for it.
+func buildUnbondTx(key ed25519.PrivateKey, pod, coin consensus.Hash, version, amount uint64) []byte {
+	const maxGas = 1000
+	pub := key.Public().(ed25519.PublicKey)
+	args := binary.LittleEndian.AppendUint64(nil, amount)
+	refs := []genesis.ObjectRefData{{ID: coin, Version: version}}
+
+	hash := blake3.Sum256(genesis.BuildUnsignedTxBytesWithRefs(pub, pod, "unbond", args, nil, maxGas, coin[:], refs, nil))
+	b := flatbuffers.NewBuilder(512)
+	b.Finish(genesis.BuildTxTableWithRefs(b, pub, pod, "unbond", args, nil, maxGas, coin[:], hash, ed25519.Sign(key, hash[:]), refs, nil))
+
+	return genesis.WrapInATX(b.FinishedBytes())
+}
+
+// TestWithdrawnStakeStaysWithdrawn has a founder withdraw its whole stake, then restarts
+// it several times. A stake of zero is not a fresh chain: given back, it would be a
+// supply nobody minted, since the coin it went to keeps it as well.
+func TestWithdrawnStakeStaysWithdrawn(t *testing.T) {
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	founder := deriveOwner(key)
+	coin := genesis.GenesisCoinID(founder)
+
+	n, stop := openLoneFounder(t, dir, key)
+	is := genesis.BuildInitialState(n.genesisConfig(), founder)
+	started := n.dag.ValidatorSet().Get(founder)
+	if started.SelfStake != is.SelfStake || started.SelfStake == 0 || started.RewardCoin != coin {
+		t.Fatalf("a network of one starts with founder %+v, want stake %d and its own coin", started, is.SelfStake)
+	}
+	stake := started.SelfStake
+	if got := requireSupplyIdentity(t, n, stake); got != is.Supply {
+		t.Fatalf("a network of one starts with supply %d, want %d", got, is.Supply)
+	}
+	n.dag.SubmitTx(buildUnbondTx(key, n.systemPod, coin, 0, stake))
+	for deadline := time.Now().Add(10 * time.Second); n.dag.ValidatorSet().Get(founder).SelfStake != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the withdrawal was not applied")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	supply := requireSupplyIdentity(t, n, 0)
+
+	for restart := 1; restart <= 3; restart++ {
+		waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 1) // the restart reads what this session wrote
+		stop()
+		n, stop = openLoneFounder(t, dir, key)
+
+		if got := n.dag.ValidatorSet().Get(founder); got == nil || got.SelfStake != 0 || got.RewardCoin != coin {
+			t.Errorf("restart %d: founder is %+v, want no stake and its reward coin", restart, got)
+		}
+		if got := requireSupplyIdentity(t, n, 0); got != supply {
+			t.Fatalf("restart %d: supply %d, want %d", restart, got, supply)
+		}
+	}
+}
+
+// requireSupplyIdentity checks the bonded total, and that the supply is exactly what the
+// coins, stakes, deposits and undistributed fees add up to. It returns the supply.
+func requireSupplyIdentity(t *testing.T, n *Node, bonded uint64) uint64 {
+	t.Helper()
+
+	fp := nodesync.ComputeFingerprint(n.dag, n.state)
+	if fp.TotalBonded != bonded {
+		t.Fatalf("bonded total %d, want %d", fp.TotalBonded, bonded)
+	}
+	if sum := fp.CoinsTotal + fp.TotalBonded + fp.Deposits + fp.FeesInFlight; sum != fp.TotalSupply {
+		t.Fatalf("coins, stakes, deposits and fees add up to %d, supply is %d", sum, fp.TotalSupply)
+	}
+
+	return fp.TotalSupply
 }

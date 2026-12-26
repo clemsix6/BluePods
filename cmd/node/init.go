@@ -84,12 +84,6 @@ func (n *Node) initNetwork() error {
 func (n *Node) initConsensus() error {
 	opts := append(n.appendEpochOpts(n.governedConsensusOpts()), n.committedStateOpts()...)
 
-	// Restart: the live set is the one of the last committed round, or total_bonded
-	// and every stake and reward coin would fall back to what they were at genesis.
-	if live := consensus.LoadLiveValidators(n.storage); len(live) > 0 {
-		opts = append(opts, consensus.WithSyncedValidators(live))
-	}
-
 	n.dag = consensus.New(
 		n.storage,
 		n.founders(),
@@ -177,27 +171,23 @@ func (n *Node) genesisConfig() genesis.Config {
 // The ledger (the reserve coin, total_supply, coins_total) is seeded only once:
 // a bootstrap node restarting over its own data directory must not re-seed it,
 // or it overwrites every balance change committed since genesis. The guard is
-// the genesis coin's presence in state. On a restart the live validator set is
-// rebuilt from durable state by initConsensus, so SeedGenesisValidator runs
-// merge-safe: it back-fills the founder's address but leaves the restored self-stake
-// and reward coin untouched, seeding their genesis values only where the founder has
-// no live stake.
+// the genesis coin's presence in state. The founder's stake and reward coin are not
+// seeded here: the consensus engine reads them from the founders on a fresh chain, and
+// from its last committed round on a restart.
 func (n *Node) seedGenesisState() {
 	if !n.cfg.Bootstrap {
 		return
 	}
 
 	owner := deriveOwner(n.cfg.PrivateKey)
-	is := genesis.BuildInitialState(n.genesisConfig(), owner)
-
 	if n.state.GetObject(genesis.GenesisCoinID(owner)) != nil {
-		n.dag.SeedGenesisValidator(is)
 		logger.Info("genesis ledger already seeded; skipped re-seed on restart",
 			"supply", n.state.TotalSupply(),
 		)
 		return
 	}
 
+	is := genesis.BuildInitialState(n.genesisConfig(), owner)
 	n.dag.SeedGenesis(is)
 
 	logger.Info("seeded genesis state",

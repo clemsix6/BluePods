@@ -174,8 +174,7 @@ func buildCoinWithBalance(id, owner [32]byte, balance uint64) []byte {
 // path, with a fresh state and dag built over it), and seedGenesisState runs
 // again. The reserve coin balance and the supply counters must be left exactly
 // as activity left them — a re-seed would silently roll them back to their
-// genesis values. The founder's validator entry must still come back with its
-// genesis self-stake: nothing else restores it on a bootstrap-mode restart.
+// genesis values. The founder must still have its stake, which nothing moved.
 func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
 	dir := t.TempDir()
 	_, privKey, err := ed25519.GenerateKey(rand.Reader)
@@ -226,15 +225,14 @@ func TestSeedGenesisState_RestartDoesNotReseedLedger(t *testing.T) {
 		t.Errorf("total_supply after restart = %d, want %d (unchanged by re-seed)", got, spentSupply)
 	}
 
-	// The founder's validator entry must still be restored: nothing else installs
-	// the live self-stake on a bootstrap-mode restart.
+	// Nothing moved the founder's stake either.
 	is := genesis.BuildInitialState(n2.genesisConfig(), owner)
 	info := n2.dag.ValidatorSet().Get(is.Pubkey)
 	if info == nil {
 		t.Fatal("founder missing from validator set after restart")
 	}
 	if info.SelfStake != is.SelfStake {
-		t.Errorf("founder self-stake after restart = %d, want %d (genesis stake, re-installed)", info.SelfStake, is.SelfStake)
+		t.Errorf("founder self-stake after restart = %d, want %d (unchanged)", info.SelfStake, is.SelfStake)
 	}
 }
 

@@ -380,8 +380,9 @@ func WithDeferredStart() Option {
 // Options are applied before starting the background goroutines.
 //
 // founders is the committee of epoch 0, frozen here for good whatever the disk
-// or a snapshot claims (see freezeFounders). It also serves as the live validator
-// set unless WithSyncedValidators gives another, so New takes ownership of it.
+// or a snapshot claims (see freezeFounders). On a fresh chain it also serves as the
+// live validator set, so New takes ownership of it. Otherwise the live set is the
+// snapshot's (WithSyncedValidators), or else the one of the last committed round.
 func New(db *storage.Storage, founders *ValidatorSet, broadcaster Broadcaster, systemPod Hash, epoch uint64, privKey ed25519.PrivateKey, executor Executor, opts ...Option) *DAG {
 	var pubKey Hash
 	copy(pubKey[:], privKey.Public().(ed25519.PublicKey))
@@ -389,7 +390,7 @@ func New(db *storage.Storage, founders *ValidatorSet, broadcaster Broadcaster, s
 	d := &DAG{
 		store:               newStore(db),
 		tracker:             newObjectTracker(db),
-		validators:          founders,
+		validators:          startingLiveSet(db, founders),
 		executor:            executor,
 		broadcaster:         broadcaster,
 		systemPod:           systemPod,
@@ -788,26 +789,15 @@ func (d *DAG) SetFeeSystem(store CoinStore, params *FeeParams, holders HolderFun
 	}
 }
 
-// SeedGenesis seeds the initial ledger state directly: the genesis coin object
-// and supply counters (SeedGenesisLedger) plus the founding validator with its
-// bonded self-stake and reward coin (SeedGenesisValidator). Genesis is state,
-// not transactions. Must be called AFTER SetFeeSystem (so coinStore is wired)
-// and before the node produces.
+// SeedGenesis seeds the initial ledger state directly: the genesis coin object and
+// the total_supply and coins_total counters. Genesis is state, not transactions. The
+// founders' stakes are not its business: they are in the set given to New.
 //
-// A bootstrap node restarting over its own data directory must NOT call this:
-// re-running the ledger seed would overwrite the reserve coin and supply
-// counters back to their genesis values, discarding everything committed
-// since. It calls SeedGenesisValidator alone instead — see that method's
-// docstring.
+// Must be called AFTER SetFeeSystem (so coinStore is wired) and before the node
+// produces, exactly once per chain: a node restarting over its own data directory must
+// skip it, or it would bring the reserve coin and the counters back to their genesis
+// values and discard everything committed since.
 func (d *DAG) SeedGenesis(is genesis.InitialState) {
-	d.SeedGenesisLedger(is)
-	d.SeedGenesisValidator(is)
-}
-
-// SeedGenesisLedger seeds the genesis coin object into the coin store and the
-// supply/coins_total counters. It must run exactly once per chain: a caller
-// detecting a restart (the genesis coin already exists) must skip it.
-func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 	d.coinStore.SetObject(is.Coin)
 	d.coinStore.SetTotalSupply(is.Supply)
 
@@ -841,36 +831,6 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 	d.commitMu.Lock()
 	d.TrackObject(is.CoinID, coin.Version(), coin.Replication(), coin.Fees(), coin.ParentKind(), parent)
 	d.commitMu.Unlock()
-}
-
-// SeedGenesisValidator installs the founding validator into the validator set:
-// its network address, its bonded self-stake, and its reward coin (its own
-// genesis coin — without a designation the founder's liquid epoch reward share
-// has nowhere to land and silently vanishes at every boundary with a non-zero
-// pool). It touches the live set only: the committee of epoch 0 and the committed
-// members come from the founders given to New.
-//
-// It runs on every bootstrap start, restart included, and is merge-safe: the
-// self-stake and reward-coin seed fires ONLY on a fresh chain, when the founder
-// has no live self-stake yet. On a restart the live validator set is already
-// rebuilt from durable state (LoadLiveValidators) with the founder's
-// post-genesis self-stake and reward coin, so overwriting them here
-// would regress total_bonded and the reward-coin designation to their genesis
-// values while the coin debits that funded the divergence persist in the ledger.
-// Address back-fill is idempotent, so it runs unconditionally.
-func (d *DAG) SeedGenesisValidator(is genesis.InitialState) {
-	var bls [48]byte
-	copy(bls[:], is.BLS)
-
-	d.validators.Add(is.Pubkey, is.QUIC, bls) // founder may already be in the set; Add back-fills addresses
-
-	// Seed the genesis stake and reward coin only when the founder carries no live
-	// self-stake — a fresh chain. A restart restores these from durable state before
-	// this runs, and must be trusted rather than regressed to genesis.
-	if existing := d.validators.Get(is.Pubkey); existing == nil || existing.SelfStake == 0 {
-		d.validators.SetSelfStake(is.Pubkey, is.SelfStake)
-		d.validators.SetRewardCoin(is.Pubkey, is.CoinID)
-	}
 }
 
 // ValidatorSet returns the underlying validator set.
@@ -1143,8 +1103,10 @@ func (d *DAG) produceVertex() [][]byte {
 // It selects, it does not send: the caller holds roundMu here and gossips only
 // after releasing it (see tryProduceVertex).
 func (d *DAG) frontierLeafToRebroadcast() [][]byte {
-	lastRound := d.lastProducedRound.Load()
-	if lastRound == 0 {
+	// Read from the store, which tells "produced round 0" from "produced nothing" and
+	// remembers it across a restart. lastProducedRound does neither.
+	lastRound, ok := d.store.lastRoundOf(d.pubKey)
+	if !ok {
 		return nil
 	}
 
@@ -1153,12 +1115,9 @@ func (d *DAG) frontierLeafToRebroadcast() [][]byte {
 		return nil
 	}
 
-	hashes, ok := d.store.getByRoundProducer(lastRound, d.pubKey)
-	if !ok {
-		return nil
-	}
-
 	d.lastRebroadcast = now
+
+	hashes, _ := d.store.getByRoundProducer(lastRound, d.pubKey)
 
 	leaves := make([][]byte, 0, len(hashes))
 	for _, h := range hashes {
