@@ -17,15 +17,16 @@ import (
 )
 
 const (
-	// snapshotVersion is the current snapshot format version. Bumped to 16 with
-	// the domain leaf's owner and expiry: SnapshotDomain now carries them, and
-	// a snapshot built before they existed cannot answer the epoch sweep or
-	// the fingerprint correctly, so it is rejected outright rather than decoded
-	// as a leaf with a zero owner and no expiry.
-	snapshotVersion = 16
+	// snapshotVersion is the snapshot format version. It changes with every field
+	// a node needs to reach the same state as its peers, so a snapshot missing one
+	// is rejected outright rather than applied with that field empty.
+	snapshotVersion = 17
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32
+
+	// txHashSize is the size of a transaction hash in bytes.
+	txHashSize = 32
 
 	// blsSignatureSize is the size of a stored BLS signature in bytes.
 	blsSignatureSize = 96
@@ -63,7 +64,12 @@ func CreateSnapshot(src keyIterator, lastCommittedRound uint64, validators []*co
 		return nil, fmt.Errorf("collect signatures:\n%w", err)
 	}
 
-	data := buildSnapshot(lastCommittedRound, objects, validators, vertices, trackerEntries, domainEntries, signatures, totalSupply, coinsTotal, issuanceRateMicro, epochState)
+	committedTxs, err := consensus.CommittedTxs(src)
+	if err != nil {
+		return nil, fmt.Errorf("collect committed transactions:\n%w", err)
+	}
+
+	data := buildSnapshot(lastCommittedRound, objects, validators, vertices, trackerEntries, domainEntries, signatures, totalSupply, coinsTotal, issuanceRateMicro, epochState, committedTxs)
 
 	return data, nil
 }
@@ -130,7 +136,7 @@ func sortSignatures(sigs []sigEntry) {
 }
 
 // buildSnapshot creates the FlatBuffers snapshot with checksum.
-func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators []*consensus.ValidatorInfo, vertices []consensus.VertexEntry, trackerEntries []consensus.ObjectTrackerEntry, domainEntries []state.DomainEntry, signatures []sigEntry, totalSupply, coinsTotal, issuanceRateMicro uint64, epochState []byte) []byte {
+func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators []*consensus.ValidatorInfo, vertices []consensus.VertexEntry, trackerEntries []consensus.ObjectTrackerEntry, domainEntries []state.DomainEntry, signatures []sigEntry, totalSupply, coinsTotal, issuanceRateMicro uint64, epochState, committedTxs []byte) []byte {
 	// Sort objects by ID for deterministic checksum
 	sortObjects(objects)
 
@@ -141,7 +147,7 @@ func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators 
 	sortSignatures(signatures)
 
 	// Compute checksum over canonical data (includes tracker entries and domain entries)
-	checksum := computeChecksumWithInfo(snapshotVersion, lastCommittedRound, objects, validators, trackerEntries, domainEntries, signatures, totalSupply, coinsTotal, issuanceRateMicro, epochState)
+	checksum := computeChecksumWithInfo(snapshotVersion, lastCommittedRound, objects, validators, trackerEntries, domainEntries, signatures, totalSupply, coinsTotal, issuanceRateMicro, epochState, committedTxs)
 
 	// Build FlatBuffers
 	builder := flatbuffers.NewBuilder(1024)
@@ -257,6 +263,8 @@ func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators 
 	// Opaque consensus regime state (encoded by the consensus package).
 	epochStateOffset := builder.CreateByteVector(epochState)
 
+	committedTxsOffset := builder.CreateByteVector(committedTxs)
+
 	types.SnapshotStart(builder)
 	types.SnapshotAddVersion(builder, snapshotVersion)
 	types.SnapshotAddLastCommittedRound(builder, lastCommittedRound)
@@ -271,6 +279,7 @@ func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators 
 	types.SnapshotAddCoinsTotal(builder, coinsTotal)
 	types.SnapshotAddIssuanceRateMicro(builder, issuanceRateMicro)
 	types.SnapshotAddEpochState(builder, epochStateOffset)
+	types.SnapshotAddCommittedTxs(builder, committedTxsOffset)
 	offset := types.SnapshotEnd(builder)
 	builder.Finish(offset)
 
@@ -395,8 +404,8 @@ func sortObjects(objects []objectEntry) {
 }
 
 // computeChecksumWithInfo computes a blake3 checksum over canonical snapshot data.
-// Format: version (4 bytes) + round (8 bytes) + encoded validators + objects + tracker entries + domain entries + signatures + total_supply (8 bytes) + coins_total (8 bytes) + issuance_rate_micro (8 bytes)
-func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry, validators []*consensus.ValidatorInfo, trackerEntries []consensus.ObjectTrackerEntry, domainEntries []state.DomainEntry, signatures []sigEntry, totalSupply, coinsTotal, issuanceRateMicro uint64, epochState []byte) [32]byte {
+// Format: version (4 bytes) + round (8 bytes) + encoded validators + objects + tracker entries + domain entries + signatures + total_supply (8 bytes) + coins_total (8 bytes) + issuance_rate_micro (8 bytes) + epoch state + committed transaction hashes
+func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry, validators []*consensus.ValidatorInfo, trackerEntries []consensus.ObjectTrackerEntry, domainEntries []state.DomainEntry, signatures []sigEntry, totalSupply, coinsTotal, issuanceRateMicro uint64, epochState, committedTxs []byte) [32]byte {
 	hasher := blake3.New()
 
 	// Write version
@@ -484,6 +493,11 @@ func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry
 	binary.BigEndian.PutUint32(buf[:4], uint32(len(epochState)))
 	hasher.Write(buf[:4])
 	hasher.Write(epochState)
+
+	// Write the committed transaction hashes (length-prefixed).
+	binary.BigEndian.PutUint64(buf[:], uint64(len(committedTxs)))
+	hasher.Write(buf[:])
+	hasher.Write(committedTxs)
 
 	var checksum [32]byte
 	hasher.Sum(checksum[:0])
@@ -575,12 +589,32 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 		})
 	}
 
-	// Write all objects and signatures atomically
-	if err := db.SetBatch(pairs); err != nil {
-		return nil, fmt.Errorf("write objects:\n%w", err)
+	committed, err := committedTxRecords(snapshot.CommittedTxsBytes())
+	if err != nil {
+		return nil, err
+	}
+
+	// Write everything atomically
+	if err := db.SetBatch(append(pairs, committed...)); err != nil {
+		return nil, fmt.Errorf("write snapshot:\n%w", err)
 	}
 
 	return snapshot, nil
+}
+
+// committedTxRecords turns a snapshot's concatenated transaction hashes into the
+// records the commit path checks before executing a transaction.
+func committedTxRecords(hashes []byte) ([]storage.KeyValue, error) {
+	if len(hashes)%txHashSize != 0 {
+		return nil, fmt.Errorf("committed transactions: %d bytes is not a whole number of hashes", len(hashes))
+	}
+
+	records := make([]storage.KeyValue, 0, len(hashes)/txHashSize)
+	for ; len(hashes) > 0; hashes = hashes[txHashSize:] {
+		records = append(records, consensus.CommittedTxRecord(consensus.Hash(hashes[:txHashSize])))
+	}
+
+	return records, nil
 }
 
 // sigStorageKey builds the objsig: storage key for an object ID.
@@ -684,7 +718,7 @@ func verifyChecksum(data []byte, snapshot *types.Snapshot) error {
 	// Sort and compute checksum
 	sortObjects(objects)
 	sortValidatorInfos(validators)
-	computed := computeChecksumWithInfo(snapshot.Version(), snapshot.LastCommittedRound(), objects, validators, trackerEntries, domainEntries, signatures, snapshot.TotalSupply(), snapshot.CoinsTotal(), snapshot.IssuanceRateMicro(), snapshot.EpochStateBytes())
+	computed := computeChecksumWithInfo(snapshot.Version(), snapshot.LastCommittedRound(), objects, validators, trackerEntries, domainEntries, signatures, snapshot.TotalSupply(), snapshot.CoinsTotal(), snapshot.IssuanceRateMicro(), snapshot.EpochStateBytes(), snapshot.CommittedTxsBytes())
 
 	// Compare
 	if !bytes.Equal(computed[:], storedChecksum) {
