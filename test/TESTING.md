@@ -331,15 +331,17 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
-are not a registration's: a length the bytes do not back, a missing field, or
-anything after the reward coin. It is failed whole, like `bls_pop_invalid` below,
-because a validator nobody can reach would still be elected to hold objects.
+are not a registration's: a length the bytes do not back, a missing field,
+anything after the reward coin, or an address that is empty or longer than an
+address can be. It is failed whole, like `bls_pop_invalid` below, because a
+validator nobody can reach would still be elected to hold objects.
 
 `bls_pop_invalid` is the verdict on a `register_validator` transaction that
-claims a BLS public key without a valid proof of possession of it. The claim is
-all such a transaction does, so it is failed whole, before any state is touched
-and without joining the validator set: an unproven key admitted into the
-attestation aggregate is forgeable by whoever chose it.
+carries no valid proof of possession of a BLS public key, whether the key is
+unproven, null or absent. It is failed whole, before any state is touched and
+without joining the validator set: an unproven key admitted into the attestation
+aggregate is forgeable by whoever chose it, and a validator without a key would be
+elected to hold objects it can never attest.
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside

@@ -57,7 +57,8 @@ func TestScenarioHostileTransactions(t *testing.T) {
 }
 
 // testLyingRegistrationArgs submits free registrations whose length prefixes
-// announce more bytes than a u32 offset can address, one field further each time.
+// announce more bytes than a u32 offset can address, one field further each time,
+// then two that are whole but name no usable address.
 // Every node decodes them at commit, so every node must survive them, refuse them
 // without admitting a validator that would be elected to hold objects, and commit an
 // ordinary payment next.
@@ -72,6 +73,8 @@ func testLyingRegistrationArgs(t *testing.T, c *harness.Cluster, cli *client.Cli
 		{0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF},
 		{0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0xFF, 0xFF, 0xFF},
 		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF0, 0xFF, 0xFF, 0xFF},
+		make([]byte, 12),                                                               // whole, with no address and no key
+		genesis.EncodeRegisterValidatorArgs(make([]byte, 1<<16), nil, nil, [32]byte{}), // an address no record can hold
 	} {
 		hash := submitHostile(t, c.Node(i%hostileScenarioSize), hostileTx{key: attacker, pod: cli.SystemPod(),
 			fn: "register_validator", args: args, reps: []uint16{0}})
