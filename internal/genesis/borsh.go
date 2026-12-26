@@ -50,11 +50,17 @@ func EncodeRegisterValidatorArgs(quicAddr, blsPubkey, blsPoP []byte, rewardCoin 
 	return buf
 }
 
+// MaxAddressLength is the longest network address a validator may publish, in bytes.
+// It fits the longest domain name and a port. Every node keeps the address of every
+// validator, and a validator record is persisted with a bounded address length.
+const MaxAddressLength = 260
+
 // DecodeRegisterValidatorArgs decodes register_validator arguments from Borsh
 // format. Returns the QUIC address, the claimed BLS public key, and the proof of
 // possession behind it. ok is false unless the args are exactly what
 // EncodeRegisterValidatorArgs writes: the three fields, whole, then nothing or a
-// reward coin. An empty key or proof is well-formed, and claims nothing.
+// reward coin. An empty address, key or proof still decodes: whether
+// it may register is for the commit path to say.
 func DecodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP []byte, ok bool) {
 	quicAddr, blsPubkey, blsPoP, rewardCoin := decodeRegisterValidatorArgs(data)
 

@@ -26,13 +26,13 @@ func TestSnapshotSignatureRoundTripServesWithoutSigning(t *testing.T) {
 		t.Fatalf("generate BLS key: %v", err)
 	}
 
-	// Store an object (32-byte key) and its eager signature in the source store.
+	// Store an object and its eager signature in the source store.
 	objectID := [32]byte{0x11, 0x22}
 	version := uint64(3)
 	content := []byte("snapshot-carried content")
 
 	objData := createTestObject(t, objectID, version, 5, content)
-	if err := source.Set(objectID[:], objData); err != nil {
+	if err := source.Set(state.ObjectKey(objectID), objData); err != nil {
 		t.Fatalf("store object: %v", err)
 	}
 
