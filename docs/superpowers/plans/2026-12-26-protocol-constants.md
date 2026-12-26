@@ -1,0 +1,223 @@
+# Protocol Constants Implementation Plan
+
+> **For agentic workers:** each batch belongs to the work that owns the code it touches. It is executed there, on its own branch, one task at a time, **each task ending in exactly one commit**. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Implement the values and the relations of the spec. Each value is defined once, and each relation is a test.
+
+**Architecture:** The sizes move first, each in the package that already holds it. The prices then move out of the engine into the network file, defined once in `internal/genesis`, which `internal/state`, `internal/validation` and `internal/consensus` already import. New amounts come last, in one batch, because they change every test that names one.
+
+**Spec:** `docs/superpowers/specs/2026-12-26-protocol-constants-design.md`. Section numbers below (§) refer to it.
+
+## Global constraints
+
+- **A value is defined once, with a name, and a test reads it by that name.** No comment states a figure the code holds.
+- **A relation test says what breaks for a user**, in its failure message, and computes both sides from the named values. It sits in the package that sees them all.
+- **A test that names an amount reads it from the prices**, or derives it from them. Batch 5 removes the literals that are left.
+- Tests run in the foreground, one package at a time, bounded. Scenarios are run by the session, on GitHub, never by an implementer.
+- Each batch edits the whitepaper lines its values make wrong, in the same pull request.
+- The repository is public: no personal name, path or secret. Commits: title with no prefix, body lines `[+] [-] [&] [!]`, no footer.
+
+## Batches
+
+| Batch | Subject | Spec § | Owner | Starts after | Marks |
+|---|---|---|---|---|---|
+| 1 | Largest transaction | 3, 4 | Network | #27 | |
+| 2 | Largest vertex, largest committee | 3, 4 | Consensus | #71, batch 1 | |
+| 3 | Values written several times | 7 | Network | #27, #35 | |
+| 4 | Prices and shared settings in the network file | 7 | Validators | #33 whole, #40, #44, #54 | `review`, complex |
+| 5 | New unit and new prices | 4 | Transactions | batch 4, in a quiet window | `review`, complex |
+| 6 | Minimum copies | 4, 6 | Transactions | batch 5, the signatures study | |
+| 7 | Gas per validator and per round | 4 | Transactions, with Consensus | #16, batch 4 | own spec first |
+| 8 | Return of a stake after 21 days | 3, 4 | Validators | network time, staked entry | complex |
+
+Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batch 5 the amounts everything later is written with: in both, a wrong version still compiles and passes its own tests.
+
+**Not here:** direct sending, compact parent links, a transaction in a few vertices, and the index on disk. Each has its owner and its own plan. The last section says what each has to satisfy.
+
+---
+
+# Batch 1: the largest transaction
+
+### Task 1.1: 256 KB (integration)
+
+**Files:** `internal/validation/shapes.go`, its tests, `docs/WHITEPAPER.md` (section 7).
+
+- [ ] `maxTransactionContent` goes from 1 MB to 256 KB.
+- [ ] Relation test in `internal/validation`: a transaction that names `maxObjectRefs` objects of `types.MaxObjectContent` bytes, each with its proof for the largest committee, is accepted. It is built with the real types, not computed, so that a field added to an object shows.
+- [ ] Limit tests: the largest accepted size, one byte more, and the refusal by name at submission and in a vertex.
+
+# Batch 2: the largest vertex
+
+### Task 2.1: The largest committee
+
+**Files:** `internal/validators`, which every user already imports.
+
+- [ ] The largest committee a judge accepts, 1,000, is named once: `validators.MaxCommittee`. The cut, the trust file and the index anchor read it as each lands.
+
+### Task 2.2: 384 KB (integration)
+
+**Files:** `internal/consensus/vertex_limits.go`, `internal/validation` (the transaction limit becomes readable from outside), their tests, `docs/WHITEPAPER.md`.
+
+- [ ] `maxVertexBytes` goes from 8 MB to 384 KB.
+- [ ] Relation test: a vertex that names a committee of `MaxCommittee` and carries one transaction of the largest size is accepted. At 88 bytes per parent, the two weigh 342 KB.
+- [ ] `maxVertexParents` becomes that same committee. Today it allows 8,192 parents, whose links alone weigh almost twice the new limit.
+- [ ] `TestProduction_FillsVerticesWithinTheLimit` stays green at the new size: what does not fit leaves in the next rounds, in order, with nothing lost.
+
+# Batch 3: values written several times
+
+### Task 3.1: One definition each (integration)
+
+- [ ] The largest message lives in `internal/network`: `pkg/client` and `pkg/daemon` read it there. A test in `internal/consensus` holds `maxPendingShareBytes` at no less than it, where a comment says so today. The two are equal.
+- [ ] The depth of an ancestry, 256, lives in `internal/index`: `internal/consensus/walk.go` and `pkg/client/recovery.go` read it there.
+- [ ] The number of peers a relay picks, written twice in `cmd/node/handlers.go`. Skip it if direct sending has removed the relay by then.
+
+# Batch 4: prices and shared settings in the network file
+
+### Task 4.1: One definition of the prices (complex)
+
+**Files:** create `internal/genesis/prices.go`; modify `internal/consensus/fees.go`, `internal/consensus/commit.go`, `internal/state/state.go`.
+
+- [ ] `FeeParams` becomes `genesis.Prices`, with JSON names. `StorageDeposit` moves with it.
+- [ ] `state.computeStorageDeposit`, `safeMul` and `safeAdd` go: they mirror the engine's own because the two packages could not share them. Both now call `genesis`.
+- [ ] No amount changes in this task. Every existing test passes unmodified, except for the name of the type.
+
+### Task 4.2: The file carries them (complex)
+
+**Files:** `internal/genesis/network.go`, `cmd/cli/network.go`, `cmd/node/config.go`, `test/harness/`.
+
+- [ ] New fields: `prices` and `min_stake`. Both are required: a file without one is refused by name. The minimum of copies comes with batch 6, which is the first to read it.
+- [ ] Refused as well: a zero gas price, zero instructions per gas, a minimum of gas above the largest budget, a zero lease or grace, a refund above 100%, a minimum stake above the supply. **A burn share above 100% too**: `SplitFee` subtracts it, so the pool would wrap around and create money.
+- [ ] `MinValidatorStake` stops being a constant, and founders are checked against the file. Bonds and registrations stay as they are: enforcing the minimum there belongs to the staked entry work, and `WithMinStake` stays unset until then.
+- [ ] The defaults live in `internal/genesis`, which `bpctl network new` and the relation tests both read. In this batch the amounts are those of today. Only the epoch length changes, from 1,000 to 7,200 rounds.
+- [ ] Test: two files that differ by one price have two identities, and their nodes refuse each other.
+
+### Task 4.3: Relations of the file, and the documents (integration)
+
+- [ ] In `internal/genesis`, on the default values, for 100 and 200 validators:
+  - the minimum stakes of all validators fit in 30% of the default supply;
+  - the supply times the largest per-mille factor fits in 64 bits.
+- [ ] In `internal/consensus`, beside `epoch_length_test.go`, since `genesis` cannot import the engine: the default epoch is no shorter than the grace given to the proofs of the previous one. The same relation for the common depth is written by #16, which brings that depth.
+- [ ] Whitepaper section 9: one table of the values with their reasons replaces the table marked as placeholders.
+- [ ] Scenario `Fees` passes with the prices read from the file.
+
+# Batch 5: new unit and new prices
+
+**When:** every test that names an amount changes, about forty files. The batch waits for a moment when no other pull request touches `internal/consensus/*_test.go`, `internal/state` or `test/scenarios`. The leader sets it.
+
+### Task 5.1: Tests stop naming amounts
+
+- [ ] Every literal amount becomes a price, a multiple of one, or a named budget of the test. No price changes yet: the suite stays green before and after.
+
+### Task 5.2: The unit and the amounts (complex)
+
+- [ ] One token is 1,000,000 units: `genesis.Token`, used by `bpctl` to read and print amounts. The default supply is 100 million tokens, and the default minimum stake is a thousandth of it.
+- [ ] Prices, in units: gas 1, minimum 100, object referenced 50, entry 800. The other flat prices stay at 100: reparent, delete, and the three changes of a name. Handing over a whole coin is a reparent, so it costs 200, where a payment costs 100.
+- [ ] **The price of a name is not here.** 13,700 a day needs leases counted in days, and comes with them (#74). Charged by epoch, a name would cost 120 tokens a year at rest and 800 under load, instead of 5. Until then the rate per epoch stays.
+- [ ] A payment declares 100 gas in the client, where it declares 1,000 today. Without this, it costs ten times the approved price. The constant is shared, so each call gets its own budget:
+
+| Call | Gas measured | Budget |
+|---|---|---|
+| Split, which is a payment | 59 | 100 |
+| Merge | 65 for 2 coins, 100 for 4, 118 for 5, 625 for 40 | 100, plus 20 per coin past the second |
+| Everything else, object creation included | More than 100 for 4 KB | As today |
+
+- [ ] Test: each call succeeds within its budget with at least a quarter to spare, at 2, 5 and 40 coins for a merge. A budget too short loses its fee.
+
+### Task 5.3: What the formula charges (complex)
+
+**Files:** `internal/genesis/prices.go`, `internal/genesis/network.go`, `internal/consensus/fees.go`, `internal/state/state.go`.
+
+- [ ] The format of the file changes. `storage_fee` goes, because its meaning does, and four fields come: `copy_deposit` 65, `coin_deposit` 1,000, `singleton_copies` 200, `argument_price` 1. A file in the old form is refused by name.
+- [ ] The deposit of an object is `copies × copy_deposit + entry`, without the number of validators.
+- [ ] The deposit of a singleton, which every node keeps, depends on the function the header names. `split` of the system pod creates coins and nothing else: `coin_deposit + entry`. Any other singleton can weigh 4 KB: `singleton_copies × copy_deposit + entry`. **The pod alone is not enough**, since `create_object` of the system pod makes plain objects without copies, which would fill every node at the price of a coin.
+- [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
+- [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: charging it means settling it when it is topped up, rewarded and taken back, which the staked entry work owns. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
+- [ ] Arguments pay 1 unit per 256 bytes, rounded up. The compute term keeps its share of holders.
+- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
+
+### Task 5.4: Relations of the prices, and the documents (integration)
+
+- [ ] In `internal/genesis`, on the default values:
+  - naming an object costs at least its proof, at the measured gas price;
+  - one day of payments at 100 per second, deposits included, moves less than 1% of the supply;
+  - the largest arguments cost more than the smallest payment.
+- [ ] Whitepaper section 9, `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
+- [ ] Every scenario that moves money, on GitHub.
+
+# Batch 6: the minimum of copies
+
+**Waits for the number.** The spec says 30, provisional. The signatures study may bring it to 19 or 13.
+
+### Task 6.1: An object below the minimum is refused (integration)
+
+- [ ] The network file gains `min_replication`, required. A file whose minimum exceeds the number of its founders is refused, and says so. `bpctl network new` gains `--min-replication`, since a small network has to lower it. The harness sets it.
+- [ ] A transaction that declares a created object with fewer copies than the minimum, other than zero, is refused by name: at submission, on gossip and at commit. **Never the vertex that carries it**: one transaction would otherwise get the vertices of honest nodes dropped.
+- [ ] When validators leave until fewer remain than the minimum, an object is held by all of them, and creation still works.
+- [ ] Relation tests, at 100 and 200 validators:
+  - with a fifth of hostile seats, the chance that a quorum of an object's holders is hostile stays under one in a billion. If the study is adopted, the test counts all the holders, and a third of the seats;
+  - one validator in ten down freezes less than one object in a thousand;
+  - a coin costs no more than an object at the minimum of copies. At 13 copies it would cost more, 1,000 against 845.
+- [ ] The scenarios that use 3 or 5 copies state it in their file.
+
+# Batch 7: gas per validator and per round
+
+**This one needs its own technical spec**, written by its owner. The rule is approved (§4), but it adds a queue that outlives a round, and these points have no answer yet:
+
+- where the waiting transactions live, and how a restarted node and one that syncs find the same queue;
+- what happens to one whose lifetime ends, whose proof belongs to an epoch too old, or whose holders change while it waits;
+- when the fee is taken. A transaction that waits for free, from a coin that will be empty, would let anyone fill the queue;
+- how long the queue may grow, and what a node answers when it is full;
+- what a client is told: ordered, but not run yet.
+
+What it must satisfy, as tests:
+
+- [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects, except for one transaction that exceeds it alone and is paid back by the following rounds.
+- [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
+- [ ] Two transactions on the same object keep their order.
+- [ ] Every node runs the same transactions in the same rounds, after a restart and after a sync.
+
+# Batch 8: the return of a stake
+
+### Task 8.1: 21 days (integration)
+
+It is part of the staked entry work, whose section 11 left the delay open.
+
+- [ ] The delay is 21 days of network time, for every way out: departure, partial withdrawal, delegation taken back.
+- [ ] Relation test: the delay is at least twice the trust a newcomer gives to an old committee. The two values sit in different works, so the second to land writes the test.
+- [ ] A stake on its way out is still counted as reachable by a sanction.
+
+---
+
+# What the other works have to satisfy
+
+| Work | Owner | The test to write with it |
+|---|---|---|
+| Direct sending | Network | `TestScenarioVertexTraffic20` with its bound lowered from 12 copies to 2 |
+| Compact parent links | Consensus | An empty vertex of 200 parents weighs under 1 KB |
+| A transaction in a few vertices | Transactions | At 10 nodes, a payment sits in 3 vertices at most, and still commits when the first node that took it stops |
+| Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache |
+| Fetching objects in groups | Consensus, after #35 | A joiner copies 10,000 objects in under 10 seconds at 25 ms of latency |
+
+Without the first two, the relation on the link stays broken. Without the fourth, 100 million objects do not fit in memory.
+
+These relations of §3 hold between values that are not in the code yet. The work that brings the last value of each writes its test.
+
+| Relation | Written by |
+|---|---|
+| A third of the validators filling their vertices does not cost the leader its turn | Consensus, with the wait for the leader (#16) |
+| The wait for the leader covers a quorum, then the farthest validator | Same |
+| The wait for the leader stays under the pace at rest | Same |
+| The common depth stays within the shortest epoch | Same |
+| A full vertex leaves for every peer before a send is cut | Network, with direct sending |
+| History covers the cuts being served, plus the common depth | The forgetting work |
+| A cut can be downloaded before it is dropped | Provable state (#58) |
+| Execution takes at most half a core | Batch 7 |
+
+## Changing a rule on a running network
+
+Approved, and a feature of its own, with its own spec and plan. Until it exists, a network keeps the values it was born with.
+
+## Deployment notes
+
+- Batches 1, 2, 4, 5 and 6 change what a node accepts or the network file: every node of a network moves together, and test networks start again.
+- Breaking for clients: the prices, the unit and the smaller transaction. Breaking for operators: the network file changes in batches 4, 5 and 6, and an older file is refused by name.
