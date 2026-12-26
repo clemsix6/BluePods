@@ -20,13 +20,10 @@ const (
 	// snapshotVersion is the snapshot format version. It changes with every change of
 	// the fields a snapshot carries, so one in another format is rejected outright
 	// rather than decoded against this one.
-	snapshotVersion = 18
+	snapshotVersion = 19
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32
-
-	// txHashSize is the size of a transaction hash in bytes.
-	txHashSize = 32
 )
 
 // keyIterator is the read surface CreateSnapshot needs to collect the objects: prefix
@@ -327,7 +324,7 @@ func sortObjects(objects []objectEntry) {
 }
 
 // computeChecksumWithInfo computes a blake3 checksum over canonical snapshot data.
-// Format: version (4 bytes) + round (8 bytes) + encoded validators + objects + tracker entries + domain entries + total_supply (8 bytes) + coins_total (8 bytes) + issuance_rate_micro (8 bytes) + epoch state + committed transaction hashes
+// Format: version (4 bytes) + round (8 bytes) + encoded validators + objects + tracker entries + domain entries + total_supply (8 bytes) + coins_total (8 bytes) + issuance_rate_micro (8 bytes) + epoch state + committed transactions
 func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry, validators []*consensus.ValidatorInfo, trackerEntries []consensus.ObjectTrackerEntry, domainEntries []state.DomainEntry, totalSupply, coinsTotal, issuanceRateMicro uint64, epochState, committedTxs []byte) [32]byte {
 	hasher := blake3.New()
 
@@ -405,7 +402,7 @@ func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry
 	hasher.Write(buf[:4])
 	hasher.Write(epochState)
 
-	// Write the committed transaction hashes (length-prefixed).
+	// Write the committed transactions (length-prefixed).
 	binary.BigEndian.PutUint64(buf[:], uint64(len(committedTxs)))
 	hasher.Write(buf[:])
 	hasher.Write(committedTxs)
@@ -495,7 +492,7 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 		}
 	}
 
-	committed, err := committedTxRecords(snapshot.CommittedTxsBytes())
+	committed, err := consensus.CommittedTxRecords(snapshot.CommittedTxsBytes())
 	if err != nil {
 		return nil, err
 	}
@@ -505,21 +502,6 @@ func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
 	}
 
 	return snapshot, nil
-}
-
-// committedTxRecords turns a snapshot's concatenated transaction hashes into the
-// records the commit path checks before executing a transaction.
-func committedTxRecords(hashes []byte) ([]storage.KeyValue, error) {
-	if len(hashes)%txHashSize != 0 {
-		return nil, fmt.Errorf("committed transactions: %d bytes is not a whole number of hashes", len(hashes))
-	}
-
-	records := make([]storage.KeyValue, 0, len(hashes)/txHashSize)
-	for ; len(hashes) > 0; hashes = hashes[txHashSize:] {
-		records = append(records, consensus.CommittedTxRecord(consensus.Hash(hashes[:txHashSize])))
-	}
-
-	return records, nil
 }
 
 // verifyChecksum verifies the snapshot's integrity.

@@ -345,14 +345,14 @@ impl<'a> Transaction<'a> {
   pub const VT_POD: ::flatbuffers::VOffsetT = 16;
   pub const VT_FUNCTION_NAME: ::flatbuffers::VOffsetT = 18;
   pub const VT_ARGS: ::flatbuffers::VOffsetT = 20;
-  pub const VT_MAX_CREATE_DOMAINS: ::flatbuffers::VOffsetT = 22;
-  pub const VT_MAX_GAS: ::flatbuffers::VOffsetT = 24;
-  pub const VT_GAS_COIN: ::flatbuffers::VOffsetT = 26;
-  pub const VT_FEE_PAYER: ::flatbuffers::VOffsetT = 28;
-  pub const VT_SPONSOR_SIGNATURE: ::flatbuffers::VOffsetT = 30;
-  pub const VT_VALID_UNTIL: ::flatbuffers::VOffsetT = 32;
-  pub const VT_DELETED_OBJECTS: ::flatbuffers::VOffsetT = 34;
-  pub const VT_OPERATIONS: ::flatbuffers::VOffsetT = 36;
+  pub const VT_MAX_GAS: ::flatbuffers::VOffsetT = 22;
+  pub const VT_GAS_COIN: ::flatbuffers::VOffsetT = 24;
+  pub const VT_FEE_PAYER: ::flatbuffers::VOffsetT = 26;
+  pub const VT_SPONSOR_SIGNATURE: ::flatbuffers::VOffsetT = 28;
+  pub const VT_VALID_UNTIL: ::flatbuffers::VOffsetT = 30;
+  pub const VT_DELETED_OBJECTS: ::flatbuffers::VOffsetT = 32;
+  pub const VT_OPERATIONS: ::flatbuffers::VOffsetT = 34;
+  pub const VT_NONCE: ::flatbuffers::VOffsetT = 36;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -364,6 +364,7 @@ impl<'a> Transaction<'a> {
     args: &'args TransactionArgs<'args>
   ) -> ::flatbuffers::WIPOffset<Transaction<'bldr>> {
     let mut builder = TransactionBuilder::new(_fbb);
+    builder.add_nonce(args.nonce);
     builder.add_valid_until(args.valid_until);
     builder.add_max_gas(args.max_gas);
     if let Some(x) = args.operations { builder.add_operations(x); }
@@ -380,7 +381,6 @@ impl<'a> Transaction<'a> {
     if let Some(x) = args.mutable_refs { builder.add_mutable_refs(x); }
     if let Some(x) = args.read_refs { builder.add_read_refs(x); }
     if let Some(x) = args.hash { builder.add_hash(x); }
-    builder.add_max_create_domains(args.max_create_domains);
     builder.finish()
   }
 
@@ -449,13 +449,6 @@ impl<'a> Transaction<'a> {
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, u8>>>(Transaction::VT_ARGS, None)}
   }
   #[inline]
-  pub fn max_create_domains(&self) -> u16 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<u16>(Transaction::VT_MAX_CREATE_DOMAINS, Some(0)).unwrap()}
-  }
-  #[inline]
   pub fn max_gas(&self) -> u64 {
     // Safety:
     // Created from valid Table for this object
@@ -504,6 +497,13 @@ impl<'a> Transaction<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<DeclaredOp>>>>(Transaction::VT_OPERATIONS, None)}
   }
+  #[inline]
+  pub fn nonce(&self) -> u64 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u64>(Transaction::VT_NONCE, Some(0)).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for Transaction<'_> {
@@ -521,7 +521,6 @@ impl ::flatbuffers::Verifiable for Transaction<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("pod", Self::VT_POD, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("function_name", Self::VT_FUNCTION_NAME, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("args", Self::VT_ARGS, false)?
-     .visit_field::<u16>("max_create_domains", Self::VT_MAX_CREATE_DOMAINS, false)?
      .visit_field::<u64>("max_gas", Self::VT_MAX_GAS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("gas_coin", Self::VT_GAS_COIN, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("fee_payer", Self::VT_FEE_PAYER, false)?
@@ -529,6 +528,7 @@ impl ::flatbuffers::Verifiable for Transaction<'_> {
      .visit_field::<u64>("valid_until", Self::VT_VALID_UNTIL, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("deleted_objects", Self::VT_DELETED_OBJECTS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<DeclaredOp>>>>("operations", Self::VT_OPERATIONS, false)?
+     .visit_field::<u64>("nonce", Self::VT_NONCE, false)?
      .finish();
     Ok(())
   }
@@ -543,7 +543,6 @@ pub struct TransactionArgs<'a> {
     pub pod: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
     pub function_name: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub args: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
-    pub max_create_domains: u16,
     pub max_gas: u64,
     pub gas_coin: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
     pub fee_payer: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
@@ -551,6 +550,7 @@ pub struct TransactionArgs<'a> {
     pub valid_until: u64,
     pub deleted_objects: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
     pub operations: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<DeclaredOp<'a>>>>>,
+    pub nonce: u64,
 }
 impl<'a> Default for TransactionArgs<'a> {
   #[inline]
@@ -565,7 +565,6 @@ impl<'a> Default for TransactionArgs<'a> {
       pod: None,
       function_name: None,
       args: None,
-      max_create_domains: 0,
       max_gas: 0,
       gas_coin: None,
       fee_payer: None,
@@ -573,6 +572,7 @@ impl<'a> Default for TransactionArgs<'a> {
       valid_until: 0,
       deleted_objects: None,
       operations: None,
+      nonce: 0,
     }
   }
 }
@@ -619,10 +619,6 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> TransactionBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Transaction::VT_ARGS, args);
   }
   #[inline]
-  pub fn add_max_create_domains(&mut self, max_create_domains: u16) {
-    self.fbb_.push_slot::<u16>(Transaction::VT_MAX_CREATE_DOMAINS, max_create_domains, 0);
-  }
-  #[inline]
   pub fn add_max_gas(&mut self, max_gas: u64) {
     self.fbb_.push_slot::<u64>(Transaction::VT_MAX_GAS, max_gas, 0);
   }
@@ -651,6 +647,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> TransactionBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Transaction::VT_OPERATIONS, operations);
   }
   #[inline]
+  pub fn add_nonce(&mut self, nonce: u64) {
+    self.fbb_.push_slot::<u64>(Transaction::VT_NONCE, nonce, 0);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> TransactionBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     TransactionBuilder {
@@ -677,7 +677,6 @@ impl ::core::fmt::Debug for Transaction<'_> {
       ds.field("pod", &self.pod());
       ds.field("function_name", &self.function_name());
       ds.field("args", &self.args());
-      ds.field("max_create_domains", &self.max_create_domains());
       ds.field("max_gas", &self.max_gas());
       ds.field("gas_coin", &self.gas_coin());
       ds.field("fee_payer", &self.fee_payer());
@@ -685,6 +684,7 @@ impl ::core::fmt::Debug for Transaction<'_> {
       ds.field("valid_until", &self.valid_until());
       ds.field("deleted_objects", &self.deleted_objects());
       ds.field("operations", &self.operations());
+      ds.field("nonce", &self.nonce());
       ds.finish()
   }
 }
