@@ -14,42 +14,62 @@ import (
 // enough that a scenario which is not about epochs crosses none, or few.
 const defaultEpochLength = 1000
 
-// founderShare is how much of the initial mint a founder has bonded: one part in this
-// many. The rest is its starting coin.
-const founderShare = 10
+const (
+	// networkSupply is the whole supply of a cluster's network, stakes and coins
+	// together, whatever the number of founders.
+	networkSupply uint64 = 1_000_000_000_000
 
-// ownerCoin is the starting coin of the founder's owner key, taken out of the reserve.
-// It is what the founder's rewards land on.
-const ownerCoin = 1_000_000
+	// stakedShare is how much of the supply the founders have at stake: one part in this
+	// many, which they share equally.
+	stakedShare = 2
 
-// writeNetwork gives founder its key and writes at path the network file it starts from,
-// with that node for only founder. The reserve is the coin of its node key, which the
-// faucet draws from, and its stake belongs to an owner key of its own.
-func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts) error {
-	stake := o.initialMint / founderShare
-	entry, err := newFounderEntry(founder, stake)
-	if err != nil {
-		return err
-	}
+	// smallCoin is a starting coin that only has to exist, on an owner key for the
+	// rewards to land on, or to pay fees, on a node key.
+	smallCoin uint64 = 1_000_000
+)
 
-	data, err := json.Marshal(genesis.Network{
+// writeNetwork gives every founder its key and writes at path the network file that
+// names them all, with equal stakes. Each founder has two starting coins: one on its node
+// key, and one on an owner key of its own, which its stake and rewards belong to. What
+// the supply has left is the reserve the faucet draws from, on the node key of the first.
+func writeNetwork(path string, founders []*Node, systemPod [32]byte, o clusterOpts) error {
+	network := genesis.Network{
 		Name:        "harness",
 		BornAt:      uint64(time.Now().UnixMilli()),
 		SystemPod:   systemPod,
 		EpochLength: o.epochLength,
 		MaxChurn:    o.maxChurn,
-		Founders:    []genesis.Founder{entry},
-		Coins: []genesis.Coin{
-			{Owner: entry.Key, Amount: o.initialMint - stake - ownerCoin},
-			{Owner: entry.Owner, Amount: ownerCoin},
-		},
-	})
+	}
+
+	stake := networkSupply / stakedShare / uint64(len(founders))
+	reserve := networkSupply
+
+	for _, n := range founders {
+		entry, err := newFounderEntry(n, stake)
+		if err != nil {
+			return fmt.Errorf("founder %d:\n%w", n.Index, err)
+		}
+
+		network.Founders = append(network.Founders, entry)
+		network.Coins = append(network.Coins,
+			genesis.Coin{Owner: entry.Key, Amount: smallCoin},
+			genesis.Coin{Owner: entry.Owner, Amount: smallCoin})
+		reserve -= stake + 2*smallCoin
+	}
+	network.Coins[0].Amount += reserve
+
+	return saveNetwork(path, network)
+}
+
+// saveNetwork writes the network file at path. A setting the format does not allow is
+// refused here, so that the test that asked for it is told, and not the log of a node that
+// would not start.
+func saveNetwork(path string, network genesis.Network) error {
+	data, err := json.Marshal(network)
 	if err != nil {
 		return fmt.Errorf("encode network file:\n%w", err)
 	}
 
-	// Refused here, a setting the format does not allow is told to the test that asked for
-	// it, and not left in the log of a node that would not start.
 	if _, err := genesis.ParseNetwork(data); err != nil {
 		return fmt.Errorf("network file of the cluster:\n%w", err)
 	}

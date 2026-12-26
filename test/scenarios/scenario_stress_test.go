@@ -54,7 +54,7 @@ func TestScenarioStress(t *testing.T) {
 // testConcurrentTraffic funds stressWallets wallets sequentially (faucets
 // contend on the reserve coin, so funding is not racy), then drives
 // stressSplitsPerWallet sequential splits per wallet concurrently, each
-// awaited to a successful commit on the founder, while at least one epoch
+// awaited to a successful commit on node 0, while at least one epoch
 // boundary rolls past.
 func testConcurrentTraffic(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
 	t.Helper()

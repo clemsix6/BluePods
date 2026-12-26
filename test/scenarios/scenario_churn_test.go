@@ -11,11 +11,8 @@ import (
 )
 
 const (
-	// churnBaseSize is the initial cluster size: a founder plus exactly one
-	// non-founder validator. One non-founder keeps the base cluster's own
-	// genesis registration at exactly churnMaxChurn additions for the first
-	// boundary, so it is admitted whole rather than itself contending with
-	// the churn cap (see newChurnCluster).
+	// churnBaseSize is the initial cluster size: founders, who hold their seats from
+	// the first epoch and take none of the cap.
 	churnBaseSize = 2
 
 	// churnEpochLength makes boundaries land roughly every 20-30s (matching
@@ -41,25 +38,17 @@ const (
 // validators into the frozen epoch-holder set per boundary, deferring the
 // rest rather than admitting every pending registration at once.
 //
-// The base cluster is 2 nodes (founder plus one non-founder) built with
-// WithoutStakeSetup: a bigger default cluster's own non-founder registrations
-// would themselves contend with maxChurn=1 during genesis (every
-// registration, genesis included, feeds the same churn-tracked
-// epochAdditions list), which can strand the initial set for boundaries
-// before any scenario-spawned node is even involved. One non-founder keeps
-// that base registration exactly at the cap, so the scenario's own spawns are
-// the only thing churn limiting is observed acting on.
-//
-// Teardown's supply-identity check holds on every node: the four non-founder
-// registrations (the base non-founder plus the three spawned nodes) each
-// stamp a zero deposit instead of an unpaid 1000, so the identity is exact
-// rather than off by +4000. Both in-scenario subtests are green.
+// The base cluster is made of founders, whom no boundary admits: the scenario's own
+// spawns are the only thing churn limiting is observed acting on.
 func TestScenarioChurn(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
 	}
 
-	c := newChurnCluster(t)
+	c := harness.NewCluster(t, churnBaseSize,
+		harness.WithMaxChurn(churnMaxChurn),
+		harness.WithEpochLength(churnEpochLength),
+	)
 	node0 := c.Node(0)
 	cli := c.Client(0)
 
@@ -84,28 +73,6 @@ func TestScenarioChurn(t *testing.T) {
 			requireRegistered(t, node0, n)
 		}
 	})
-}
-
-// newChurnCluster starts the base cluster and waits out the first epoch
-// boundary, so the non-founder's own genesis registration (one addition,
-// exactly at churnMaxChurn) is admitted before any scenario-spawned node
-// registers.
-func newChurnCluster(t *testing.T) *harness.Cluster {
-	t.Helper()
-
-	c := harness.NewCluster(t, churnBaseSize,
-		harness.WithoutStakeSetup(),
-		harness.WithMaxChurn(churnMaxChurn),
-		harness.WithEpochLength(churnEpochLength),
-	)
-
-	ev := waitChurnBoundary(t, c.Node(0))
-	if got := len(attrStrings(ev.Attrs["added"])); got > churnMaxChurn {
-		t.Fatalf("base cluster's own boundary: added %d exceeds maxChurn %d: %v",
-			got, churnMaxChurn, ev.Attrs["added"])
-	}
-
-	return c
 }
 
 // requireSoleAddition waits for the next boundary after spawning n and
@@ -141,16 +108,15 @@ func requireEveryBoundaryCapped(t *testing.T, node0 *harness.Node) {
 }
 
 // requireSpreadAcrossBoundaries asserts node0 needed at least one boundary
-// per spawned node (plus the base cluster's own) to fully admit the churned
-// additions, confirming growth was actually spread out rather than
-// (incorrectly) admitted all at once.
+// per spawned node to fully admit the churned additions, confirming growth was
+// actually spread out rather than (incorrectly) admitted all at once.
 func requireSpreadAcrossBoundaries(t *testing.T, node0 *harness.Node) {
 	t.Helper()
 
 	boundaries := len(node0.Journal().Events("epoch.transitioned"))
-	if boundaries < churnSpawnCount+1 {
-		t.Fatalf("only %d epoch boundaries elapsed, want at least %d (one per spawn plus the base cluster's own): "+
-			"churn cap did not spread admissions", boundaries, churnSpawnCount+1)
+	if boundaries < churnSpawnCount {
+		t.Fatalf("only %d epoch boundaries elapsed, want at least %d (one per spawn): "+
+			"churn cap did not spread admissions", boundaries, churnSpawnCount)
 	}
 }
 

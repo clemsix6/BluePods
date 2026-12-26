@@ -24,9 +24,9 @@ const wrongCheckpointEpoch = 0
 
 // TestScenarioJoining starts a 5-node cluster and grows it: one spawned
 // node, then a batch of two more. Each newcomer must sync (sync.completed),
-// self-register (epoch.validator.registered observed by the founder), and
+// self-register (epoch.validator.registered observed by node 0), and
 // join replication (a transaction submitted after the joins commits on every
-// node, newcomers included). The founder's status must count all 8. A
+// node, newcomers included). Node 0's status must count all 8. A
 // transaction committed before the joins and sent again after them must be a
 // duplicate for the newcomers too, though they never executed it: they learn of it
 // from their snapshot, and would otherwise execute it alone and fork. It also
@@ -159,8 +159,7 @@ func requireIndexAnchorMatches(t *testing.T, c *harness.Cluster, founder, joined
 // matches nothing) and asserts the fail-closed gate refuses it: the node
 // records node.stopping reason=sync_unverified, never sync.completed, and
 // exits on its own without ever joining the convergence set — so the rest of
-// the cluster's alive count is unaffected and WithoutInvariants is not
-// needed for this scenario.
+// the cluster's alive count is unaffected.
 func testWrongCheckpointRefused(t *testing.T, c *harness.Cluster) {
 	t.Helper()
 
@@ -187,13 +186,12 @@ func testWrongCheckpointRefused(t *testing.T, c *harness.Cluster) {
 		t.Fatalf("the cluster's alive set changed after a refused join: had %d, now %d", before, got)
 	}
 
-	testRefusedJoinRestartRetakesGate(t, c, refused)
+	testRefusedJoinRestartRetakesGate(t, refused)
 }
 
 // testRefusedJoinRestartRetakesGate restarts the node the gate just refused,
 // same data directory, same wrong checkpoint it was spawned with (Restart
-// reuses the last stored args unless SetTrustCheckpoint changes them). That
-// directory holds a cursor and a live validator set from the snapshot
+// reuses the last stored args). That directory holds a cursor and a live validator set from the snapshot
 // performSync already applied — the residue a refused join always leaves
 // behind, since the sync path writes the applied state and runs the commit
 // loop over it BEFORE verifySyncedState decides anything (see
@@ -202,23 +200,12 @@ func testWrongCheckpointRefused(t *testing.T, c *harness.Cluster) {
 // not: the restart takes the SAME gate again (node.stopping
 // reason=sync_unverified, no sync.completed), and the directory must never
 // resume — zero node.resumed events, across either generation.
-func testRefusedJoinRestartRetakesGate(t *testing.T, c *harness.Cluster, refused *harness.Node) {
+func testRefusedJoinRestartRetakesGate(t *testing.T, refused *harness.Node) {
 	t.Helper()
-
-	var source *harness.Node
-	for _, n := range c.Alive() {
-		if n.Index != refused.Index {
-			source = n
-			break
-		}
-	}
-	if source == nil {
-		t.Fatalf("no alive node left to restart the refused node against")
-	}
 
 	newSegment := inSegmentAfter(refused)
 
-	requireNoErr(t, refused.Restart(source.QUICAddr))
+	requireNoErr(t, refused.Restart())
 
 	ctx := stepCtx(t)
 
@@ -260,7 +247,7 @@ func waitProcessExited(ctx context.Context, t *testing.T, n *harness.Node) {
 	}
 }
 
-// requireRegistered asserts the founder observed the spawned node's
+// requireRegistered asserts node0 observed the spawned node's
 // self-registration as a committed epoch.validator.registered event.
 func requireRegistered(t *testing.T, node0, spawned *harness.Node) {
 	t.Helper()
@@ -273,7 +260,7 @@ func requireRegistered(t *testing.T, node0, spawned *harness.Node) {
 	requireNoErr(t, err)
 }
 
-// waitValidatorCount polls the founder's status until it reports want
+// waitValidatorCount polls cli's node status until it reports want
 // validators, bounded.
 func waitValidatorCount(t *testing.T, cli *client.Client, want int) {
 	t.Helper()

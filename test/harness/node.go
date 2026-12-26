@@ -22,26 +22,24 @@ const stopTimeout = 15 * time.Second
 // ulimitBlock is the unit POSIX gives the shell's file size limit, in bytes.
 const ulimitBlock = 512
 
-// NodeArgs configures a node process launch. A node with no BootstrapAddr is the founder
-// of the cluster's network file and starts from it; any other syncs from that address,
-// verifying its join against TrustCheckpoint, or against the founder without one. The
-// rest is cluster-wide tuning, unchanged across a node's restarts.
+// NodeArgs configures a node process launch, unchanged across a node's restarts. A
+// founder needs no BootstrapAddr: it starts from the network file. Any other node syncs
+// from that address, verifying its join against TrustCheckpoint, or against the founders
+// without one.
 type NodeArgs struct {
 	Network         string // Network is the path of the network file every node of the cluster is given
-	BootstrapAddr   string // BootstrapAddr is the alive node this one syncs from and registers against (empty = the founder)
 	SystemPod       string // SystemPod is the path to the system pod WASM
-	SyncBuffer      int    // SyncBuffer is the sync buffer in seconds (0 = node default)
-	GossipFanout    int    // GossipFanout is peers per vertex gossip (0 = node default)
-	TrustCheckpoint string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against (empty = the founder judges)
+	BootstrapAddr   string // BootstrapAddr is the alive node this one syncs from and registers against (empty = none)
+	TrustCheckpoint string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against (empty = the founders judge)
 	Listener        bool   // Listener starts a node that follows the network without registering or producing
 }
 
-// Node is one managed node process: its identity (data directory, key, QUIC
-// address) is fixed at construction and survives Stop/Kill/Restart, so a
-// restarted node resumes the same identity over the same data.
+// Node is one managed node process: its identity (key, QUIC address) is fixed at
+// construction and survives Stop/Kill/Restart, and so does its data directory, unless the
+// cluster has it lose its disk.
 type Node struct {
 	Index    int    // Index is the node's position in the cluster
-	Dir      string // Dir is the node's data directory
+	Dir      string // Dir is the node's data directory, which its logs go to as well
 	KeyPath  string // KeyPath is the Ed25519 key file
 	QUICAddr string // QUICAddr is the node's listen address
 
@@ -49,8 +47,7 @@ type Node struct {
 
 	mu        sync.Mutex    // mu guards every field below
 	fileLimit int           // fileLimit caps the size of the files the next process writes, in bytes (0 = none)
-	args      NodeArgs      // args is the last NodeArgs passed to Start, reused (role-adjusted) by Restart
-	bootstrap bool          // bootstrap records whether THIS node is the cluster's bootstrap identity
+	args      NodeArgs      // args is the last NodeArgs passed to Start, reused by Restart
 	cmd       *exec.Cmd     // cmd is the current live process, nil before the first Start
 	alive     bool          // alive is true between a successful Start and the process exiting
 	exitErr   error         // exitErr is the last process exit error, if any
@@ -79,12 +76,10 @@ func newNode(index int, dir, binaryPath, quicAddr string) (*Node, error) {
 }
 
 // Start spawns the node process with args and wires the stdout pump into the
-// journal. It stores args (role-adjusted by future Restart calls) and
-// records whether this is the cluster's bootstrap identity.
+// journal. It stores args for the restarts to come.
 func (n *Node) Start(args NodeArgs) error {
 	n.mu.Lock()
 	n.args = args
-	n.bootstrap = args.BootstrapAddr == ""
 	prevStdout, prevStderr := n.stdoutLog, n.stderrLog
 	n.mu.Unlock()
 
@@ -190,12 +185,6 @@ func (n *Node) buildArgs(args NodeArgs) []string {
 		"--faucet",
 	}
 
-	if args.SyncBuffer > 0 {
-		out = append(out, "--sync-buffer", strconv.Itoa(args.SyncBuffer))
-	}
-	if args.GossipFanout > 0 {
-		out = append(out, "--gossip-fanout", strconv.Itoa(args.GossipFanout))
-	}
 	if args.BootstrapAddr != "" {
 		out = append(out, "--bootstrap-addr", args.BootstrapAddr)
 	}
@@ -209,17 +198,12 @@ func (n *Node) buildArgs(args NodeArgs) []string {
 	return out
 }
 
-// SetTrustCheckpoint pins the checkpoint this node's NEXT start verifies its
-// join against, replacing whatever it started with. The cluster sets it before
-// restarting any node handed an upstream, because only the node's own data
-// directory decides whether it will be needed: a restart over adopted state
-// resumes and leaves it unused, while a directory holding nothing joins and is
-// judged against it.
-func (n *Node) SetTrustCheckpoint(checkpoint string) {
+// setArgs replaces the arguments of this node's next start.
+func (n *Node) setArgs(args NodeArgs) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	n.args.TrustCheckpoint = checkpoint
+	n.args = args
 }
 
 // pumpStdout reads complete lines from the process's stdout, appending every
@@ -333,40 +317,20 @@ func (n *Node) WaitExit(ctx context.Context) (int, error) {
 	}
 }
 
-// Restart starts the same node again: same key, data directory and port,
-// opening a new journal segment first. The founder restarts with no upstream;
-// every other node restarts with --bootstrap-addr=syncFrom (an alive node, not
-// necessarily the one it first synced from).
-func (n *Node) Restart(syncFrom string) error {
+// Restart starts the same node again, with the same key, port and arguments, opening a
+// new journal segment first. The node must be stopped.
+func (n *Node) Restart() error {
 	n.mu.Lock()
 	args := n.args
-	bootstrap := n.bootstrap
 	n.mu.Unlock()
-
-	args.BootstrapAddr = syncFrom
-	if bootstrap {
-		args.BootstrapAddr = ""
-	}
 
 	n.journal.NewSegment()
 
 	return n.Start(args)
 }
 
-// isBootstrap reports whether this node is the cluster's bootstrap identity,
-// the founder the others synced from. It restarts with no upstream.
-func (n *Node) isBootstrap() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	return n.bootstrap
-}
-
-// trustCheckpointArg returns the checkpoint value this node last started (or
-// restarted) with, guarded by n.mu like every other read of args: the pump
-// and awaitExit goroutines never touch args, but SetTrustCheckpoint and
-// Restart do, from the test goroutine, so an unguarded read races them under
-// -race.
+// trustCheckpointArg returns the checkpoint value this node last started with, guarded
+// by n.mu like every other read of args.
 func (n *Node) trustCheckpointArg() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()

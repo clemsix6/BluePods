@@ -16,26 +16,12 @@ const (
 	// quorum test 3*capped_sum >= 2*total gives a 4-side quorum (12 >= 10)
 	// and denies quorum to both a 1-side isolate (3 >= 10 false) and either
 	// side of a 3|2 split (9 >= 10 and 6 >= 10, both false), regardless of
-	// which side holds the founder.
+	// which side holds which node.
 	partitionScenarioSize = 5
 
-	// partitionEpochLength must keep epoch 0 open LONGER than the harness's
-	// sequential founder bootstrap takes to commit; that is the whole point of
-	// the value, not speed. A partition only halts a quorum-starved side once
-	// the strict BFT regime is latched, and that latch is evaluated only during
-	// epoch 0: refreezeGenesisRegime (internal/consensus/regime.go) fires it the
-	// round all founding registrations have committed. The harness commits its
-	// five founder registrations one after another, landing around rounds
-	// 0/24/50/76/100. If epoch 0 closes before the fifth commits, the latch
-	// never arms and consensus stays in the RELAXED single-supporter regime,
-	// where a partition halts no side at all: each side certifies its own
-	// disjoint rounds alone, no committed round ever plateaus, and every
-	// requirePlateau below is doomed. (That relaxed-regime gap, the node's
-	// inability to wedge a partitioned side, is tracked in issue #8.) At 150 all
-	// five registrations commit inside epoch 0, the latch arms near round 100,
-	// and boundary 1 at round 150 hands the equal-stake arithmetic above to
-	// every sub-scenario, each of which waits out that boundary before it
-	// partitions.
+	// partitionEpochLength keeps boundaries rare, so that only the sub-scenario that
+	// waits for one lives through it for certain. Every node is a founder with an equal
+	// stake, so the arithmetic above holds from the first round.
 	partitionEpochLength = 150
 
 	// plateauWindow bounds how long a quorum-starved side is watched for its
@@ -69,26 +55,11 @@ func TestScenarioPartition(t *testing.T) {
 	t.Run("flapping_partitions", testFlappingPartitions)
 }
 
-// newPartitionCluster starts an equal-stake 5-node cluster and waits until
-// EVERY node has crossed the first epoch boundary, so the epoch snapshot
-// governing quorum carries the equal bonded stakes rather than the
-// founder-heavy genesis freeze (see partitionEpochLength).
+// newPartitionCluster starts the equal-stake cluster every sub-scenario cuts in two.
 func newPartitionCluster(t *testing.T) *harness.Cluster {
 	t.Helper()
 
-	c := harness.NewCluster(t, partitionScenarioSize, harness.WithEpochLength(partitionEpochLength))
-
-	// Boundary 1 now lands at round 150, so wait it out on the epoch-boundary
-	// timeout the epoch scenarios use, not the tighter per-step budget.
-	ctx, cancel := context.WithTimeout(context.Background(), epochsBoundaryTimeout)
-	defer cancel()
-
-	if err := c.WaitAll(ctx, "epoch.transitioned", harness.AttrGE("epoch", 1)); err != nil {
-		c.Dump(t)
-		t.Fatalf("cluster never crossed the first epoch boundary: %v", err)
-	}
-
-	return c
+	return harness.NewCluster(t, partitionScenarioSize, harness.WithEpochLength(partitionEpochLength))
 }
 
 // testMinorityPartition isolates one node (4|1): the 4-side keeps emitting

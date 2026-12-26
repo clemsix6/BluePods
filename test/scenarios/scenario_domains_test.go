@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"BluePods/internal/consensus"
+	"BluePods/internal/genesis"
 	"BluePods/pkg/client"
 	"BluePods/test/harness"
 )
@@ -14,10 +16,9 @@ const (
 	// domainsScenarioSize is the validator count for TestScenarioDomains.
 	domainsScenarioSize = 5
 
-	// domainsEpochLength makes boundaries land quickly enough that the
-	// scenario can reach a domain's expiry sweep (its registered term plus
-	// the protocol's grace window plus one boundary) within its budget.
-	domainsEpochLength = 20
+	// domainsEpochLength is the shortest a network may have, so that the scenario
+	// reaches a domain's expiry sweep soonest.
+	domainsEpochLength = genesis.MinEpochLength
 
 	// domainsShortTerm is the rental term, in epochs, for the name this
 	// scenario lets expire: the minimum lease, so its sweep is reachable
@@ -29,11 +30,18 @@ const (
 	// expiry subtest crosses.
 	domainsLongTerm uint32 = 100
 
-	// domainsExpiryTimeout bounds the wait for the expiring name's sweep: the
-	// protocol's default grace window (8 epochs) past its registered term
-	// (1 epoch), plus one boundary, at domainsEpochLength rounds each.
-	domainsExpiryTimeout = 6 * time.Minute
+	// domainsRoundAllowance is the time each round of the wait for a sweep is given,
+	// several times what a round takes when nothing is wrong.
+	domainsRoundAllowance = 1500 * time.Millisecond
 )
+
+// domainsSweepTimeout bounds the wait for the sweep of a name leased for term epochs: its
+// term, the grace window of the protocol, and the boundary that sweeps.
+func domainsSweepTimeout(term uint32) time.Duration {
+	epochs := uint64(term) + consensus.DefaultFeeParams().GraceEpochs + 1
+
+	return time.Duration(epochs*domainsEpochLength) * domainsRoundAllowance
+}
 
 // TestScenarioDomains drives a 5-node cluster through the domain-name
 // lifecycle: registration and resolution from a different node, first-come-
@@ -45,10 +53,9 @@ const (
 // on every node, with the name no longer resolving anywhere afterward.
 //
 // The name this scenario lets expire is registered FIRST, before any other
-// subtest, so its ~10-epoch clock (1 registered term + 8 grace epochs + 1
-// boundary) runs in the background while the rest of the scenario's real
-// wall-clock time elapses, and the final subtest waits out only what
-// remains.
+// subtest, so its clock (see domainsSweepTimeout) runs in the background while
+// the rest of the scenario's real wall-clock time elapses, and the final
+// subtest waits out only what remains.
 func TestScenarioDomains(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -290,7 +297,7 @@ func testTransferHandsTheName(t *testing.T, c *harness.Cluster, cli *client.Clie
 func testExpirySweep(t *testing.T, c *harness.Cluster, name string) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), domainsExpiryTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), domainsSweepTimeout(domainsShortTerm))
 	defer cancel()
 
 	var zeroHash [32]byte

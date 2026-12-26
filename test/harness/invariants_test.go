@@ -181,29 +181,13 @@ func TestCheckSupplyFlagsOffByOne(t *testing.T) {
 }
 
 // TestClusterPassesInvariantsAfterTraffic drives real faucet traffic through
-// a single-node cluster and lets teardown's automatic CheckInvariants run
+// a cluster and lets teardown's automatic CheckInvariants run
 // the full suite (schema drift, convergence, zero rollback, supply) against
-// it end to end: a real Fingerprint QUIC round trip, a real convergence
+// it end to end: real Fingerprint QUIC round trips, a real convergence
 // sweep, real consensus.anchor.committed events, and real supply terms from
 // genesis-seeded state.
-//
-// This deliberately stays single-node. A 2+ validator cluster hits a
-// reproducible, pre-existing project bug (not a harness defect — confirmed
-// by direct byte-level inspection of the diverging state and reported
-// separately) where cross-node fingerprints never converge: registering a
-// second validator leaves the nodes' epochAdditions bookkeeping asymmetric
-// until the first epoch transition (from cmd/node's "optimistic self-add"
-// racing the commit-time replay of the same registration), and once an
-// epoch transition does happen, the founder's reward coin — which doubles
-// as the genesis reserve coin — ends up with a node-dependent balance,
-// consistent with reward distribution being sensitive to validator
-// insertion order. Single-node avoids both: there is only one node to
-// (trivially) agree with itself, still meaningfully exercising every step
-// of the checker against a live process. Multi-node convergence is
-// exercised by cluster_test.go's TestClusterBasics with WithoutInvariants,
-// pending a project-side fix.
 func TestClusterPassesInvariantsAfterTraffic(t *testing.T) {
-	c := NewCluster(t, 1)
+	c := NewCluster(t, 3)
 
 	w := client.NewWallet()
 	cli := c.Client(0)

@@ -158,7 +158,7 @@ type syncSource struct {
 	root     [32]byte        // root is the live node's combined index root over that state
 }
 
-// syncSnapshotFromLiveNode runs a bootstrap node through a short history —
+// syncSnapshotFromLiveNode runs a founder through a short history —
 // genesis seeded, rounds decided by the real commit loop, then further
 // committed activity (one tracked object and three registered domain leases) —
 // and returns the snapshot a joining node would be served from it, together
@@ -401,7 +401,7 @@ func TestInitSyncedConsensus_DomainOwnerMutationChangesRoot(t *testing.T) {
 }
 
 // TestInitIndex_FreshBootBuildsNonEmptyRoot is a smoke test: it checks that a
-// bootstrap node's index manager is wired and carries a non-empty root after
+// founder's index manager is wired and carries a non-empty root after
 // genesis seeding, on an ordinary (non-restart) boot. CombinedRoot is never
 // the zero value once any tree has a leaf, so this cannot fail on the
 // genesis-coin feed specifically reaching the index — that property (the

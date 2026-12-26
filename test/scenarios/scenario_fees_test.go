@@ -22,10 +22,8 @@ import (
 //
 // The execution_error step's before/after Fingerprint delta holds, because a
 // failed created-object transaction pools its already-debited storage
-// portion into the epoch fee pool instead of dropping it. The underfunded
-// step's per-node supply identity also holds: the four non-founder
-// registrations stamp a zero deposit rather than inflating it, and the
-// execution_error step pools its storage fee rather than deflating it.
+// portion into the epoch fee pool instead of dropping it. So does the
+// per-node supply identity the underfunded step checks after it.
 func TestScenarioFees(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -176,9 +174,8 @@ func testSplitExceedsBalance(t *testing.T, c *harness.Cluster, cli *client.Clien
 // split, and asserts the typed fee_rejected verdict on every node, the
 // partial (covered=false) deduction event, and the supply identity on every
 // node afterwards: the drained unit must enter the epoch pool instead of
-// vanishing. The identity holds: the four non-founder registrations stamp a
-// zero deposit rather than inflating it, and the execution_error step just
-// before this one pools its storage fee rather than deflating it.
+// vanishing. The execution_error step just before this one pools its storage
+// fee as well.
 func testUnderfundedGasCoin(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
 	t.Helper()
 
