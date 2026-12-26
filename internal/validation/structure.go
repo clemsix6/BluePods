@@ -121,10 +121,6 @@ func (v *verifier) checkTable(pos uint64, shape *tableShape) error {
 			continue
 		}
 
-		if at < offsetSize || at+f.inlineSize() > t.size {
-			return fmt.Errorf("%s.%s lies outside its table", shape.name, f.name)
-		}
-
 		if err := v.checkField(t.pos+at, f); err != nil {
 			return fmt.Errorf("%s.%s: %w", shape.name, f.name, err)
 		}
@@ -136,11 +132,14 @@ func (v *verifier) checkTable(pos uint64, shape *tableShape) error {
 // openedTable is a table whose own bytes and vtable are known to be readable.
 type openedTable struct {
 	pos   uint64 // pos is where the table starts
-	size  uint64 // size is how many bytes it occupies
 	slots []byte // slots are the vtable's entries, one per field it describes
 }
 
 // openTable checks the bytes of the table at pos and of the vtable it names.
+//
+// How far the table extends is measured from its fields. The size its vtable declares
+// proves nothing: the Go builder gives one vtable to all the tables whose fields are at
+// the same places, even when the last field is wider in one than in another.
 func (v *verifier) openTable(pos uint64, shape *tableShape) (openedTable, error) {
 	vtable, err := v.vtableOf(pos)
 	if err != nil {
@@ -152,12 +151,23 @@ func (v *verifier) openTable(pos uint64, shape *tableShape) (openedTable, error)
 		return openedTable{}, fmt.Errorf("%d fields described, the schema has %d", count, len(shape.fields))
 	}
 
-	size := uint64(binary.LittleEndian.Uint16(vtable[slotSize:]))
-	if size < offsetSize {
-		return openedTable{}, fmt.Errorf("table of %d bytes", size)
+	t := openedTable{pos: pos, slots: slots}
+	size := uint64(offsetSize)
+
+	for i := range shape.fields {
+		at, present := t.locate(i)
+		if !present {
+			continue
+		}
+
+		if at < offsetSize {
+			return openedTable{}, fmt.Errorf("%s is stored over the table's header", shape.fields[i].name)
+		}
+
+		size = max(size, at+shape.fields[i].inlineSize())
 	}
 
-	return openedTable{pos: pos, size: size, slots: slots}, v.claim(pos, size)
+	return t, v.claim(pos, size)
 }
 
 // vtableOf returns the bytes of the vtable named by the table at pos.
