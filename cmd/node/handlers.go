@@ -12,7 +12,6 @@ import (
 	"BluePods/internal/events"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
-	"BluePods/internal/types"
 )
 
 // setupMessageHandlers configures network message handlers.
@@ -75,12 +74,7 @@ func (n *Node) ingestGossipedTx(body, tagged []byte) {
 // vertex whose anchored index root this node disproved is stored and served on
 // request but comes back false here, so this node never amplifies it.
 func (n *Node) handleVertexMessage(peer *network.Peer, data []byte) {
-	v := types.GetRootAsVertex(data, 0)
-	logger.Debug("received vertex",
-		"round", v.Round(),
-		"producer", hex.EncodeToString(v.ProducerBytes()[:8]),
-		"from", peer.Address(),
-	)
+	logger.Debug("received vertex", "from", peer.Address(), "bytes", len(data))
 
 	if n.dag.AddVertex(data) {
 		n.relayVertex(data)

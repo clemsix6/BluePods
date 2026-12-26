@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -170,27 +171,19 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 }
 
 // innerTx returns an ATX body's nested transaction once it is structurally
-// sound and its shape passes the network-wide gate. It recovers from the panic
-// FlatBuffers raises on malformed bytes, so every path handing it untrusted
-// bytes — a client submission, a gossiped body — is covered. reason names
+// sound and its shape passes the network-wide gate. The whole ATX is checked, its
+// objects and proofs included, so every path handing it untrusted bytes — a client
+// submission, a gossiped body — is covered. reason names
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
 // ValidateShape refusal — so every seam calling innerTx labels the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			tx, reason, err = nil, "invalid_submission", fmt.Errorf("malformed attested transaction")
-		}
-	}()
-
-	parsed := types.GetRootAsAttestedTransaction(body, 0)
-
-	tx = parsed.Transaction(nil)
-	if tx == nil {
-		return nil, "invalid_submission", fmt.Errorf("attested transaction missing transaction")
+	if err := validation.VerifyAttestedTx(body); err != nil {
+		return nil, "invalid_submission", err
 	}
 
+	tx = types.GetRootAsAttestedTransaction(body, 0).Transaction(nil)
 	if len(tx.HashBytes()) != 32 {
 		return nil, "invalid_submission", fmt.Errorf("attested transaction has invalid hash")
 	}
@@ -374,12 +367,22 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 			continue
 		}
 
-		if obj := n.requestObjectFrom(holder, reqBytes); obj != nil {
+		if obj := n.requestObjectFrom(holder, reqBytes); isObject(obj, id) {
 			return obj
 		}
 	}
 
 	return nil
+}
+
+// isObject reports whether data is a well-formed object with the given ID. A holder's
+// answer is bytes from outside: it may be malformed, or be another object.
+func isObject(data []byte, id [32]byte) bool {
+	if err := validation.VerifyObject(data); err != nil {
+		return false
+	}
+
+	return bytes.Equal(types.GetRootAsObject(data, 0).IdBytes(), id[:])
 }
 
 // buildHolderObjectRequest builds the inter-node GetObject request sent to a
