@@ -28,12 +28,16 @@ const (
 	// not would otherwise gather all that is gossiped until each send times out.
 	maxPendingSends = 1024
 
-	// uniStreamReadTimeout bounds how long handleUniStream waits for a gossip
-	// message to finish arriving. Gossip messages are small, so a peer that
-	// keeps up finishes in microseconds; the bound is only ever reached by a
-	// peer that opened a stream and then stopped writing, and it exists so that
-	// goroutine and stream slot are freed rather than parked on it forever.
-	uniStreamReadTimeout = 30 * time.Second
+	// defaultMessageTimeout bounds how long a gossip message or a request may take
+	// to finish arriving. Both are small, so a peer that keeps up finishes in
+	// microseconds; the bound is only ever reached by a peer that opened a stream
+	// and then stopped writing, and it exists so that the goroutine, the stream slot
+	// and the memory are freed rather than parked on it forever.
+	defaultMessageTimeout = 30 * time.Second
+
+	// responseTimeout bounds how long a peer may take to read a response. It covers
+	// the longest one a node asks for, a whole snapshot.
+	responseTimeout = 2 * time.Minute
 
 	// streamAbortCode is the QUIC application error code used to abandon one
 	// direction of a stream: CancelWrite (RESET_STREAM) on a send that timed out,
@@ -56,6 +60,7 @@ type Peer struct {
 	closed    atomic.Bool       // closed indicates if the peer is closed
 	sendSlot  chan struct{}     // sendSlot serialises Send, one holder at a time, acquired under the send deadline
 	pending   atomic.Int64      // pending counts the messages sendLater has not finished with
+	held      atomic.Int64      // held is the memory the messages of a validator hold while they arrive and are handled
 }
 
 // PublicKey returns the remote node's ed25519 public key.
@@ -145,7 +150,12 @@ func (p *Peer) Send(data []byte) error {
 // sendLater sends a message without making the caller wait. The message is dropped when
 // too many are already waiting for this peer, as it is when a send times out.
 func (p *Peer) sendLater(data []byte) {
-	if p.pending.Add(1) > maxPendingSends {
+	limit := int64(maxPendingSends)
+	if !p.node.isValidator(p.publicKey) {
+		limit = maxGuestPendingSends
+	}
+
+	if p.pending.Add(1) > limit {
 		p.pending.Add(-1)
 		return
 	}
@@ -283,25 +293,27 @@ func (p *Peer) handleBidiStream(stream *quic.Stream) {
 		return
 	}
 
-	// Read request
-	data, err := readMessage(stream)
+	stream.SetReadDeadline(time.Now().Add(p.node.messageTimeout))
+
+	data, release, err := p.readRequest(stream)
 	if err != nil {
+		logger.Debug("request abandoned", "peer", p.address, "reason", err)
 		return
 	}
+	defer release()
 
-	// Call handler
 	response, err := p.node.callOnRequest(p, data)
 	if err != nil {
 		return
 	}
 
-	// Write response
+	stream.SetWriteDeadline(time.Now().Add(responseTimeout))
 	writeMessage(stream, response)
 }
 
 // handleUniStream reads a message from a unidirectional stream.
 //
-// The read is bounded by uniStreamReadTimeout: without a deadline, a peer that
+// The read is bounded by the message timeout: without a deadline, a peer that
 // opens a stream and then never finishes writing parks this goroutine and its
 // maxIncomingUniStreams slot forever.
 //
@@ -310,14 +322,15 @@ func (p *Peer) handleBidiStream(stream *quic.Stream) {
 // so nothing here ever reads that end when it arrives after the last byte. Left
 // open, such streams use up the connection's budget and its gossip stops.
 func (p *Peer) handleUniStream(stream *quic.ReceiveStream) {
-	stream.SetReadDeadline(time.Now().Add(uniStreamReadTimeout))
+	stream.SetReadDeadline(time.Now().Add(p.node.messageTimeout))
 
-	data, err := readMessage(stream)
+	data, release, err := p.readGossip(stream)
 	stream.CancelRead(streamAbortCode)
 	if err != nil {
 		logger.Debug("stream read error", "peer", p.address, "error", err)
 		return
 	}
+	defer release()
 
 	logger.Debug("uni data received", "peer", p.address, "bytes", len(data))
 

@@ -110,8 +110,6 @@ func (n *Node) GossipTx(tx []byte) {
 // setupRequestHandlers configures bidirectional request handlers.
 // A request names its type by its first byte; one that names none is refused.
 func (n *Node) setupRequestHandlers() {
-	n.setupValidatorPredicate()
-
 	n.network.OnRequest(func(peer *network.Peer, data []byte) ([]byte, error) {
 		// Handle attestation requests (tags 0x01-0x03)
 		if aggregation.IsAttestationRequest(data) {
@@ -129,24 +127,37 @@ func (n *Node) setupRequestHandlers() {
 	})
 }
 
-// setupValidatorPredicate injects the connection-classification test into the
-// network layer. Any peer that presents a certificate (derived from its Ed25519
-// key) joins the trusted mesh; a certless connection is an anonymous client
-// served in the ephemeral, rate-limited tier. Mesh admission is by certificate
-// presence, not validator-set membership: a non-validator's vertices carry no
-// consensus weight (the DAG gates participation on validator-set membership), so
-// admitting a cert-presenting peer is safe, and it avoids the chicken-and-egg
-// where a registering validator is not yet in the committed set and would
-// otherwise be denied the gossip it needs to become registered.
+// setupValidatorPredicate tells the network layer which peers are validators, the ones
+// it serves first and never refuses: those with a stake, registered or holding objects in
+// the epoch under way, since one that leaves serves until the epoch ends. Any other peer
+// presenting a certificate is let in as a guest: a node must hear the gossip to become a
+// validator, and its vertices weigh nothing until then.
 func (n *Node) setupValidatorPredicate() {
-	n.network.SetValidatorPredicate(func(ed25519.PublicKey) bool {
-		return true
+	dag := n.dag
+
+	n.network.SetValidatorPredicate(func(pubKey ed25519.PublicKey) bool {
+		return hasStake(consensus.Hash(pubKey), dag.ValidatorSet(), dag.EpochHolders())
 	})
 }
 
-// setupValidatorCallback configures the callback for new validator registration.
-// When a new validator joins, we connect to their QUIC address.
+// hasStake reports whether a key has a stake, its own or delegated, in one of the sets.
+// Being a member is not enough: registering is free, so whoever makes keys by the thousand
+// could register them all.
+func hasStake(key consensus.Hash, sets ...*consensus.ValidatorSet) bool {
+	for _, set := range sets {
+		if v := set.Get(key); v != nil && (v.SelfStake > 0 || v.DelegatedTotal > 0) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// setupValidatorCallback configures what the network learns from the validator set: who is
+// a validator, and the address of each new one, which this node connects to.
 func (n *Node) setupValidatorCallback() {
+	n.setupValidatorPredicate()
+
 	myPubkey := n.cfg.PrivateKey.Public().(ed25519.PublicKey)
 
 	n.dag.OnValidatorAdded(func(info *consensus.ValidatorInfo) {

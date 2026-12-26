@@ -84,10 +84,14 @@ type Node struct {
 	onRequest    func(*Peer, []byte) ([]byte, error) // onRequest handles bidirectional request/response
 	handlersMu   sync.RWMutex                        // handlersMu protects event handlers
 
-	isValidator   func(ed25519.PublicKey) bool // isValidator classifies a peer cert as a mesh validator
-	isValidatorMu sync.RWMutex                 // isValidatorMu protects isValidator
+	validatorTest   func(ed25519.PublicKey) bool // validatorTest tells a known validator from a guest
+	validatorTestMu sync.RWMutex                 // validatorTestMu protects validatorTest
 
-	clientGate *clientGate // clientGate enforces per-IP ingress limits on ephemeral clients
+	clientGate *clientGate // clientGate enforces the limits of the clients without a certificate
+	guestGate  *clientGate // guestGate enforces the limits of the guests
+	admitMu    sync.Mutex  // admitMu lets one incoming peer in at a time, so that each is counted
+
+	messageTimeout time.Duration // messageTimeout bounds how long a message may take to arrive
 
 	ctx    context.Context    // ctx is the node's context
 	cancel context.CancelFunc // cancel cancels the node's context
@@ -173,7 +177,9 @@ func NewNode(cfg Config) (*Node, error) {
 		reconnectDelay: reconnectDelay,
 		dedup:          NewDedup(),
 		blocklist:      newBlocklist(),
-		clientGate:     newClientGate(),
+		clientGate:     newClientGate(clientLimits),
+		guestGate:      newClientGate(guestLimits),
+		messageTimeout: defaultMessageTimeout,
 		ctx:            ctx,
 		cancel:         cancel,
 	}, nil
@@ -239,20 +245,7 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 
 // Broadcast sends a message to all connected peers, without waiting for any of them.
 func (n *Node) Broadcast(data []byte) {
-	n.fanOut(n.snapshotPeers(), data)
-}
-
-// snapshotPeers returns the currently connected peers.
-func (n *Node) snapshotPeers() []*Peer {
-	n.peersMu.RLock()
-	defer n.peersMu.RUnlock()
-
-	peers := make([]*Peer, 0, len(n.peers))
-	for _, links := range n.peers {
-		peers = append(peers, currentLink(links))
-	}
-
-	return peers
+	n.fanOut(n.Peers(), data)
 }
 
 // fanOut starts sending data to every peer and returns without waiting for any of them.
@@ -268,16 +261,15 @@ func (n *Node) fanOut(peers []*Peer, data []byte) {
 	}
 }
 
-// Gossip starts sending data to a random subset of connected peers, all of them when
-// fanout covers them, and returns without waiting. The error is always nil: a peer that
-// cannot be reached is not one for the caller.
+// Gossip starts sending data to fanout validators and fanout guests, drawn at random among
+// those connected, and returns without waiting. Drawn together, guests would take the place
+// of validators, and enough of them would cut this node off from the network. The error is
+// always nil: a peer that cannot be reached is not one for the caller.
 func (n *Node) Gossip(data []byte, fanout int) error {
-	peers := n.snapshotPeers()
-	selected := selectRandomPeers(peers, fanout)
+	validators, guests := n.rankedPeers()
 
-	logger.Debug("gossip sending", "totalPeers", len(peers), "selected", len(selected), "fanout", fanout)
-
-	n.fanOut(selected, data)
+	n.fanOut(selectRandomPeers(validators, fanout), data)
+	n.fanOut(selectRandomPeers(guests, fanout), data)
 
 	return nil
 }
@@ -299,17 +291,11 @@ func selectRandomPeers(peers []*Peer, n int) []*Peer {
 	return selected
 }
 
-// Peers returns a list of all connected peers.
+// Peers returns all connected peers, the validators first.
 func (n *Node) Peers() []*Peer {
-	n.peersMu.RLock()
-	defer n.peersMu.RUnlock()
+	validators, guests := n.rankedPeers()
 
-	peers := make([]*Peer, 0, len(n.peers))
-	for _, links := range n.peers {
-		peers = append(peers, currentLink(links))
-	}
-
-	return peers
+	return append(validators, guests...)
 }
 
 // GetPeer returns the peer for the given public key, or nil if not connected.
@@ -349,40 +335,6 @@ func (n *Node) OnRequest(fn func(*Peer, []byte) ([]byte, error)) {
 	n.handlersMu.Lock()
 	n.onRequest = fn
 	n.handlersMu.Unlock()
-}
-
-// SetValidatorPredicate injects the test that classifies an incoming connection
-// as a mesh validator. The network layer has no validator set of its own; the
-// predicate (wired from the node) reports whether a presented certificate's
-// derived public key belongs to the validator set. A connection that fails the
-// predicate (or presents no certificate) is served in the ephemeral client tier.
-func (n *Node) SetValidatorPredicate(fn func(ed25519.PublicKey) bool) {
-	n.isValidatorMu.Lock()
-	n.isValidator = fn
-	n.isValidatorMu.Unlock()
-}
-
-// isValidatorConn reports whether a connection should join the trusted mesh.
-// A connection that presents no certificate is always an ephemeral client.
-// When a predicate is set, the certificate's derived public key must satisfy
-// it. When no predicate is set, any cert-presenting connection is treated as a
-// mesh peer, preserving the legacy behavior for the bare network layer (the
-// production node always injects the real predicate via SetValidatorPredicate).
-func (n *Node) isValidatorConn(conn *quic.Conn) bool {
-	pubKey, err := extractPublicKey(conn.ConnectionState().TLS)
-	if err != nil {
-		return false
-	}
-
-	n.isValidatorMu.RLock()
-	fn := n.isValidator
-	n.isValidatorMu.RUnlock()
-
-	if fn == nil {
-		return true
-	}
-
-	return fn(pubKey)
 }
 
 // Close stops the node and closes all connections.
@@ -426,20 +378,19 @@ func (n *Node) acceptLoop() {
 	}
 }
 
-// handleIncoming handles an incoming connection.
-// It classifies the connection before setupPeer (which errors on an empty peer
-// certificate): a connection that presents a validator certificate joins the
-// trusted mesh, every other connection is served in the ephemeral client tier
-// and never touches the peer map, the known-address map, or reconnection.
+// handleIncoming handles an incoming connection. One that presents a certificate joins
+// the mesh, as a validator or as a guest. Any other is an anonymous client, which never
+// touches the peers, their addresses, or reconnection.
 func (n *Node) handleIncoming(conn *quic.Conn) {
-	if !n.isValidatorConn(conn) {
+	pubKey, err := extractPublicKey(conn.ConnectionState().TLS)
+	if err != nil {
 		n.handleClientConn(conn)
 		return
 	}
 
-	peer, err := n.setupPeer(conn, conn.RemoteAddr().String(), false)
+	peer, err := n.admitPeer(conn, pubKey)
 	if err != nil {
-		conn.CloseWithError(1, "setup failed")
+		conn.CloseWithError(2, err.Error())
 		return
 	}
 
@@ -472,9 +423,9 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, erro
 		events.PeerConnected(keyHex)
 	}
 
-	n.knownAddrsMu.Lock()
-	n.knownAddrs[keyHex] = addr
-	n.knownAddrsMu.Unlock()
+	if dialed || n.isValidator(pubKey) {
+		n.rememberAddr(keyHex, addr)
+	}
 
 	n.wg.Add(1)
 	go func() {
@@ -500,19 +451,30 @@ func (n *Node) handlePeerDisconnect(p *Peer) {
 
 	n.callOnDisconnect(p)
 
+	if !n.isWorthDialing(p) {
+		return
+	}
+
 	// Schedule reconnection
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
-		n.reconnectPeer(keyHex)
+		n.reconnectPeer(p.publicKey)
 	}()
 }
 
-// reconnectPeer attempts to reconnect to a peer with exponential backoff.
-func (n *Node) reconnectPeer(keyHex string) {
+// reconnectPeer attempts to reconnect to a peer with exponential backoff. A validator is
+// looked for until it returns, any other peer a limited number of times.
+func (n *Node) reconnectPeer(pubKey ed25519.PublicKey) {
+	keyHex := hex.EncodeToString(pubKey)
 	delay := n.reconnectDelay
 
-	for {
+	for attempt := 0; ; attempt++ {
+		if attempt >= maxGuestRedials && !n.isValidator(pubKey) {
+			n.forgetAddr(keyHex)
+			return
+		}
+
 		select {
 		case <-n.ctx.Done():
 			return

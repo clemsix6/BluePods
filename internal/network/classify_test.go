@@ -31,7 +31,7 @@ func startTestNode(t *testing.T) *Node {
 }
 
 // TestValidatorConnectionJoinsMesh verifies that a connection whose certificate
-// public key satisfies the injected predicate is admitted to the trusted mesh
+// public key satisfies the injected predicate is admitted to the mesh
 // (OnConnect fires) and that mesh request/response still works under
 // RequestClientCert.
 func TestValidatorConnectionJoinsMesh(t *testing.T) {
@@ -75,29 +75,18 @@ func TestValidatorConnectionJoinsMesh(t *testing.T) {
 	}
 }
 
-// TestClientConnectionUsesEphemeralTier verifies that a connection rejected by
-// the predicate is served in the ephemeral client tier: it never joins the peer
+// TestClientConnectionUsesEphemeralTier verifies that a connection without a
+// certificate is served in the ephemeral client tier: it never joins the peer
 // mesh (OnConnect does not fire), yet a request still reaches the handler.
 func TestClientConnectionUsesEphemeralTier(t *testing.T) {
-	server := startTestNode(t)
-	client := startTestNode(t)
-
-	// No key is a validator: every incoming connection is an ephemeral client.
-	server.SetValidatorPredicate(func(ed25519.PublicKey) bool { return false })
-
-	server.OnRequest(func(_ *Peer, data []byte) ([]byte, error) {
-		return append([]byte("echo:"), data...), nil
-	})
+	server, conn := serveClient(t, func(data []byte) []byte { return append([]byte("echo:"), data...) })
 
 	var connected atomic.Bool
 	server.OnConnect(func(_ *Peer) { connected.Store(true) })
 
-	peer, err := client.Connect(server.Addr())
-	if err != nil {
-		t.Fatalf("client connect: %v", err)
-	}
-
-	resp, err := peer.Request(context.Background(), []byte("ping"))
+	stream := openClientStream(t, conn)
+	stream.Write(announce(4, []byte("ping")))
+	resp, err := readMessage(stream)
 	if err != nil {
 		t.Fatalf("client request: %v", err)
 	}
@@ -107,11 +96,7 @@ func TestClientConnectionUsesEphemeralTier(t *testing.T) {
 
 	time.Sleep(150 * time.Millisecond)
 
-	if connected.Load() {
-		t.Fatal("OnConnect fired for an ephemeral client connection")
-	}
-
-	if server.GetPeer(client.PublicKey()) != nil {
-		t.Fatal("ephemeral client was added to the peer mesh")
+	if connected.Load() || server.ConnectedPeers() != 0 {
+		t.Fatal("an ephemeral client joined the peer mesh")
 	}
 }

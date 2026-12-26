@@ -95,5 +95,5 @@ func readPayload(r io.Reader, length int, reserve func(size int) error) ([]byte,
 	return data[:length:length], nil
 }
 
-// unmetered accepts every byte: the messages of the mesh count against no budget.
+// unmetered accepts every byte: the answer to a request of this node is one it waits for.
 func unmetered(int) error { return nil }
