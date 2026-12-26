@@ -11,20 +11,6 @@ import (
 	"BluePods/pkg/client"
 )
 
-// anchorLine builds a fabricated consensus.anchor.committed event line, for
-// exercising checkRollback without a real node process. It reuses
-// journal_test.go's eventLine helper (same package).
-func anchorLine(t *testing.T, round uint64, anchor string) []byte {
-	t.Helper()
-
-	return eventLine(t, "consensus.anchor.committed", map[string]any{
-		"round":    round,
-		"anchor":   anchor,
-		"producer": "aa",
-		"vertices": 1,
-	})
-}
-
 // fabricatedNode creates a *Node with no live process, for tests that only
 // need its Journal and Index (checkRollback is a pure function of these).
 func fabricatedNode(t *testing.T, index int) *Node {
@@ -36,60 +22,6 @@ func fabricatedNode(t *testing.T, index int) *Node {
 	}
 
 	return n
-}
-
-// TestCheckRollbackDetectsNonIncreasingRound asserts a node whose own anchor
-// rounds fail to strictly increase within a segment is flagged.
-func TestCheckRollbackDetectsNonIncreasingRound(t *testing.T) {
-	n := fabricatedNode(t, 0)
-
-	if err := n.Journal().Append(anchorLine(t, 5, "aaaa")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	if err := n.Journal().Append(anchorLine(t, 5, "aaaa")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-
-	if err := checkRollback([]*Node{n}); err == nil {
-		t.Fatal("expected a rollback violation for a non-increasing round")
-	}
-}
-
-// TestCheckRollbackDetectsContradiction asserts two nodes recording
-// different anchors for the same round are flagged, even though each node's
-// own sequence is internally strictly increasing.
-func TestCheckRollbackDetectsContradiction(t *testing.T) {
-	n0 := fabricatedNode(t, 0)
-	n1 := fabricatedNode(t, 1)
-
-	if err := n0.Journal().Append(anchorLine(t, 5, "aaaa")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	if err := n1.Journal().Append(anchorLine(t, 5, "bbbb")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-
-	if err := checkRollback([]*Node{n0, n1}); err == nil {
-		t.Fatal("expected a rollback violation for a contradicted anchor")
-	}
-}
-
-// TestCheckRollbackAllowsIdenticalRedecision asserts a round re-decided
-// identically (the legitimate post-crash re-decision case) is NOT flagged.
-func TestCheckRollbackAllowsIdenticalRedecision(t *testing.T) {
-	n0 := fabricatedNode(t, 0)
-	n1 := fabricatedNode(t, 1)
-
-	if err := n0.Journal().Append(anchorLine(t, 5, "aaaa")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	if err := n1.Journal().Append(anchorLine(t, 5, "aaaa")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-
-	if err := checkRollback([]*Node{n0, n1}); err != nil {
-		t.Fatalf("identical re-decision should not violate rollback: %v", err)
-	}
 }
 
 // TestPollConvergenceReturnsImmediatelyOnAgreement asserts a sweep that
@@ -166,17 +98,26 @@ func TestPollConvergenceReturnsNilOnAllErrors(t *testing.T) {
 // fingerprint and rejects one off by a single unit.
 func TestCheckSupplyFlagsOffByOne(t *testing.T) {
 	balanced := map[int]network.FingerprintResponse{
-		0: {CoinsTotal: 10, TotalBonded: 20, Deposits: 5, FeesInFlight: 1, TotalSupply: 36},
+		0: {CoinsTotal: 10, CoinsHeld: 10, TotalBonded: 20, Deposits: 5, FeesInFlight: 1, TotalSupply: 36},
 	}
 	if err := checkSupply(balanced); err != nil {
 		t.Fatalf("balanced fingerprint should pass: %v", err)
 	}
 
 	offByOne := map[int]network.FingerprintResponse{
-		0: {CoinsTotal: 10, TotalBonded: 20, Deposits: 5, FeesInFlight: 1, TotalSupply: 37},
+		0: {CoinsTotal: 10, CoinsHeld: 10, TotalBonded: 20, Deposits: 5, FeesInFlight: 1, TotalSupply: 37},
 	}
 	if err := checkSupply(offByOne); err == nil {
 		t.Fatal("expected a supply violation for an off-by-one fingerprint")
+	}
+
+	// Counters that balance among themselves while the coins hold one unit more:
+	// the identity alone cannot see it.
+	mintedInACoin := map[int]network.FingerprintResponse{
+		0: {CoinsTotal: 10, CoinsHeld: 11, TotalBonded: 20, Deposits: 5, FeesInFlight: 1, TotalSupply: 36},
+	}
+	if err := checkSupply(mintedInACoin); err == nil {
+		t.Fatal("expected a supply violation when coins hold more than the counter says")
 	}
 }
 

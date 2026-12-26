@@ -2,7 +2,6 @@ package harness
 
 import (
 	"fmt"
-	"testing"
 
 	"BluePods/internal/events"
 )
@@ -30,16 +29,6 @@ type nodeVerdict struct {
 	node    int    // node is the deciding node's index
 }
 
-// checkSameVerdictsT fails the test if checkSameVerdicts finds two verdicts, and lets the
-// checks after it run.
-func (c *Cluster) checkSameVerdictsT(t *testing.T) {
-	t.Helper()
-
-	if err := checkSameVerdicts(c.Nodes()); err != nil {
-		t.Errorf("same verdicts: %v", err)
-	}
-}
-
 // checkSameVerdicts verifies that all nodes decide each appearance of a transaction
 // alike. A node that drops one and accepts the next, or accepts a duplicate again,
 // ran the transaction at another place in the order: its state may still end up equal
@@ -56,7 +45,7 @@ func checkSameVerdicts(nodes []*Node) error {
 		for where, verdict := range firstVerdicts(n) {
 			first, seen := decided[where]
 			if seen && first.verdict != verdict {
-				return fmt.Errorf("%s in vertex %s is %q on node %d and %q on node %d",
+				return fmt.Errorf("same verdicts: %s in vertex %s is %q on node %d and %q on node %d",
 					where.tx, where.vertex, first.verdict, first.node, verdict, n.Index)
 			}
 			decided[where] = nodeVerdict{verdict: verdict, node: n.Index}

@@ -37,7 +37,32 @@ func (n *Node) handleStateFingerprint() ([]byte, error) {
 		TotalBonded:  fp.TotalBonded,
 		Deposits:     fp.Deposits,
 		FeesInFlight: fp.FeesInFlight,
+		CoinsHeld:    fp.CoinsHeld,
+		Objects:      n.heldObjects(fp.Objects),
 	}), nil
+}
+
+// heldObjects keeps the stored bodies this node is a current holder of. A copy
+// retained from a past epoch is no longer updated, so it says nothing about
+// whether the holders agree.
+func (n *Node) heldObjects(stored []sync.StoredObject) []network.HeldObject {
+	var held []network.HeldObject
+
+	for _, o := range stored {
+		if o.Replication > 0 && (n.isHolder == nil || !n.isHolder(o.ID, o.Replication)) {
+			continue
+		}
+
+		held = append(held, network.HeldObject{
+			ID:             o.ID,
+			Version:        o.Version,
+			TrackedVersion: o.TrackedVersion,
+			OwnerTracked:   o.OwnerTracked,
+			Digest:         o.Digest,
+		})
+	}
+
+	return held
 }
 
 // handleTestControl applies a test-only network-control operation (partition

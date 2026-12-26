@@ -228,3 +228,30 @@ func assertEventEmitted(t *testing.T, buf *eventstest.Buffer, name string) {
 
 	t.Fatalf("event %q not found in log output: %s", name, buf.String())
 }
+
+// TestHeldObjects_KeepsOnlyCurrentHoldings verifies the hook reports singletons and
+// the replicated bodies this node is a holder of, never a copy retained from a past
+// epoch: that one lags the holders legitimately.
+func TestHeldObjects_KeepsOnlyCurrentHoldings(t *testing.T) {
+	mine, retained, singleton := [32]byte{0x01}, [32]byte{0x02}, [32]byte{0x03}
+
+	n := &Node{isHolder: func(id [32]byte, _ uint16) bool { return id == mine }}
+	stored := []sync.StoredObject{
+		{ID: mine, Replication: 5, Version: 2, TrackedVersion: 2, OwnerTracked: true, Digest: [32]byte{0xAA}},
+		{ID: retained, Replication: 5, Version: 1, TrackedVersion: 2},
+		{ID: singleton, Version: 1, TrackedVersion: 1, OwnerTracked: true},
+	}
+
+	held := n.heldObjects(stored)
+	if len(held) != 2 || held[0].ID != mine || held[1].ID != singleton {
+		t.Fatalf("held = %+v, want the held replica and the singleton only", held)
+	}
+	if held[0].Version != 2 || held[0].TrackedVersion != 2 || !held[0].OwnerTracked || held[0].Digest != stored[0].Digest {
+		t.Errorf("held replica misreported: %+v", held[0])
+	}
+
+	n.isHolder = nil
+	if held := n.heldObjects(stored); len(held) != 1 || held[0].ID != singleton {
+		t.Errorf("without a holder predicate, held = %+v, want the singleton only", held)
+	}
+}
