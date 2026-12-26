@@ -175,8 +175,8 @@ The words are those of the browser entry: *proved* down to the signatures of the
 | Line | Today | With the provable state | What stays the word of the node |
 |---|---|---|---|
 | Objects of the key, none missing | Proved | Proved | The count given before the end of the list |
-| Key, object and end of lease behind a name | Proved | Proved | Nothing |
-| Names of a key | Each one proved | Each one proved | That none is missing |
+| Key, object and end of lease behind a name | Proved | Proved | How recent it is: a node can show a state that was true and no longer is |
+| Names of a key | Each one proved | Each one proved | That none is missing, and how recent it is |
 | Kind and balance of a coin | Word | Proved, at the last cut | A change since that cut |
 | Balance of the key | Word | Proved coin by coin, over a list with none missing | The coins changed since the cut |
 | Delegations | Word | Proved, and none missing | A change since the cut |
@@ -185,6 +185,8 @@ The words are those of the browser entry: *proved* down to the signatures of the
 | Its outcome | Word | Proved if every node executed it, as for a payment | The others, until every node learns every outcome (#73) |
 | That no activity is missing | Never | Never | Everything |
 | A payment arriving live | Word | Word at first, then proved at the next cut | |
+
+**How recent a proof is.** Signed headers carry no date. A client that has checked a round never accepts an older one afterwards, so a node cannot take it back in time. What remains is its very first contact, with a node that shows it an old state. Once rounds carry the time of the network and signatures cover it, the client compares that time with its own clock, and this closes too.
 
 A cut comes every 25 seconds at full pace and every 4 minutes at rest. **A wallet that receives a payment that matters waits for the proof.** The proofs of objects and outcomes are requested as the browser entry describes. They are asked for by identifier, which these answers give.
 
