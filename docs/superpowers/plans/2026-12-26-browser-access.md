@@ -6,7 +6,7 @@
 
 **Architecture:** The node gains an optional WebTransport entry (`internal/web`) that shares the request handlers and the per-address allowance of the client port. The Go client (`pkg/client`) becomes able to run without QUIC and without C, is compiled to WebAssembly, and runs in a worker behind a small JavaScript module (`web/`). The page starts from a committee the site ships, and labels each answer `proved`, `signed` or `told`.
 
-**Tech stack:** Go 1.26, `webtransport-go` 0.10.0, `circl` 1.6.5 (browser build only), WebAssembly, plain JavaScript modules, WebCrypto, IndexedDB.
+**Tech stack:** Go 1.27, `webtransport-go` 0.10.0, WebAssembly, plain JavaScript modules, WebCrypto, IndexedDB.
 
 **Spec:** `docs/superpowers/specs/2026-12-26-browser-access-design.md`. The plan argues from it. Section numbers below refer to it.
 
@@ -33,14 +33,11 @@ The inputs the spec implies and that no obvious test covers, each pinned in the 
 4. A user who refuses or loses the storage (private window, full disk): `keys.create` fails before giving a secret, never after (task 2.3).
 5. A node that answers one byte at a time, or announces a length it never sends: the call ends at its deadline, and the other calls go on (tasks 3.2 and 6.1).
 
-## Dependencies: two that this work adds
+## Dependencies: one that this work adds
 
 | Module | Version | Why this one | What it brings |
 |---|---|---|---|
-| `github.com/cloudflare/circl` | 1.6.5 | The latest. The trial used 1.6.2, which has a calculation error on P-384 ([GO-2026-4550](https://pkg.go.dev/vuln/GO-2026-4550), fixed in 1.6.3): not our curve, but no reason to ship it | `go-ristretto` 1.2.4, unused by us. Moves `x/crypto` from 0.41 to 0.54 and `x/sys` from 0.45 to 0.47, both already indirect |
 | `github.com/quic-go/webtransport-go` | 0.10.0 | The only line that works with `quic-go` 0.59, the node's version. Later ones ask for a newer `quic-go`, a change of its own | `httpsfv` 1.1.0, `qpack` 0.6.0 |
-
-`circl` is only imported under the `js` build tag and by tests, so the node's program does not contain it. A test proves it (task 1.1). `x/crypto` is used by `quic-go` in the node: the network tests of batch 1 run with the new version.
 
 ## Order
 
@@ -67,37 +64,9 @@ Batches 3 to 10 stand on work that is not merged. Before each is dispatched, the
 
 ## Batch 1: the client without QUIC and without C
 
-### Task 1.1: a second BLS implementation (complex)
+### Task 1.1: a second BLS implementation (withdrawn)
 
-**Files:**
-- Create: `internal/attest/purebls/purebls.go`, `internal/attest/purebls/purebls_test.go`
-- Create: `internal/attest/bls_js.go` (`//go:build js`), `internal/attest/bls_common.go`, `internal/attest/vectors_test.go`, `internal/attest/testdata/vectors.json`
-- Modify: `internal/attest/bls.go`, `internal/attest/pop.go` (`//go:build !js`; sizes, domain tags, bitmaps and `possessionMessage` move to `bls_common.go`, which has no tag)
-- Modify: `go.mod`, `go.sum`
-
-**Interfaces, produced:**
-
-```go
-package purebls
-
-// VerifyAggregated reports whether signature is the aggregate of one signature per key over
-// message, under the domain separation tag.
-func VerifyAggregated(signature, message, tag []byte, publicKeys [][]byte) bool
-```
-
-`purebls` imports nothing of `attest`: the tag comes as a parameter, since the two kinds of signature use one each.
-
-Under `js`, package `attest` exposes `VerifyAggregated`, `VerifyKeyPossession` (reading a network file checks each founder's proof), and all that has no build tag. It exposes neither a BLS key pair nor `Verify` nor `AggregateSignatures`: a page holds no BLS key, and what cannot be called cannot be wrong.
-
-The verification uses one product of two pairings. **That product alone is not enough.** With a signature at infinity and keys that add up to infinity, it holds for any message. The node's library refuses these, so the pure one refuses an aggregated key at infinity before computing anything.
-
-- [ ] **Test** `TestAgreesWithNodeLibrary`: signatures made by `attest` (C), 1, 2, 67 and 100 signers, accepted by both. One signer replaced, one key missing, one key added, another message, another domain tag: refused by both.
-- [ ] **Test** `TestRefusesSameMalformedPoints`: for a signature and for a key, each of: every single bit of the first and last byte flipped, wrong length by one, the point at infinity, infinity with a stray bit, a coordinate above the field modulus, a point on the curve outside the subgroup, no keys at all. Then the two that a product of pairings accepts: a signature at infinity with one key at infinity, and with the keys P and -P. Both libraries give the same answer in every case, and the test prints the case otherwise. If one case differs, the pure one is made stricter and never looser.
-- [ ] **Test** `FuzzAgreesWithNodeLibrary(signature, message, key)`: same verdict, seeds from the two tests above, the two infinity cases included. Run 60 s once and quote the count.
-- [ ] **Test** `TestVectors`, in both builds: `testdata/vectors.json` holds signatures, keys, messages and proofs of possession, valid and refused, one per case above, with the verdict the node's library gave. The file is embedded, and written by a native test behind a flag. This is what exercises the pure library as WebAssembly.
-- [ ] **Test** `TestNodeDoesNotCarryPureBLS`: `go list -deps ./cmd/node` names no `cloudflare/circl`.
-- [ ] Run: `./internal/attest/...`, `./internal/network`, `./internal/aggregation`. Expected: pass.
-- [ ] Commit: `A second BLS library, for pages`
+It was written, compared with the node's library, then taken out before review: with #95, objects are no longer signed by their holders, and a page has no BLS signature left to check. The browser build of the client holds no BLS code, and nothing in it imports `internal/attest`. The CI step of task 1.4 keeps C and QUIC out.
 
 ### Task 1.2: one way to ask a node, and it can be replaced
 
@@ -212,11 +181,11 @@ func NewClientOver(t *Transport, systemPod [32]byte) *Client
 - [ ] **Test** `TestDirect_RefusesWhatNeedsAttestations`: a write to an object with three holders returns `ErrNeedsAttestations`, and nothing is submitted.
 - [ ] **Check:** `GOOS=js GOARCH=wasm go build ./pkg/client` passes, and goes in `ci.yml`, since any change to `internal/network` can break it.
 - [ ] **Check:** `GOOS=js GOARCH=wasm go list -deps ./pkg/client` names neither `quic-go` nor `blst`. It goes in the same step.
-- [ ] **Check:** `GOOS=js GOARCH=wasm go test ./internal/attest/... ./internal/index ./internal/genesis ./pkg/client -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"` passes under Node.js. A test moves to a file tagged `!js` only if it needs a network, a disk, a BLS secret or `internal/consensus`, whose database does not compile there. It moves alone, not with its file. No test is skipped, and the report names each one that moved. What must still run there: `TestVectors`, the anchor and committee tests, the signer tests, the two above.
+- [ ] **Check:** `GOOS=js GOARCH=wasm go test ./internal/index ./internal/genesis ./pkg/client -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"` passes under Node.js. A test moves to a file tagged `!js` only if it needs a network, a disk, a BLS secret or `internal/consensus`, whose database does not compile there. It moves alone, not with its file. No test is skipped, and the report names each one that moved. What must still run there: `TestVectors`, the anchor and committee tests, the signer tests, the two above.
 - [ ] **Check, unchanged node:** `go build ./... && go vet ./...`, then `./internal/network`, `./internal/genesis`, `./pkg/client`, `./pkg/daemon`.
 - [ ] Commit: `The Go client runs in a browser`
 
-**As built:** two concurrency tests of `internal/index` yield in their loops, since WebAssembly has one thread. `purebls` has no test in that build, `TestVectors` exercises it there. `pkg/client` does not import `attest` in the browser until batch 5.
+**As built:** two concurrency tests of `internal/index` yield in their loops, since WebAssembly has one thread. `pkg/client` does not import `attest` in the browser until batch 5.
 
 ---
 
@@ -853,7 +822,7 @@ The second column of section 7: `proved`, `signed`, and `proved` beside a live v
 
 - New options `--web`, `--web-address`. One UDP port to open for whoever wants visitors.
 - Breaking for clients: the index anchor request, and the wallet file, which keeps a committee in place of a checkpoint. `bpctl --checkpoint` becomes `--trust-file`.
-- `go.mod`: two direct dependencies, and newer `x/crypto` and `x/sys`.
+- `go.mod`: one direct dependency, in batch 3.
 
 ## Coordination
 

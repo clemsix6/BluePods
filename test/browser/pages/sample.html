@@ -2,15 +2,19 @@
 <meta charset="utf-8">
 <title>Sample</title>
 <script type="module">
-// 67 signatures checked in the worker for more than a second, while the page stays alive.
+// Signatures of the browser checked by the program for more than a second, while the page stays alive.
 import { call } from "/bluepods/call.js";
 import { assert, check, done } from "./report.js";
+import { sample } from "./sample.js";
 
 const LEAST = 1000; // milliseconds of checking the gap is measured over
 const GAP = 100; // milliseconds the page may stay silent
 
-const vectors = await (await fetch("/vectors.json")).json();
-const vector = (name) => vectors.find((v) => v.name === name);
+const genuine = await sample(67);
+
+// The same, where one signature is that of another signer.
+const replaced = structuredClone(genuine);
+replaced.signers.at(-1).signature = genuine.signers[0].signature;
 
 // Runs a timer while body does its work, and returns the longest time it did not fire.
 async function longestGap(body) {
@@ -39,25 +43,25 @@ async function elapsed(body) {
   return performance.now() - start;
 }
 
-await check("accepts the aggregate", async () => {
-  assert(await call("verifySample", { vector: vector("67 signers"), times: 1 }), "refused");
+await check("accepts what the browser signed", async () => {
+  assert(await call("verifySample", { sample: genuine, times: 1 }), "refused");
 });
 
-await check("refuses a replaced signer", async () => {
-  assert(!(await call("verifySample", { vector: vector("67 signers, one replaced"), times: 1 })), "accepted");
+await check("refuses a replaced signature", async () => {
+  assert(!(await call("verifySample", { sample: replaced, times: 1 })), "accepted");
 });
 
 await check("the page stays responsive", async () => {
   // Enough checks in one call for it to last, whatever the machine.
   const trial = 10;
-  const each = (await elapsed(() => call("verifySample", { vector: vector("67 signers"), times: trial }))) / trial;
+  const each = (await elapsed(() => call("verifySample", { sample: genuine, times: trial }))) / trial;
   let times = Math.ceil((1.5 * LEAST) / each);
   let took, gap;
 
   do {
     took = await elapsed(async () => {
       gap = await longestGap(async () => {
-        assert(await call("verifySample", { vector: vector("67 signers"), times }), "refused");
+        assert(await call("verifySample", { sample: genuine, times }), "refused");
       });
     });
     times *= 2;

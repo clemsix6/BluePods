@@ -1,8 +1,13 @@
-//go:build !js
-
 package attest
 
 import blst "github.com/supranational/blst/bindings/go"
+
+// blsPoPDST is the domain separation tag of the proof-of-possession ciphersuite
+// of draft-irtf-cfrg-bls-signature. It MUST differ from blsDST, the basic scheme
+// tag every attestation signature uses: the two tags are what keeps a proof of
+// possession from being replayed as an attestation signature, and an attestation
+// signature from being replayed as a proof of possession.
+var blsPoPDST = []byte("BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_")
 
 // ProveKeyPossession signs the key pair's own public key, prefixed by the
 // Ed25519 identity that will claim it, under the proof-of-possession domain tag.
@@ -38,4 +43,14 @@ func VerifyKeyPossession(proof []byte, identity [32]byte, blsPublicKey []byte) b
 	}
 
 	return sig.Verify(true, pk, true, possessionMessage(identity, blsPublicKey), blsPoPDST)
+}
+
+// possessionMessage builds the signed message of a proof of possession: the
+// claiming Ed25519 identity followed by the BLS public key being claimed.
+func possessionMessage(identity [32]byte, blsPublicKey []byte) []byte {
+	message := make([]byte, 0, len(identity)+len(blsPublicKey))
+	message = append(message, identity[:]...)
+	message = append(message, blsPublicKey...)
+
+	return message
 }

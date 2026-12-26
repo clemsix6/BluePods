@@ -5,9 +5,10 @@
 // A program that panics: what waits for it is rejected, and so is what comes after.
 import { call } from "/bluepods/call.js";
 import { assert, check, done, rejected } from "./report.js";
+import { sample } from "./sample.js";
 
-const vectors = await (await fetch("/vectors.json")).json();
-const sample = () => call("verifySample", { vector: vectors.find((v) => v.name === "67 signers"), times: 1 });
+const signed = await sample(1);
+const verify = () => call("verifySample", { sample: signed, times: 1 });
 
 // A call that neither resolves nor rejects fails the check, not the page.
 const soon = (promise) =>
@@ -17,7 +18,7 @@ const soon = (promise) =>
   ]);
 
 await check("the program answers", async () => {
-  assert(await soon(sample()), "refused");
+  assert(await soon(verify()), "refused");
 });
 
 await check("an unknown method is refused", async () => {
@@ -29,7 +30,7 @@ addEventListener("error", (event) => {
   escaped ||= event.message;
 });
 
-const pending = sample();
+const pending = verify();
 const crashing = call("crash", {});
 const results = Promise.allSettled([pending, crashing]);
 
@@ -44,8 +45,8 @@ await check("the call that crashes is rejected", async () => {
 await results;
 
 await check("a later call is rejected", async () => {
-  await soon(rejected(sample(), "internal"));
-  await soon(rejected(sample(), "internal"));
+  await soon(rejected(verify(), "internal"));
+  await soon(rejected(verify(), "internal"));
 });
 
 // The call that was waiting left a timer in the worker, which finds the program gone.

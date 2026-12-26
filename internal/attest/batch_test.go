@@ -1,5 +1,3 @@
-//go:build !js
-
 package attest
 
 import (
@@ -82,6 +80,15 @@ func TestVerifyAggregatedBatchMatchesSequential(t *testing.T) {
 		if !batch[i] {
 			t.Errorf("valid item at index %d should be true", i)
 		}
+	}
+}
+
+// TestVerifyAggregatedBatchEmpty checks that an empty batch returns an empty,
+// non-nil result.
+func TestVerifyAggregatedBatchEmpty(t *testing.T) {
+	got := VerifyAggregatedBatch(nil)
+	if got == nil || len(got) != 0 {
+		t.Errorf("empty batch: got %v, want empty slice", got)
 	}
 }
 

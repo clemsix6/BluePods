@@ -17,9 +17,6 @@ const (
 	// buildDirectory holds the library built for the tests, seen from this package.
 	buildDirectory = "../../build/browsers"
 
-	// vectorsPath holds the recorded signatures, which the sample page verifies.
-	vectorsPath = "../../internal/attest/testdata/vectors.json"
-
 	// pagesDirectory holds the test pages.
 	pagesDirectory = "pages"
 
@@ -63,9 +60,6 @@ func Serve(t *testing.T) (base string, reports <-chan Report) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /bluepods/", http.StripPrefix("/bluepods/", http.FileServer(http.Dir(buildDirectory))))
 	mux.Handle("GET /", http.FileServer(http.Dir(pagesDirectory)))
-	mux.HandleFunc("GET /vectors.json", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, vectorsPath)
-	})
 	mux.HandleFunc("POST /report", receive(received))
 	mux.HandleFunc("POST /signature", judge)
 

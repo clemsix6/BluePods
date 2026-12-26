@@ -5,7 +5,6 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "internal/attest/**"
       - "internal/events/**"
       - "internal/genesis/**"
       - "internal/index/**"
@@ -50,7 +49,7 @@ jobs:
         env:
           GOOS: js
           GOARCH: wasm
-        run: go test ./internal/attest/... ./internal/index ./internal/genesis ./pkg/client -count=1 -timeout 5m -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+        run: go test ./internal/index ./internal/genesis ./pkg/client -count=1 -timeout 5m -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
 
   # The library in the browsers of the runner image, one after the other.
   browsers:

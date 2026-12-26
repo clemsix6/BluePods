@@ -11,7 +11,7 @@ import (
 const pageTimeout = 60 * time.Second
 
 func TestLibrary_Sample(t *testing.T) {
-	runPage(t, "sample", "accepts the aggregate", "refuses a replaced signer", "the page stays responsive")
+	runPage(t, "sample", "accepts what the browser signed", "refuses a replaced signature", "the page stays responsive")
 }
 
 func TestLibrary_Keys(t *testing.T) {
