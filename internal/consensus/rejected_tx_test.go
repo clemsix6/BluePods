@@ -83,8 +83,8 @@ func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 			mutable: refAt(target, funded)}, FailRevert, funded + 1},
 		{"pod creating more than declared", rigTx{key: victimKey, fn: "split", args: splitArgs(1, victim),
 			gasCoin: victimGas[:], mutable: refAt(target, funded)}, FailRevert, funded + 1},
-		{"pod error on an object named twice", rigTx{key: victimKey, fn: "nothing", gasCoin: victimGas[:],
-			mutable: append(refAt(target, funded), refAt(target, funded)...)}, FailRevert, funded + 1},
+		{"object named twice", rigTx{key: victimKey, fn: "nothing", gasCoin: victimGas[:],
+			mutable: append(refAt(target, funded), refAt(target, funded)...)}, FailOps, funded},
 	}
 
 	for _, tc := range cases {
@@ -108,6 +108,7 @@ func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 
 			gasLeft := rigBalance(t, rig, victimGas)
 			rig.dag.executeTx(types.GetRootAsAttestedTransaction(doomed, 0), 1, Hash{}, nil, Hash{})
+			rig.drain()
 			rig.requireInStep(t, target, tc.after)
 			if again := rigBalance(t, rig, victimGas); again != gasLeft {
 				t.Fatalf("the rejected transaction was charged again on replay: %d then %d", gasLeft, again)
@@ -196,10 +197,9 @@ func TestFailedExecution_HolderAndNonHolderAgree(t *testing.T) {
 	}
 }
 
-// TestOwnershipVerdict_IgnoresTheCarriedCopy presents a foreign replicated object
-// under a rewritten owner. The verdict must come from the tracker, so it is a
-// rejection on a holder and on a node without the body alike.
-func TestOwnershipVerdict_IgnoresTheCarriedCopy(t *testing.T) {
+// TestOwnershipVerdict_SameOnEveryNode presents a foreign replicated object with its
+// genuine proof, on a holder and on a node without the body: both must refuse it.
+func TestOwnershipVerdict_SameOnEveryNode(t *testing.T) {
 	key, attacker := newAccount(t)
 	_, victim := newAccount(t)
 	target, gas := Hash{0xE1}, Hash{0xE2}
@@ -210,40 +210,12 @@ func TestOwnershipVerdict_IgnoresTheCarriedCopy(t *testing.T) {
 		rig.store(replicatedBody(target, victim, 1, borshBytes("mine")))
 
 		verdict := rig.commit(t, rig.sign(rigTx{key: key, fn: "set_object", args: append(target[:], borshBytes("taken")...),
-			gasCoin: gas[:], mutable: refAt(target, 1), objects: [][]byte{replicatedBody(target, attacker, 1, borshBytes("mine"))}}))
+			gasCoin: gas[:], mutable: refAt(target, 1), objects: [][]byte{replicatedBody(target, victim, 1, borshBytes("mine"))}}))
 		if verdict.Success || verdict.Reason != FailOwner {
 			t.Fatalf("holder=%v: want an ownership rejection, got %+v", holds, verdict)
 		}
 
 		rig.requireInStep(t, target, 1)
-	}
-}
-
-// TestOwnershipVerdict_SameWithoutTheBody names a replicated object the
-// transaction does not carry. A holder can look its body up and another node
-// cannot, so the stake it bonds would differ if the verdict read the body.
-func TestOwnershipVerdict_SameWithoutTheBody(t *testing.T) {
-	key, owner := newAccount(t)
-	coin, gas, target := Hash{0xF1}, Hash{0xF2}, Hash{0xF3}
-
-	bonded := func(holds bool) uint64 {
-		rig := newCommitRig(t, holds)
-		rig.fund(coin, owner, 500_000)
-		rig.fund(gas, owner, 500_000)
-		rig.dag.validators.Add(owner, "", [48]byte{})
-		rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner)
-		if holds {
-			rig.st.SetObject(replicatedBody(target, owner, 1, borshBytes("body")))
-		}
-
-		rig.commit(t, rig.sign(rigTx{key: key, fn: "bond", args: binary.LittleEndian.AppendUint64(nil, 5000),
-			gasCoin: gas[:], mutable: append(refAt(coin, 1), refAt(target, 1)...)}))
-
-		return rig.dag.validators.Get(owner).SelfStake
-	}
-
-	if holder, other := bonded(true), bonded(false); holder != other {
-		t.Fatalf("stake diverges: %d on a holder, %d on another node", holder, other)
 	}
 }
 

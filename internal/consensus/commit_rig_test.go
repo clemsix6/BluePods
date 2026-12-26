@@ -1,15 +1,18 @@
 package consensus
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/zeebo/blake3"
 
+	"BluePods/internal/attest"
 	"BluePods/internal/genesis"
 	"BluePods/internal/podvm"
 	"BluePods/internal/state"
@@ -69,6 +72,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(st, &params, func([32]byte, int) []Hash { return nil })
 	dag.SetDomainStore(st)
+	dag.SetATXProofVerifier(verifyRigProofs)
 	st.SetStorageFees(params.StorageFee, params.IndexEntryFee, params.StorageRefundBPS, vs.Len())
 
 	return &commitRig{dag: dag, st: st, pod: pod}
@@ -117,6 +121,17 @@ func (r *commitRig) bodyVersion(t *testing.T, id Hash) uint64 {
 	return types.GetRootAsObject(data, 0).Version()
 }
 
+// drain drops the verdicts nobody read, so the next commit reads its own.
+func (r *commitRig) drain() {
+	for {
+		select {
+		case <-r.dag.Committed():
+		default:
+			return
+		}
+	}
+}
+
 // rigTx describes a transaction to sign.
 type rigTx struct {
 	key     ed25519.PrivateKey      // key signs the transaction
@@ -125,9 +140,73 @@ type rigTx struct {
 	reps    []uint16                // reps are the created objects' replication factors
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	mutable []genesis.ObjectRefData // mutable lists the mutable references
+	read    []genesis.ObjectRefData // read lists the read-only references
 	deleted []byte                  // deleted is the declared deletion set
 	ops     []genesis.DeclaredOp    // ops are the declared operations
 	objects [][]byte                // objects are the attested copies carried beside the transaction
+	proofs  []rigProof              // proofs accompany the copies, nil for the genuine proof of each one
+}
+
+// rigProof is a quorum proof: the object it claims to be for, and the body the
+// holders really signed.
+type rigProof struct {
+	id     Hash   // id is the object the proof names
+	signed []byte // signed is the stored body behind the signature
+}
+
+// genuineProofs returns what honest holders give for bodies they store.
+func genuineProofs(bodies ...[]byte) []rigProof {
+	proofs := make([]rigProof, len(bodies))
+	for i, body := range bodies {
+		proofs[i] = rigProof{id: Hash(types.GetRootAsObject(body, 0).IdBytes()), signed: body}
+	}
+
+	return proofs
+}
+
+// rigHolders is the one key that signs for every holder quorum on the bench. Who
+// makes a quorum is the aggregation package's rule, tested there; what matters here
+// is that a signature binds the whole body it was made over.
+var rigHolders = func() *attest.BLSKeyPair {
+	key, err := attest.GenerateBLSKeyFromSeed(make([]byte, 32))
+	if err != nil {
+		panic(err)
+	}
+
+	return key
+}()
+
+// verifyRigProofs checks each proof against the attached copy it names, as the
+// node's verifier does.
+func verifyRigProofs(atx *types.AttestedTransaction, _ uint64) error {
+	var proof types.QuorumProof
+	for i := 0; i < atx.ProofsLength(); i++ {
+		atx.Proofs(&proof, i)
+
+		obj := attachedObject(atx, proof.ObjectIdBytes())
+		if obj == nil {
+			return fmt.Errorf("proof %d names no attached object", i)
+		}
+
+		hash := attest.ComputeObjectHash(obj)
+		if !attest.Verify(proof.BlsSignatureBytes(), hash[:], rigHolders.PublicKeyBytes()) {
+			return fmt.Errorf("proof %d does not sign the attached copy", i)
+		}
+	}
+
+	return nil
+}
+
+// attachedObject returns the first attached copy with the given ID, or nil.
+func attachedObject(atx *types.AttestedTransaction, id []byte) *types.Object {
+	for i := 0; i < atx.ObjectsLength(); i++ {
+		obj := new(types.Object)
+		if atx.Objects(obj, i) && bytes.Equal(obj.IdBytes(), id) {
+			return obj
+		}
+	}
+
+	return nil
 }
 
 // sign builds the attested transaction a node would receive for spec.
@@ -141,18 +220,23 @@ func (r *commitRig) sign(spec rigTx) []byte {
 
 	const maxGas = 1000
 	body := genesis.BuildUnsignedTxBytesSponsored(sender, pod, spec.fn, spec.args, spec.reps, maxGas,
-		spec.gasCoin, spec.mutable, nil, genesis.Sponsorship{}, spec.deleted, spec.ops)
+		spec.gasCoin, spec.mutable, spec.read, genesis.Sponsorship{}, spec.deleted, spec.ops)
 	hash := blake3.Sum256(body)
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(builder, sender, pod, spec.fn, spec.args, spec.reps, maxGas,
-		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), spec.mutable, nil, genesis.Sponsorship{}, nil, spec.deleted, spec.ops)
+		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), spec.mutable, spec.read, genesis.Sponsorship{}, nil, spec.deleted, spec.ops)
 
-	return finishRigATX(builder, txOff, spec.objects)
+	proofs := spec.proofs
+	if proofs == nil {
+		proofs = genuineProofs(spec.objects...)
+	}
+
+	return finishRigATX(builder, txOff, spec.objects, proofs)
 }
 
-// finishRigATX wraps a built transaction and its attested copies into an ATX without proofs.
-func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, objects [][]byte) []byte {
+// finishRigATX wraps a built transaction, its attached copies and their proofs into an ATX.
+func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, objects [][]byte, proofs []rigProof) []byte {
 	offsets := make([]flatbuffers.UOffsetT, len(objects))
 	for i, data := range objects {
 		offsets[i] = rebuildObject(builder, types.GetRootAsObject(data, 0))
@@ -164,8 +248,17 @@ func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, obje
 	}
 	objVec := builder.EndVector(len(offsets))
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	proofVec := builder.EndVector(0)
+	proofOffsets := make([]flatbuffers.UOffsetT, len(proofs))
+	for i, proof := range proofs {
+		hash := attest.ComputeObjectHash(types.GetRootAsObject(proof.signed, 0))
+		proofOffsets[i] = buildProof(builder, proof.id, rigHolders.Sign(hash[:]))
+	}
+
+	types.AttestedTransactionStartProofsVector(builder, len(proofOffsets))
+	for i := len(proofOffsets) - 1; i >= 0; i-- {
+		builder.PrependUOffsetT(proofOffsets[i])
+	}
+	proofVec := builder.EndVector(len(proofOffsets))
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)
@@ -174,6 +267,21 @@ func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, obje
 	builder.Finish(types.AttestedTransactionEnd(builder))
 
 	return builder.FinishedBytes()
+}
+
+// buildProof writes a quorum proof naming id. A test that wires no proof verifier
+// passes a nil signature: the commit path still requires the proof to be there.
+func buildProof(builder *flatbuffers.Builder, id Hash, signature []byte) flatbuffers.UOffsetT {
+	idVec := builder.CreateByteVector(id[:])
+	sigVec := builder.CreateByteVector(signature)
+	bitmapVec := builder.CreateByteVector([]byte{1})
+
+	types.QuorumProofStart(builder)
+	types.QuorumProofAddObjectId(builder, idVec)
+	types.QuorumProofAddBlsSignature(builder, sigVec)
+	types.QuorumProofAddSignerBitmap(builder, bitmapVec)
+
+	return types.QuorumProofEnd(builder)
 }
 
 // newAccount returns a signing key and its public key as a Hash.

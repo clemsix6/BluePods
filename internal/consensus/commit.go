@@ -691,20 +691,38 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// object creation, fees, and validator changes are never applied twice. The
 	// hash covers the mutable refs (with versions), so a legitimate retry against a
 	// newer version has a different hash and is not blocked.
-	if txCommit, ok := txCommitHash(tx); ok {
-		if d.tracker.wasCommitted(txCommit) {
-			logger.Debug("duplicate tx skipped", "func", funcName)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
-			return FeeSplit{}
-		}
-
-		d.tracker.markCommitted(txCommit)
+	txCommit, hashed := txCommitHash(tx)
+	if hashed && d.tracker.wasCommitted(txCommit) {
+		logger.Debug("duplicate tx skipped", "func", funcName)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		return FeeSplit{}
 	}
 
 	// The versions are only checked here. They advance once every check a node can
 	// make without executing has passed: advancing them earlier would let anyone
 	// invalidate an object they do not own by naming it in a doomed transaction.
-	if !d.tracker.checkVersions(tx) {
+	current := d.tracker.checkVersions(tx)
+
+	// The attached copies are what the pod executes on, so they must be the
+	// replicated objects the transaction names, under the proofs verified above.
+	// Like a proof failure, a mismatch is a defect of the wrapper, which the sender
+	// never signed: anyone can wrap a transaction badly, so it returns before the
+	// hash is recorded and leaves the sender free to submit it again. A version
+	// conflict comes from the signed transaction itself and keeps its own verdict.
+	if current {
+		if err := d.checkAttachedObjects(atx, tx); err != nil {
+			logger.Warn("attached objects rejected", "func", funcName, "error", err)
+			d.emitTransaction(tx, false, FailAuth)
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+			return FeeSplit{}
+		}
+	}
+
+	if hashed {
+		d.tracker.markCommitted(txCommit)
+	}
+
+	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
