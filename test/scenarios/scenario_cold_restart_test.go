@@ -263,6 +263,10 @@ func TestScenarioColdRestartEpochs(t *testing.T) {
 	c := harness.NewCluster(t, coldRestartEpochsSize, harness.WithEpochLength(coldRestartEpochsLength))
 	node0 := c.Node(0)
 
+	// A committee of founders alone is the one the file gives back, whatever the restart
+	// forgot: a validator the file does not name has to be in it.
+	requireRegistered(t, node0, c.Spawn())
+
 	// Reach epoch >= 1 before restarting, so the restart happens past the
 	// genesis epoch, whose committee the network file alone would give back.
 	waitNextBoundary(t, node0)
