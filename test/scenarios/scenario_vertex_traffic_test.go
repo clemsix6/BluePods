@@ -101,6 +101,12 @@ func measureIdleTraffic(t *testing.T, size int, maxCopies float64) {
 			t.Fatalf("node %d received %d different vertices over %d rounds", n.Index, seen.vertices, rounds)
 		}
 
+		// Without this, renaming the log line that counts messages would leave a mean of
+		// zero, under any bound. One round of vertices may straddle the window.
+		if seen.messages+size < seen.vertices {
+			t.Fatalf("node %d logged %d messages for %d different vertices: the count is broken", n.Index, seen.messages, seen.vertices)
+		}
+
 		if seen.copies() > maxCopies {
 			t.Errorf("node %d received each vertex %.1f times, more than %.0f", n.Index, seen.copies(), maxCopies)
 		}
