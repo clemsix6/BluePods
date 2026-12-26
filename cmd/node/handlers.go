@@ -12,7 +12,6 @@ import (
 	"BluePods/internal/events"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
-	"BluePods/internal/sync"
 	"BluePods/internal/types"
 )
 
@@ -109,11 +108,7 @@ func (n *Node) GossipTx(tx []byte) {
 }
 
 // setupRequestHandlers configures bidirectional request handlers.
-// Dispatch order is load-bearing. Attestation tags (0x01-0x03) come first, then
-// known client request tags (an exact set, not a range), then the snapshot
-// heuristic, which has no tag and matches a FlatBuffer with RequestId() > 0. The
-// client classification matches exact request tags so a snapshot request, whose
-// FlatBuffer root offset (0x0c) lands in the client-tag range, is not misrouted.
+// A request names its type by its first byte; one that names none is refused.
 func (n *Node) setupRequestHandlers() {
 	n.setupValidatorPredicate()
 
@@ -126,17 +121,8 @@ func (n *Node) setupRequestHandlers() {
 			return n.attHandler.HandleRequest(peer, data)
 		}
 
-		// Handle client-facing messages (explicit tags >= 0x04)
 		if network.IsClientMessage(data) {
 			return n.handleClientMessage(data)
-		}
-
-		// Handle snapshot requests (untagged FlatBuffers, RequestId() > 0)
-		if sync.IsSnapshotRequest(data) {
-			if n.snapManager == nil {
-				return nil, fmt.Errorf("no snapshot manager")
-			}
-			return sync.HandleSnapshotRequest(data, n.snapManager)
 		}
 
 		return nil, fmt.Errorf("unknown request type")
