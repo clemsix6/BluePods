@@ -48,7 +48,7 @@ func (x *txStatusIndex) markPending(hash [32]byte, round uint64) {
 // markCommitted records a transaction's final outcome from the committed stream.
 // If a pending entry already exists its round is preserved, so pruning is
 // anchored to submission time rather than commit time.
-func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx, round uint64) {
+func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx) {
 	state := network.TxStateFinalized
 	if !tx.Success {
 		state = network.TxStateFailed
@@ -59,10 +59,10 @@ func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx, round uint64) {
 
 	existing, ok := x.entries[[32]byte(tx.Hash)]
 
-	entry := txStatusEntry{state: state, reason: uint8(tx.Reason), round: round}
+	entry := txStatusEntry{state: state, reason: uint8(tx.Reason), round: tx.Round}
 	// Preserve the original round from markPending if present, so pruning uses
 	// the submission round rather than the (slightly later) commit round.
-	if ok && existing.round < round {
+	if ok && existing.round < tx.Round {
 		entry.round = existing.round
 	}
 
