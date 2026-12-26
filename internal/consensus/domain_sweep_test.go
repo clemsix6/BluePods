@@ -230,14 +230,12 @@ func sweepManagerTestDAG(t *testing.T, grace uint64) (*DAG, *mockDomainStore, *i
 	t.Helper()
 
 	validators, vs := newTestValidatorSet(3)
-	dag := New(newTestStorage(t), vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil)
+	mgr := index.NewManager()
+	dag := New(newTestStorage(t), vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil, WithIndexer(presetIndexer{mgr}))
 	disableTxAuth(dag)
 
 	domains := newMockDomainStore()
 	dag.SetDomainStore(domains)
-
-	mgr := index.NewManager()
-	dag.SetIndexer(mgr)
 
 	params := DefaultFeeParams()
 	params.GraceEpochs = grace

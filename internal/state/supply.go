@@ -155,17 +155,11 @@ func (s *State) SubCoins(amount uint64) {
 // looks at the coins themselves, so the two part ways as soon as a balance appears
 // or vanishes outside the protocol's own flows. It scans every object: it is a
 // check, not something to call per transaction.
-func CountCoins(src interface {
-	Iterate(fn func(key, value []byte) error) error
-}) (uint64, error) {
+func CountCoins(src prefixIterator) (uint64, error) {
 	var total uint64
 
-	err := src.Iterate(func(key, value []byte) error {
-		if !isObjectKey(key) {
-			return nil
-		}
-
-		if obj := types.GetRootAsObject(value, 0); obj.Kind() == types.ObjectKindCoin {
+	err := IterateObjects(src, func(_ [32]byte, data []byte) error {
+		if obj := types.GetRootAsObject(data, 0); obj.Kind() == types.ObjectKindCoin {
 			return addBalance(&total, obj)
 		}
 
