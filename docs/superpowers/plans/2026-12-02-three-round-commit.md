@@ -186,6 +186,12 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **As built:** `quorum_frontier.go` holds `quorumFrontier` and `holdsStakeQuorum`; `deep_gap.go` holds the request and `MaxRangeVertices`, exported for `cmd/node/vertexfetch.go`. No request is made when the frontier is above the highest buffered round. A response is bounded by a number of vertices and not by bytes, so a range of heavy vertices can still exceed the network's message limit; that bound belongs to the session that serves the requests.
 
+### Added while building Task 1.9: a node announces its founding vertex again
+
+The integration test stalled at round 0 without any attack. `frontierLeafToRebroadcast` read a last signed round of zero as "nothing signed", so a network whose first vertices were lost never started. The store now tells the two apart. Production changes belong to batch 4, but this one blocks Task 1.9. `nextProductionRound` reads zero the same way: Task 4.4 covers it.
+
+- [x] **Commit:** `A node announces its founding vertex again`.
+
 ### Task 1.9: Integration — the whole ingress together
 
 **Files:** Test `internal/consensus/hostile_ingress_test.go`.
