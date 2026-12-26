@@ -46,7 +46,7 @@
 | 1 `review` | Lists by pages, proved at a signed round | nothing | opus, for tasks 1, 2 and 4 |
 | 2 `review` | Summaries, names, stake | batch 1 | sonnet |
 | 3 | Balance, key to pay, `bpctl key` | batch 2 | opus, for task 10 |
-| 4 | Recent activity | batch 4 of `2026-12-26-node-queries.md` | sonnet |
+| 4 | Recent activity | batch 3 of `2026-12-26-node-queries.md` | sonnet |
 | 5 | Payments live | batch 5 of the same | opus |
 | 6 | Speed, scenario, documents | batch 5, and batch 6 of the same | sonnet |
 
