@@ -77,6 +77,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioFullDisk` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -382,9 +383,10 @@ of a pod call.
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, an operation list past its bound, or references
-that are too many, malformed, repeated, or that give both an ID and a domain name.
-It is reached before any signature is checked. Client
+`created_objects_replication`, an operation list past its bound, references that
+are too many, malformed, repeated, or that give both an ID and a domain name, or a
+sender or sponsor that is a small-order key, under which anyone can forge a
+signature. It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.

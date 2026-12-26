@@ -21,7 +21,7 @@ func TestCalculateTxFeeSplit_SeparatesStorage(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -62,7 +62,7 @@ func TestCalculateTxFeeSplit_StorageTracksLiveCount(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(newMockCoinStore(), &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	atxBytes := buildFeeTestATX(t, sender, gasCoinID, 1000, []uint16{2})
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
@@ -106,7 +106,7 @@ func TestDeductFees_PoolsConsumedLocksStorage(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	const startBalance = 1_000_000
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, startBalance, sender, 0))

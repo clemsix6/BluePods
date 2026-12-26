@@ -528,7 +528,7 @@ The network operates in epochs of configurable length (measured in consensus rou
 
 Genesis is initial state, not transactions. The initial coin allocation, the founding validator set, and the founder's bonded self-stake are the ledger's starting state, seeded directly at chain creation rather than injected as fee-less transactions. The founder's self-stake is locked out of its genesis coin so its bonded weight has real backing, which the stake-weighted quorum needs to reach quorum from the very first round.
 
-The genesis epoch is the exception: it holds no frozen snapshot. Its set is still forming as the founding validators register, so freezing it at process startup would capture a partial, per-node-divergent membership, and attestation verification would then recompute holders against a set the client daemon never collected from. The genesis epoch therefore tracks the live validator set, which converges to the same set the daemon syncs. The first frozen snapshot is taken at the first epoch boundary, where the set is already stable.
+The genesis epoch is the exception: no boundary precedes it, and its set is still forming as the founding validators register. Its snapshot is therefore built from committed registrations and rebuilt at each one, until every committed member is bonded; from then on it stays fixed until the first epoch boundary. It never reads the live validator set, where a node counts itself before its own registration commits: two nodes would then compute different holders, and different fees, for the same object.
 
 ### Epoch transitions
 
@@ -701,6 +701,8 @@ A misbehaving daemon can only cause a liveness failure for its own submission, w
 ### Transaction authenticity at commit
 
 A transaction's authenticity, its sender signature, its sponsor signature when sponsored, and its hash, is verified in the commit path on every node, not only at the ingress of the node that first received it. A transaction can reach commit inside a gossiped, producer-signed vertex without ever passing the local ingress check of the node that commits it. If authenticity were checked only at ingress, a relaying node could embed a forged transaction in an otherwise valid vertex and have it commit. The commit-path check recomputes the canonical body hash from the same shared primitive the builder and ingress use (so the three sites cannot drift), checks it against the declared hash, and verifies the sender's signature; for a sponsored transaction it also verifies the sponsor's signature against `fee_payer`. Because the sponsor signs the same body hash, a forged sponsor signature naming a victim as fee payer cannot drain that victim's coin, and neither signature can be swapped after the other is made.
+
+A few encodings of a public key, the all-zero one among them, are points of small order: no secret stands behind them, and anyone can find a signature that verifies. A transaction sent or sponsored by one of these keys is refused, at ingress and at commit alike, against a table written into the protocol, so that no two versions of a cryptographic library can disagree on it. This is what makes the all-zero key a place to freeze an object or burn a coin: anything can be given to it, and nobody can act for it.
 
 ### Ownership enforcement
 
