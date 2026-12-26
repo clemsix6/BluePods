@@ -34,6 +34,13 @@ func VertexQuarantined(vertex, producer [32]byte, round, frontier uint64) {
 		slog.Uint64("frontier", frontier))
 }
 
+// VertexCommitted marks a vertex entering committed history, just before its
+// transactions are applied: the fees and deposits announced until the next one belong
+// to it. Its producer's reward counts the distinct rounds announced here.
+func VertexCommitted(vertex, producer [32]byte, round uint64) {
+	emit(EvVertexCommitted, hexAttr("vertex", vertex), hexAttr("producer", producer), slog.Uint64("round", round))
+}
+
 // RoundAdvanced marks the production round observed from the commit loop (NOT
 // the commit cursor) advancing to round, carrying the round's designated
 // anchor producer so scenarios can target it.

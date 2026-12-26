@@ -62,6 +62,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioDomains` | 5 |
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
+| functional | `TestScenarioRewards` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
@@ -286,6 +287,7 @@ must be called out in the commit that does it.
 | `consensus.vertex.received` | vertex, producer, round |
 | `consensus.vertex.rejected` | vertex, reason |
 | `consensus.vertex.quarantined` | vertex, producer, round, frontier |
+| `consensus.vertex.committed` | vertex, producer, round |
 | `consensus.round.advanced` | round, designated |
 | `consensus.anchor.committed` | round, anchor, producer, vertices |
 | `consensus.round.skipped` | round |
@@ -393,6 +395,15 @@ silent to attest anything within the wait). Such a node never emits
 `fee_summary`, or `unknown` (a defensive fallback for a validation failure
 path that does not map to any of the above; should not occur in practice).
 A rejected vertex is dropped: not stored, not served, not relayed.
+
+`consensus.vertex.committed` marks a vertex entering committed history, just
+before its transactions are applied: the `fees.deducted` and
+`fees.deposit.locked` events up to the next one belong to it. It is what lets
+a journal alone tell who produced in which round, so
+`TestScenarioRewards` recomputes every reward from events
+(`test/scenarios/reward_ledger_test.go`) and compares with the balances the
+node holds. The computation follows the whitepaper and shares no code with
+the node: a change to the reward rules changes both, separately.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
 index root the receiving node disproved against its own committed history at

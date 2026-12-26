@@ -434,6 +434,7 @@ func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 		// into a later one), so keying by round is what lands it in the same bucket
 		// everywhere and keeps the eventual settlement identical.
 		epoch := d.commitEpochForRound(v.Round())
+		events.VertexCommitted(h, extractProducer(v), v.Round())
 		d.creditLiveness(epoch, v, credited)
 		d.epochFees[epoch] = safeAdd(d.epochFees[epoch], d.processTransactions(v, h, commitRound, verdicts).Epoch)
 		d.store.markVertexCommitted(h)

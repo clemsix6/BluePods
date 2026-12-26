@@ -32,6 +32,8 @@ const (
 	// EvVertexQuarantined marks a vertex stored but withheld from relay and
 	// reference because the receiver disproved its anchored index root.
 	EvVertexQuarantined = "consensus.vertex.quarantined"
+	// EvVertexCommitted marks a vertex entering committed history.
+	EvVertexCommitted = "consensus.vertex.committed"
 	// EvRoundAdvanced marks the production round observed from the commit loop
 	// (NOT the commit cursor) advancing.
 	EvRoundAdvanced = "consensus.round.advanced"
