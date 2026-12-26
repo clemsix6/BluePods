@@ -2,6 +2,7 @@ package recent
 
 import (
 	"sync"
+	"time"
 
 	"BluePods/internal/consensus"
 )
@@ -35,7 +36,8 @@ func Defaults() Config {
 // its start and the last decided one has an entry. Records handed to readers never change,
 // so a page is copied as references under the lock and read outside it.
 type Window struct {
-	cfg Config // cfg holds the bounds
+	cfg Config           // cfg holds the bounds
+	now func() time.Time // now is the clock of the machine, replaced by tests
 
 	mu      sync.RWMutex                 // mu guards everything below
 	ring    []*roundEntry                // ring holds the entry of round n at n modulo its length
@@ -50,16 +52,19 @@ type Window struct {
 	index   map[consensus.Hash]Position  // index finds a transaction by its hash
 	signers map[consensus.Hash]*presence // signers counts the rounds each producer signed
 	holders map[uint64]*epochHolders     // holders keeps the validator set of each epoch held
+	pulse   pulse                        // pulse measures the pace of the network
 }
 
 // New returns an empty window.
 func New(cfg Config) *Window {
 	return &Window{
 		cfg:     cfg,
+		now:     time.Now,
 		ring:    make([]*roundEntry, max(cfg.Rounds, 1)),
 		index:   make(map[consensus.Hash]Position),
 		signers: make(map[consensus.Hash]*presence),
 		holders: make(map[uint64]*epochHolders),
+		pulse:   newPulse(),
 	}
 }
 
@@ -76,6 +81,7 @@ func (w *Window) Stored(v consensus.StoredVertex) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	w.pulse.highest = max(w.pulse.highest, v.Round)
 	if !w.accepts(v.Round) {
 		return
 	}
@@ -104,6 +110,8 @@ func (w *Window) accepts(round uint64) bool {
 func (w *Window) Decide(r *consensus.DecidedRound) {
 	txs, txBytes := prepare(r)
 	set := newEpochHolders(r.Holders)
+	executed := countExecuted(r.Txs)
+	now := w.now()
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -114,12 +122,27 @@ func (w *Window) Decide(r *consensus.DecidedRound) {
 
 	w.fileRound(r, set)
 	w.fileTransactions(r.Round, txs, txBytes)
+
+	var finals []int32
 	if r.Committed {
-		w.finalize(r.Round, r.At)
+		finals = w.finalize(r.Round, r.At)
 	}
+	w.pulse.beat(r, executed, finals, now)
 
 	w.dropBefore(min(r.State.OldestRound, r.Round))
 	w.trim(r.Round + 1)
+}
+
+// countExecuted counts the transactions that were not refused.
+func countExecuted(txs []consensus.DecidedTx) uint32 {
+	var executed uint32
+	for i := range txs {
+		if txs[i].Outcome != consensus.OutcomeRefused {
+			executed++
+		}
+	}
+
+	return executed
 }
 
 // open moves the window to the next decided round and reports whether it is new. A window
