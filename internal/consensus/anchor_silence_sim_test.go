@@ -13,13 +13,12 @@ import "testing"
 // Layout (4 validators, equal stake, quorum three of four, capped total 100):
 //   - Round 2 is undecided: two round-3 vertices cite p2's vertex v2, two do not, so
 //     neither the certify nor the blame quorum forms. v2 is the fork target.
-//   - Round 3's designated vertex v3 OMITS v2 (it is one of the round-2 blamers), so
-//     resolving round 2 through v3 SKIPS it.
+//   - Round 3's designated vertex v3 OMITS v2 (it is one of the round-2 blamers).
 //   - Round 3 certifies on the well-informed observer: H, X and p4 all cite v3 at
 //     round 4 (three of four). With H's round-4 vertex missing, the starved observer
 //     sees only two citers, so round 3 is undecided there.
 //   - The round-4 anchor v4 (p4) cites every round-3 vertex, so its causal history
-//     carries v2: resolving round 2 through v4 COMMITS it.
+//     carries v2 along with the four votes on it.
 //   - A survivor chain (the three non-H holders) runs rounds 5-25, so H is absent
 //     from the whole silence span above the round-4 frontier on the starved observer.
 func buildSilenceForkDAGs(t *testing.T) (well, starved *DAG, v2 Hash) {
@@ -147,11 +146,9 @@ func hashesOf(byProducer map[Hash]Hash, vals []testValidator) []Hash {
 // observers built by buildSilenceForkDAGs and asserts they agree on round 2. The
 // only difference between them is the delivery time of one honest holder's vertex,
 // so a divergence is a safety fork: the starved observer, seeing more silence,
-// declares round 3 certification-impossible and resolves round 2 through the
-// round-4 anchor, while the well-informed observer certifies round 3 and resolves
-// round 2 through v3. With the silence rule anchored on evidence rather than the
-// local delivery clock, the starved observer instead waits for the missing vertex,
-// so both reach the same verdict (or one waits while the other could still act).
+// declares round 3 certification-impossible, while the well-informed observer certifies
+// it. Round 3 must weigh nothing in the fate of round 2: both resolve it through the
+// round-4 anchor, whose history holds the same votes for both.
 func TestAnchorSilenceDelayedHolderForksVerdict(t *testing.T) {
 	well, starved, v2 := buildSilenceForkDAGs(t)
 
@@ -174,8 +171,7 @@ func TestAnchorSilenceDelayedHolderForksVerdict(t *testing.T) {
 
 	// The starved observer sees round 3 as silence-certification-impossible: the
 	// delayed holder is absent from the whole span above the frontier, while a stored
-	// blamer alone would not rule certification out. This is the reversible verdict the
-	// scan must not act on past the adjacent round.
+	// blamer alone would not rule certification out. This verdict is reversible.
 	impossible, byBlame := starved.certImpossibility(3)
 	if !impossible || byBlame {
 		t.Fatalf("setup: round 3 must be silence-certification-impossible on the starved observer, got impossible=%v byBlame=%v", impossible, byBlame)
@@ -184,25 +180,10 @@ func TestAnchorSilenceDelayedHolderForksVerdict(t *testing.T) {
 	decWell := well.anchorStatus(2)
 	decStarved := starved.anchorStatus(2)
 
-	// The safety property: two honest observers of the same vertices must never
-	// commit round 2 to different verdicts. A terminal disagreement (one commits,
-	// the other skips) is a zero-rollback fork. A wait on either side is acceptable —
-	// it means that observer has not acted while the other still could.
-	forked := isTerminal(decWell) && isTerminal(decStarved) && !sameVerdict(decWell, decStarved)
-	if forked {
-		t.Fatalf("SAFETY FORK on round 2 from a delayed honest holder: well-informed=%s starved=%s (v2=%x)",
-			describeDecision(decWell, v2), describeDecision(decStarved, v2), v2[:4])
-	}
-
-	// The well-informed observer resolves round 2 through the certified round-3 anchor,
-	// which omits v2, so it SKIPS. The starved observer, lacking the vertex that would
-	// certify round 3, must WAIT for it rather than resolve round 2 through the round-4
-	// anchor that carries v2 — the wait is what averts the fork.
-	if decWell.kind != anchorSkip {
-		t.Fatalf("well-informed observer must skip round 2 through the certified round-3 anchor, got %s", describeDecision(decWell, v2))
-	}
-	if decStarved.kind != anchorWait {
-		t.Fatalf("starved observer must wait on the missing vertex, not act on reversible silence, got %s", describeDecision(decStarved, v2))
+	// Two votes of four cite v2, short of any quorum.
+	if decWell.kind != anchorSkip || !sameVerdict(decWell, decStarved) {
+		t.Fatalf("round 2 decided %s by the well-informed observer and %s by the starved one, want both to skip",
+			describeDecision(decWell, v2), describeDecision(decStarved, v2))
 	}
 }
 

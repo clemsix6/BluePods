@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 
 	"BluePods/internal/types"
@@ -44,37 +45,39 @@ type citationTally struct {
 
 // anchorStatus decides a round's anchor: commit with the resolved vertex, skip, or
 // wait. The round's own direct verdict decides it when certified (commit) or
-// blamed (skip). When it is undecided, the indirect rule scans forward for the
-// FIRST later CERTIFIED anchor and decides the round by whether its producer sits
-// in that anchor's causal history. Later blamed rounds are decided-skips and are
-// scanned past. A later UNDECIDED round normally returns wait, because it could
-// still certify and become the resolving anchor — resolving past it would risk a
-// view-dependent, forking result. The one exception is a later undecided round that
-// is CERTIFICATION-IMPOSSIBLE: such a round can never be the resolving anchor, and
-// the scan passes it to reach the genuinely certified anchor beyond. Without that
-// exception a run of permanently-undecided rounds (an anchor producer that was
-// unreachable when its round passed) wedges the commit cursor forever even though a
-// later certified anchor would resolve it.
+// blamed (skip). When it is undecided, the indirect rule scans forward for the FIRST
+// later CERTIFIED anchor and decides the round by what that anchor's causal history
+// says of it (resolveIndirect).
 //
-// Impossibility has two grades. Blame — a citation quorum against the producer — is
-// immutable: once a round is blame-impossible every node agrees, forever. Silence —
-// a holder absent from a deep span counting as a non-supporter — is REVERSIBLE: a
-// slow holder's vertices shrink the silent set, so a better-informed node may still
-// certify a round a starved node called impossible. Passing a merely silence-
-// impossible round is safe for any round two or more above the queried one, because
-// quorum intersection forces the queried round's designated vertex into every anchor
-// that far ahead, so all of them resolve it identically. The round IMMEDIATELY above
-// the queried one is the sole exception: its certified anchor is one round up and can
-// OMIT that vertex, resolving the queried round the opposite way. That round is passed
-// on silence evidence only when its certification would agree with the later anchor;
-// otherwise the scan waits for the missing vertices. An unavailable stake set still
-// returns wait. Wait therefore holds until every round up to the resolving anchor is
-// decided, blame-impossible, or a silence-impossible round whose certification could
-// not change the outcome.
+// In the strict regime the scan starts two rounds up. The anchor of the round just above
+// is itself one vote on the round: its history holds none of the other votes, so it proves
+// nothing about them, whether it cites the designated vertex or not. An anchor from two
+// rounds up descends from a stake quorum of those votes.
+//
+// Later blamed rounds are decided-skips and are scanned past. A later UNDECIDED round
+// normally returns wait, because it could still certify and become the resolving anchor:
+// resolving past it would risk a view-dependent, forking result. The one exception is a
+// later undecided round that is CERTIFICATION-IMPOSSIBLE: such a round can never be the
+// resolving anchor, and the scan passes it to reach the genuinely certified anchor
+// beyond. Without that exception a run of permanently-undecided rounds (an anchor
+// producer that was unreachable when its round passed) wedges the commit cursor forever
+// even though a later certified anchor would resolve it.
+//
+// Impossibility has two grades. Blame, a citation quorum against the producer, is
+// immutable: once a round is blame-impossible every node agrees, forever. Silence, a
+// holder absent from a deep span counting as a non-supporter, is REVERSIBLE: a slow
+// holder's vertices shrink the silent set, so a better-informed node may still certify a
+// round a starved node called impossible. In the relaxed regime the round just above the
+// queried one is passed on silence evidence only when its certification would agree with
+// the later anchor (scanPastUndecided). An unavailable stake set returns wait.
 func (d *DAG) anchorStatus(round uint64) anchorDecision {
 	latest := d.store.highestRound()
 
 	for r := round; r <= latest; r++ {
+		if r == round+1 && !d.roundIsRelaxed(round) {
+			continue // its anchor holds no vote on the round but its own
+		}
+
 		verdict, vertex := d.directAnchorVerdict(r)
 
 		switch {
@@ -104,10 +107,10 @@ func (d *DAG) anchorStatus(round uint64) anchorDecision {
 // scanPastUndecided decides whether the forward scan for an undecided queried round
 // may pass a later undecided round r. It may pass only a certification-impossible r.
 // Blame-impossibility is immutable and always safe to pass. Silence-impossibility is
-// reversible, so passing r ON SILENCE is unsafe exactly when r is the round
-// immediately above the queried one and its certification could resolve the queried
-// round differently from the later anchor the scan will use; then it waits. The bool
-// is true when the scan may continue past r.
+// reversible, so passing r ON SILENCE is unsafe when r is the round immediately above the
+// queried one, which only a relaxed round consults, and its certification could resolve
+// the queried round differently from the later anchor the scan will use; then it waits.
+// The bool is true when the scan may continue past r.
 func (d *DAG) scanPastUndecided(round, r uint64) (anchorDecision, bool) {
 	impossible, byBlame := d.certImpossibility(r)
 	if !impossible {
@@ -218,14 +221,19 @@ func (d *DAG) directAnchorVerdict(round uint64) (anchorVerdict, Hash) {
 	return d.verdictFromTally(set, d.tallyCitations(round, producer), d.roundIsRelaxed(round))
 }
 
-// tallyCitations classifies each round-N+1 producer as a supporter of every
-// designated-producer vertex it cites among its direct parents, or as a blamer
-// when it cites none. A producer that only cites a different vertex of the
+// tallyCitations classifies each round-N+1 producer by what its stored vertices cite.
+func (d *DAG) tallyCitations(round uint64, producer Hash) citationTally {
+	return d.tallyVotes(d.store.getByRound(round+1), round, producer)
+}
+
+// tallyVotes classifies the producers of the given round-N+1 vertices as supporters of
+// every designated-producer vertex they cite among their direct parents, or as blamers
+// when they cite none. A producer that only cites a different vertex of the
 // designated producer supports that other vertex and is never a blamer: it
 // abstains for the vertices it did not cite, so abstention never feeds blame.
-func (d *DAG) tallyCitations(round uint64, producer Hash) citationTally {
+func (d *DAG) tallyVotes(votes []Hash, round uint64, producer Hash) citationTally {
 	candidates := d.designatedVertexSet(round, producer)
-	cited := d.citationsByProducer(round+1, candidates)
+	cited := d.citationsByProducer(votes, candidates)
 
 	tally := citationTally{
 		supporters: make(map[Hash]map[Hash]bool),
@@ -259,15 +267,15 @@ func (d *DAG) designatedVertexSet(round uint64, producer Hash) map[Hash]bool {
 	return set
 }
 
-// citationsByProducer maps each producer at the round to the set of candidate
-// vertices it cites among its direct parents. A producer that produced a vertex in
-// the round but cites no candidate maps to an empty set, marking it a blamer. An
-// equivocating producer's citations are unioned across its vertices, so it blames
-// only when none of its vertices cites any candidate.
-func (d *DAG) citationsByProducer(round uint64, candidates map[Hash]bool) map[Hash]map[Hash]bool {
+// citationsByProducer maps each producer of the given vertices to the set of candidate
+// vertices it cites among its direct parents. A producer whose vertices cite no
+// candidate maps to an empty set, marking it a blamer. An equivocating producer's
+// citations are unioned across its vertices, so it blames only when none of its
+// vertices cites any candidate.
+func (d *DAG) citationsByProducer(vertices []Hash, candidates map[Hash]bool) map[Hash]map[Hash]bool {
 	result := make(map[Hash]map[Hash]bool)
 
-	for _, hash := range d.store.getByRound(round) {
+	for _, hash := range vertices {
 		vertex := d.store.get(hash)
 		if vertex == nil {
 			continue
@@ -539,11 +547,17 @@ func membersInSet(set *ValidatorSet, producers map[Hash]bool) int {
 	return count
 }
 
-// resolveIndirect decides an undecided round from a later certified anchor: the
-// round commits the lowest-hash vertex of its designated producer that sits in the
-// anchor's causal history, and skips when none does. A certified anchor's causal
-// history is agreed across nodes, so the resolution is deterministic; it waits when
-// that history is not fully present locally.
+// resolveIndirect decides an undecided round from a later certified anchor. A certified
+// anchor's causal history is agreed across nodes, so the resolution is deterministic; it
+// waits when that history is not fully present locally.
+//
+// In the strict regime the history holds the votes of a stake quorum on the round, and the
+// round is skipped exactly when those votes leave none for a certificate. That agrees with
+// every node that decided the round from its votes alone, as long as each member votes
+// once and two quorums share more than a third of the stake: where a certificate exists,
+// the votes against it are too few to rule it out in any history; where a quorum blamed
+// the producer, any history holds enough of that blame to do so. Otherwise it commits the
+// lowest-hash vertex of the designated producer that the history carries.
 //
 // Both skip paths are view-dependent in the RELAXED bootstrap regime, where a single
 // supporter certifies: a node that decided before a straggler's backlog arrived would
@@ -576,6 +590,10 @@ func (d *DAG) resolveIndirect(round uint64, certified Hash) anchorDecision {
 		return anchorDecision{kind: anchorWait}
 	}
 
+	if !d.roundIsRelaxed(round) && d.ruledOutWithin(history, round, producer) {
+		return anchorDecision{kind: anchorSkip}
+	}
+
 	dec := decideMembership(candidates, history)
 	if dec.kind == anchorSkip && d.roundIsRelaxed(round) && d.relaxedSupporterStillPossible(round, producer) {
 		// The resolving anchor omits every candidate, but the relaxed regime certifies
@@ -587,6 +605,23 @@ func (d *DAG) resolveIndirect(round uint64, certified Hash) anchorDecision {
 	}
 
 	return dec
+}
+
+// ruledOutWithin reports whether the votes an anchor's history holds on a round leave no
+// possible quorum for its designated vertex.
+func (d *DAG) ruledOutWithin(history []Hash, round uint64, producer Hash) bool {
+	set, ok := d.HoldersForEpoch(d.commitEpochForRound(round + 1))
+	if !ok {
+		return false
+	}
+
+	voted := make(map[Hash]bool)
+	for _, hash := range d.store.getByRound(round + 1) {
+		voted[hash] = true
+	}
+	votes := slices.DeleteFunc(slices.Clone(history), func(hash Hash) bool { return !voted[hash] })
+
+	return d.certificationRuledOut(set, d.tallyVotes(votes, round, producer).blamers)
 }
 
 // relaxedSupporterStillPossible reports whether an undecided relaxed round could still
