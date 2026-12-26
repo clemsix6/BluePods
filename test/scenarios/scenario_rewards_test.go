@@ -48,7 +48,7 @@ func TestScenarioRewards(t *testing.T) {
 
 	c := harness.NewCluster(t, rewardsScenarioSize, harness.WithEpochLength(rewardsEpochLength))
 	node0, cli := c.Node(0), c.Client(0)
-	mover, target, leaver := walletFromNodeKey(t, c.Node(1)), walletFromNodeKey(t, c.Node(2)), walletFromNodeKey(t, c.Node(3))
+	mover := walletFromNodeKey(t, c.Node(1))
 
 	// Every coin the steps spend is funded first: a later one would move the founder's
 	// reward coin, which is also the reserve.
@@ -59,6 +59,7 @@ func TestScenarioRewards(t *testing.T) {
 
 	waitNextBoundary(t, node0)
 	before := readRewards(t, c)
+	target, leaver := pickCounted(t, c, before.ledger)
 
 	spendFees(t, c, cli, payer, payerCoin)
 	waitNextBoundary(t, node0)
@@ -88,6 +89,28 @@ func TestScenarioRewards(t *testing.T) {
 	requireRewardsMatch(t, before, after)
 	requireStakesMatch(t, cli, after, position, mover.Pubkey(), target.Pubkey())
 	requireRewardCasesCrossed(t, after.ledger, hexID(leaver.Pubkey()))
+}
+
+// pickCounted returns two validators whose vertices the chain was still committing when
+// the last epoch closed: one to delegate to, one to leave. A validator can run and no
+// longer be counted, after falling behind. It then earns nothing, and the cases this
+// scenario exists for would not be crossed.
+func pickCounted(t *testing.T, c *harness.Cluster, ledger *rewardLedger) (target, leaver *client.Wallet) {
+	t.Helper()
+
+	var counted []*client.Wallet
+	for i := 2; i < rewardsScenarioSize; i++ {
+		if w := walletFromNodeKey(t, c.Node(i)); ledger.stillCounted(hexID(w.Pubkey())) {
+			counted = append(counted, w)
+		}
+	}
+
+	if len(counted) < 2 {
+		ledger.dump()
+		t.Fatalf("%d of the validators this scenario can use still have their vertices committed, it needs 2", len(counted))
+	}
+
+	return counted[0], counted[1]
 }
 
 // spendFees sends a few fee-paying transactions, one after the other.
@@ -192,7 +215,9 @@ func requireStakesMatch(t *testing.T, cli *client.Client, after rewardReading, p
 
 	want := after.ledger.live[hexID(validator)].positions[hexID(position)]
 	if want <= movedDelegation {
-		t.Errorf("the delegator earned nothing on %d", movedDelegation)
+		paid := after.ledger.epoch - 2
+		t.Errorf("the delegator earned nothing on %d: its validator had %d rounds committed in epoch %d, the last one paid",
+			movedDelegation, len(after.ledger.rounds[paid][hexID(validator)]), paid)
 	}
 	requireDelegationPosition(t, cli, position, delegator, validator, want)
 

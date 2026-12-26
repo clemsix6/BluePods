@@ -16,6 +16,10 @@ const (
 	// ledgerFounderShare is the part of the initial supply genesis locks as the
 	// founder's stake: one part in this many.
 	ledgerFounderShare = 10
+
+	// ledgerRecentRounds is how far back from the end of an epoch a validator must have
+	// had a vertex committed to be seen as still counted.
+	ledgerRecentRounds = 10
 )
 
 // rewardLedger recomputes what every validator and delegator must be paid, from the
@@ -242,6 +246,18 @@ func (l *rewardLedger) pay(validator string, stake *ledgerStake, share uint64) u
 func (l *rewardLedger) stakeMoved(epoch uint64) bool {
 	for validator, then := range l.committee[epoch] {
 		if now := l.live[validator]; now == nil || now.self != then.self || now.total() != then.total() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// stillCounted reports whether a validator had a vertex committed in the last rounds of
+// the epoch that closed last.
+func (l *rewardLedger) stillCounted(validator string) bool {
+	for back := uint64(0); back < ledgerRecentRounds; back++ {
+		if l.rounds[l.epoch-1][validator][l.epoch*l.epochLength-back] {
 			return true
 		}
 	}

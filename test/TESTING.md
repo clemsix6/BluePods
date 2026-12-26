@@ -434,7 +434,9 @@ a journal alone tell who produced in which round, so
 `TestScenarioRewards` recomputes every reward from events
 (`test/scenarios/reward_ledger_test.go`) and compares with the balances the
 node holds. The computation follows the whitepaper and shares no code with
-the node: a change to the reward rules changes both, separately.
+the node: a change to the reward rules changes both, separately. The validator it
+delegates to and the one it has leave are chosen among those whose vertices the
+chain still commits, and the scenario fails when fewer than two are left.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
 index root the receiving node disproved against its own committed history at
