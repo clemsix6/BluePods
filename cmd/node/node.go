@@ -77,25 +77,6 @@ func NewNode(cfg *Config) (*Node, error) {
 	n := &Node{cfg: cfg, stats: newStats(), txIndex: newTxStatusIndex()}
 	n.useTUI = !cfg.LogMode && cfg.LogFormat != "json" && term.IsTerminal(int(os.Stdout.Fd()))
 
-	// Listener mode needs storage for snapshot and network
-	if cfg.Listener {
-		if cfg.BootstrapAddr == "" {
-			return nil, fmt.Errorf("listener mode requires --bootstrap-addr")
-		}
-
-		if err := n.initStorage(); err != nil {
-			return nil, err
-		}
-
-		if err := n.initNetwork(); err != nil {
-			n.Close()
-			return nil, err
-		}
-
-		return n, nil
-	}
-
-	// Full node initialization
 	if err := n.initStorage(); err != nil {
 		return nil, err
 	}
@@ -115,7 +96,7 @@ func NewNode(cfg *Config) (*Node, error) {
 		return nil, err
 	}
 
-	// Skip DAG creation for validators that will sync: they create theirs after
+	// Skip DAG creation for nodes that will sync: they create theirs after
 	// receiving the snapshot. A node restarting over state it already owns is
 	// not one of them, however much its flags look alike — it builds its DAG
 	// here, from the data directory, and syncs nothing (see resume.go).
@@ -131,19 +112,14 @@ func NewNode(cfg *Config) (*Node, error) {
 
 // Run starts the node and blocks until shutdown signal.
 func (n *Node) Run() error {
-	// Listener mode: sync then observe
-	if n.cfg.Listener {
-		return n.runListener()
-	}
-
 	// Restart over the node's own committed state: boot from it and rejoin.
 	if n.resumesFromLocalState() {
 		return n.runResume()
 	}
 
-	// Validator mode: sync then participate (not bootstrap, has bootstrap-addr)
+	// Join: sync from the upstream, then participate or, in listener mode, follow
 	if !n.cfg.Bootstrap && n.cfg.BootstrapAddr != "" {
-		return n.runValidator()
+		return n.runJoin()
 	}
 
 	// Bootstrap mode: start fresh
