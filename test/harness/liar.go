@@ -214,12 +214,18 @@ func (l *Liar) quorumLocked(round uint64) bool {
 // sign forges a vertex that vouches for the same committed state as the last honest vertex
 // heard: its parents and its round are then the only things a node can hold against it.
 func (l *Liar) sign(round uint64, parents ...Link) Forged {
-	l.mu.Lock()
-	l.clock = max(l.clock+1, uint64(time.Now().UnixNano()))
-	content := vertexContent{round: round, timestamp: l.clock, anchor: l.anchor, parents: parents}
-	l.mu.Unlock()
+	return forge(l.key, l.content(round, parents))
+}
 
-	return forge(l.key, content)
+// content returns what a vertex at round naming parents says, under a timestamp never
+// signed before.
+func (l *Liar) content(round uint64, parents []Link) vertexContent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.clock = max(l.clock+1, uint64(time.Now().UnixNano()))
+
+	return vertexContent{round: round, timestamp: l.clock, anchor: l.anchor, parents: parents}
 }
 
 // broadcast sends a vertex to every honest node. A node that is gone or too slow misses
@@ -268,6 +274,52 @@ func (l *Liar) Pubkey() [32]byte {
 // Forge signs a vertex at round naming parents, whatever they are. Nothing is sent.
 func (l *Liar) Forge(round uint64, parents ...Link) Forged {
 	return l.sign(round, parents...)
+}
+
+// ForgeHeavy signs a vertex like Forge, filled with a transaction of size bytes that no
+// node will execute.
+func (l *Liar) ForgeHeavy(round uint64, size int, parents ...Link) Forged {
+	content := l.content(round, parents)
+	content.filler = make([]byte, size)
+
+	return forge(l.key, content)
+}
+
+// Round returns the highest round heard from an honest node.
+func (l *Liar) Round() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.round
+}
+
+// Heard returns the vertices received at round, in the order they came.
+func (l *Liar) Heard(round uint64) []Link {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return append([]Link{}, l.heard[round]...)
+}
+
+// Send sends the vertices to every honest node, in order.
+func (l *Liar) Send(vertices ...Forged) {
+	l.t.Helper()
+
+	for _, target := range l.targets {
+		l.SendTo(target.node.Index, vertices...)
+	}
+}
+
+// SendTo sends the vertices to node index alone. A lie that does not leave proves nothing,
+// so a failed send fails the test.
+func (l *Liar) SendTo(index int, vertices ...Forged) {
+	l.t.Helper()
+
+	for _, v := range vertices {
+		if err := l.peer(index).Send(v.Data); err != nil {
+			l.t.Fatalf("send a vertex of round %d to node %d: %v", v.Round, index, err)
+		}
+	}
 }
 
 // Graft pulls root into the history the honest nodes are building. It sends root, a chain

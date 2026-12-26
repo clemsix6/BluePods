@@ -30,6 +30,14 @@ func TestForge(t *testing.T) {
 		t.Fatal("a forged vertex naming a stored parent was not stored")
 	}
 
+	heavy := forge(key, vertexContent{round: 1, timestamp: 4, parents: []Link{first.Link}, filler: make([]byte, 1<<20)})
+	if len(heavy.Data) < 1<<20 {
+		t.Errorf("a vertex filled with %d bytes weighs %d", 1<<20, len(heavy.Data))
+	}
+	if !dag.AddVertex(heavy.Data) {
+		t.Error("a forged vertex carrying a transaction was not stored")
+	}
+
 	twin := forge(key, vertexContent{round: 1, timestamp: 3, parents: []Link{first.Link}})
 	if twin.Hash == second.Hash {
 		t.Error("two vertices of one round share an identity")

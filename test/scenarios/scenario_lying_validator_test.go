@@ -1,30 +1,10 @@
 package scenarios
 
 import (
+	"slices"
 	"testing"
-	"time"
 
-	"BluePods/pkg/client"
 	"BluePods/test/harness"
-)
-
-const (
-	// lyingScenarioSize leaves a quorum of honest stake once one validator lies.
-	lyingScenarioSize = 5
-
-	// liarIndex is the validator that lies. It is not the bootstrap, so the node every
-	// client talks to stays honest.
-	liarIndex = 3
-
-	// lyingProgress is how many rounds the honest nodes must commit past an attack.
-	lyingProgress = 20
-
-	// lyingBudget is what one attack may cost: the honest nodes commit lyingProgress
-	// rounds within it.
-	lyingBudget = 30 * time.Second
-
-	// verdictPoll is the period at which a node is asked again what it made of a vertex.
-	verdictPoll = 200 * time.Millisecond
 )
 
 // TestScenarioLyingValidator replaces one registered validator with an adversary that
@@ -41,16 +21,7 @@ func TestScenarioLyingValidator(t *testing.T) {
 	c := harness.NewCluster(t, lyingScenarioSize)
 	liar := c.Impersonate(liarIndex)
 
-	// The adversary must be taken for the validator it replaces, and the cluster must be
-	// healthy with it: only then does what follows measure the lies.
-	t.Run("tells_the_truth", func(t *testing.T) {
-		replaced := c.Node(liarIndex).Journal().Events("consensus.vertex.produced")
-		last, _ := replaced[len(replaced)-1].Attrs["round"].(float64)
-
-		requireNoErr(t, c.WaitAll(stepCtx(t), "consensus.vertex.received",
-			harness.Attr("producer", hexID(liar.Pubkey())), harness.AttrGE("round", uint64(last)+1)))
-		requireHonestProgress(t, c)
-	})
+	t.Run("tells_the_truth", func(t *testing.T) { requireTrusted(t, c, liar) })
 
 	// Every vertex of this chain is well formed. It is an attack by its length alone, and
 	// it shows that the ones after it are not judged on the chain that carries them.
@@ -72,82 +43,74 @@ func TestScenarioLyingValidator(t *testing.T) {
 		requireHonestProgress(t, c)
 	})
 
-	requireZeroRollback(t, c)
-}
+	// The parent exists, but only the liar has it. A node cannot tell it from an invented
+	// one: it must wait without storing the child, and store it once the parent comes.
+	t.Run("names_a_parent_it_withholds", func(t *testing.T) {
+		withheld, child := withholdParent(liar, 0)
+		liar.Send(child)
+		requireHonestProgress(t, c)
+		requireNotStored(t, c, liar, child)
 
-// requireJudged fails the test unless v reached every honest node, which stored or refused it.
-func requireJudged(t *testing.T, c *harness.Cluster, liar *harness.Liar, v harness.Forged) {
-	t.Helper()
-
-	waitVerdict(t, c, v, func(n *harness.Node) bool {
-		refused := n.Journal().Events("consensus.vertex.rejected", harness.Attr("vertex", hexID(v.Hash)))
-
-		return len(refused) > 0 || liar.Holds(n.Index, v.Hash)
+		liar.Send(withheld)
+		requireStored(t, c, liar, child)
 	})
-}
 
-// waitVerdict blocks until reached holds on every honest node, failing the test after
-// stepTimeout.
-func waitVerdict(t *testing.T, c *harness.Cluster, v harness.Forged, reached func(*harness.Node) bool) {
-	t.Helper()
+	// Every mention of a parent costs a check, and this parent is heavy.
+	t.Run("names_a_heavy_parent_thousands_of_times", func(t *testing.T) {
+		round, below := inProgress(liar)
+		heavy := liar.ForgeHeavy(round, 2<<20, below...)
+		liar.Send(heavy)
+		requireJudged(t, c, liar, heavy)
 
-	deadline := time.Now().Add(stepTimeout)
+		v := liar.Forge(round+1, slices.Repeat([]harness.Link{heavy.Link}, mostParents)...)
+		liar.Send(v)
+		requireRefused(t, c, v)
+		requireHonestProgress(t, c)
+	})
 
-	for _, n := range c.Alive() {
-		for !reached(n) {
-			if time.Now().After(deadline) {
-				t.Fatalf("node %d never settled on the forged vertex of round %d", n.Index, v.Round)
-			}
-			time.Sleep(verdictPoll)
-		}
-	}
-}
+	// A node that stored it could never serve it to one that missed it.
+	t.Run("signs_a_vertex_too_large_to_serve", func(t *testing.T) {
+		round, below := inProgress(liar)
+		v := liar.ForgeHeavy(round, largestVertex, below...)
+		liar.Send(v)
+		requireRefused(t, c, v)
+		requireHonestProgress(t, c)
+	})
 
-// requireHonestProgress fails the test unless every honest node commits lyingProgress more
-// rounds within lyingBudget, and a transaction sent now gets the same verdict on all.
-func requireHonestProgress(t *testing.T, c *harness.Cluster) {
-	t.Helper()
+	// The rest of the cluster learns of it from that node alone.
+	t.Run("sends_a_large_vertex_to_one_node", func(t *testing.T) {
+		round, below := inProgress(liar)
+		v := liar.ForgeHeavy(round, largestVertex-largestVertex/8, below...)
+		liar.SendTo(0, v)
+		requireStored(t, c, liar, v)
+		requireHonestProgress(t, c)
+	})
 
-	start := time.Now()
-	target := highestCommitted(t, c) + lyingProgress
+	t.Run("lies_about_who_signed_a_parent", func(t *testing.T) {
+		round, below := inProgress(liar)
+		v := liar.Forge(round, harness.Link{Hash: below[0].Hash, Producer: liar.Pubkey()})
+		liar.Send(v)
+		requireJudged(t, c, liar, v)
+		requireHonestProgress(t, c)
+	})
 
-	for _, n := range c.Alive() {
-		for committedRound(n) < target {
-			if time.Since(start) > lyingBudget {
-				t.Fatalf("node %d committed up to round %d in %v, want %d", n.Index, committedRound(n), lyingBudget, target)
-			}
-			time.Sleep(eventPollInterval)
-		}
-	}
-	t.Logf("%d rounds committed on every honest node in %v", lyingProgress, time.Since(start).Round(time.Millisecond))
+	t.Run("names_a_parent_of_another_round", func(t *testing.T) {
+		round, stored := inProgress(liar)
+		requireStored(t, c, liar, harness.Forged{Link: stored[0], Round: round - 1})
 
-	cli := c.Client(0)
-	w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 100_000)
-	_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
-	requireNoErr(t, err)
-	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
-}
+		v := liar.Forge(round+1, stored[0])
+		liar.Send(v)
+		requireRefused(t, c, v)
+		requireHonestProgress(t, c)
+	})
 
-// highestCommitted returns the highest round an honest node has committed.
-func highestCommitted(t *testing.T, c *harness.Cluster) uint64 {
-	t.Helper()
+	// A node measures how late it is by the rounds it hears of.
+	t.Run("claims_a_round_far_ahead", func(t *testing.T) {
+		v := liar.Forge(liar.Round()+1_000_000, inventedParents(1)...)
+		liar.Send(v)
+		requireWaiting(t, c, v)
+		requireHonestProgress(t, c)
+	})
 
-	var highest uint64
-	for _, n := range c.Alive() {
-		highest = max(highest, committedRound(n))
-	}
-
-	return highest
-}
-
-// committedRound returns the round of the last anchor n committed.
-func committedRound(n *harness.Node) uint64 {
-	committed := n.Journal().Events("consensus.anchor.committed")
-	if len(committed) == 0 {
-		return 0
-	}
-
-	round, _ := committed[len(committed)-1].Attrs["round"].(float64)
-
-	return uint64(round)
+	requireZeroRollback(t, c)
 }

@@ -67,6 +67,9 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioLyingValidator` | 5 |
+| adversarial | `TestScenarioEquivocation` | 5 |
+| adversarial | `TestScenarioInventedParentFlood` | 5 |
+| adversarial | `TestScenarioLaggingNode` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -217,16 +220,21 @@ network layer. Nothing in the node binary knows about it. Between two lies the
 `Liar` signs the vertex expected of it at each round, so a scenario measures a
 lying validator and not a missing one.
 
-`Forge` signs any vertex, and `Graft` ties it to the rounds in progress through a
-private chain, which is how an old or orphan vertex gets into the history honest
-nodes commit. A node refuses a vertex whose bytes are not in the one form it
-writes, whatever the vertex says:
-`forge.go` is the only file that knows that form, and `TestForge` fails when it
-no longer matches the node's.
+`Forge` and `ForgeHeavy` sign any vertex, `Send` and `SendTo` deliver it to all nodes
+or to one, and `Graft` ties it to the rounds in progress through a private chain,
+which is how an old or orphan vertex gets into the history honest nodes commit. A
+node refuses a vertex whose bytes are not in the one form it writes, whatever the
+vertex says: `forge.go` is the only file that knows that form, and `TestForge` fails
+when it no longer matches the node's.
 
-An attack must prove that it arrived, or a lie lost on the way would pass for one
-the nodes resisted. Ask the node with `Holds` rather than reading its events: a
-vertex set aside on arrival and stored later is not announced.
+A lying scenario starts with the impostor telling the truth, and each attack then
+has a budget: the honest nodes commit a fixed number of rounds within a fixed time,
+and agree on a new transaction. An attack must also prove that it arrived, or a lie
+lost on the way would pass for one the nodes resisted. Ask the node with `Holds`
+rather than reading its events: a vertex set aside on arrival is not announced when
+it is stored or refused later.
+
+`Cluster.AddMutePeers` connects strangers that take every request and never answer.
 
 ### Invariants
 
@@ -256,8 +264,11 @@ what to do when the checker is right to fail.
 | `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) Impersonate(i) *Liar` | Replace node `i` with a validator that signs what the test tells it to |
-| `(*Liar) Forge(round, parents...) Forged` / `Graft(root) Forged` | Sign any vertex, and tie it to the rounds in progress |
+| `(*Liar) Forge(round, parents...)` / `ForgeHeavy(round, size, parents...)` / `Graft(root)` | Sign any vertex, fill it, or tie it to the rounds in progress |
+| `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
+| `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
 | `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
+| `(*Cluster) AddMutePeers(count)` | Connect strangers that never answer a request |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |

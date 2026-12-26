@@ -1,0 +1,109 @@
+package scenarios
+
+import (
+	"testing"
+	"time"
+
+	"BluePods/test/harness"
+)
+
+const (
+	// laggingIndex is the node cut from the others until it lags.
+	laggingIndex = 4
+
+	// lag is how many rounds the lagging node misses.
+	lag = 30
+)
+
+// TestScenarioLaggingNode cuts one node from the others until it lags, then lets it catch
+// up while someone gets in its way. It must commit every round it missed within the same
+// budget as with nobody in its way.
+func TestScenarioLaggingNode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scenario")
+	}
+
+	c := harness.NewCluster(t, lyingScenarioSize)
+	liar := c.Impersonate(liarIndex)
+	requireTrusted(t, c, liar)
+
+	t.Run("nobody_in_its_way", func(t *testing.T) {
+		requireCatchUp(t, c, liar, func() {})
+	})
+
+	// These vertices wait on the lagging node alone, while it stores the ones it missed.
+	t.Run("large_vertices_that_wait", func(t *testing.T) {
+		const (
+			count = 3       // count is how many are sent
+			size  = 2 << 20 // size is the filler of each
+		)
+
+		var parents, children [count]harness.Forged
+		requireCatchUp(t, c, liar, func() {
+			for i := range count {
+				parents[i], children[i] = withholdParent(liar, size)
+				liar.SendTo(laggingIndex, children[i])
+			}
+		})
+
+		// Storing them once their parents come proves that they were there all along.
+		for i := range count {
+			liar.Send(parents[i])
+			waitHeld(t, liar, laggingIndex, children[i])
+		}
+	})
+
+	// A third of the peers it can ask take its requests and never answer.
+	t.Run("a_third_of_its_peers_never_answer", func(t *testing.T) {
+		c.AddMutePeers((lyingScenarioSize - 1) / 2)
+		requireCatchUp(t, c, liar, func() {})
+	})
+
+	requireZeroRollback(t, c)
+}
+
+// requireCatchUp cuts the lagging node from the honest ones for lag rounds, runs disturb,
+// brings the node back and fails the test unless it commits every round it missed within
+// lyingBudget.
+func requireCatchUp(t *testing.T, c *harness.Cluster, liar *harness.Liar, disturb func()) {
+	t.Helper()
+
+	var others []int
+	for _, n := range c.Alive() {
+		if n.Index != laggingIndex {
+			others = append(others, n.Index)
+		}
+	}
+
+	c.Partition([]int{laggingIndex}, others)
+	missed := liar.Round() + lag
+	waitRound(t, liar, missed)
+
+	disturb()
+	c.Heal()
+
+	requireCommitted(t, c, missed)
+	requireHonestProgress(t, c)
+}
+
+// waitRound blocks until the honest nodes build round, failing the test after stepTimeout.
+func waitRound(t *testing.T, liar *harness.Liar, round uint64) {
+	t.Helper()
+
+	for deadline := time.Now().Add(stepTimeout); liar.Round() < round; time.Sleep(eventPollInterval) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the honest nodes are at round %d after %v, want %d", liar.Round(), stepTimeout, round)
+		}
+	}
+}
+
+// waitHeld blocks until node index stores v, failing the test after stepTimeout.
+func waitHeld(t *testing.T, liar *harness.Liar, index int, v harness.Forged) {
+	t.Helper()
+
+	for deadline := time.Now().Add(stepTimeout); !liar.Holds(index, v.Hash); time.Sleep(verdictPoll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("node %d never stored the forged vertex of round %d", index, v.Round)
+		}
+	}
+}

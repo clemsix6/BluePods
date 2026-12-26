@@ -6,6 +6,7 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/genesis"
 	"BluePods/internal/types"
 )
 
@@ -37,6 +38,7 @@ type vertexContent struct {
 	timestamp uint64 // timestamp is the clock reading it carries, which also tells two otherwise equal vertices apart
 	anchor    anchor // anchor is the committed state it vouches for
 	parents   []Link // parents are the vertices it names, real or not
+	filler    []byte // filler is the argument of the one transaction it carries, or nil for a vertex without any
 }
 
 // seal is what signing adds to a vertex.
@@ -54,23 +56,27 @@ type seal struct {
 func forge(key ed25519.PrivateKey, content vertexContent) Forged {
 	producer := [32]byte(key.Public().(ed25519.PublicKey))
 
-	identity, bodyHash, _ := consensus.VertexIdentity(writeVertex(producer, content, seal{}))
+	var tx []byte
+	if content.filler != nil {
+		tx = genesis.BuildAttestedTx(key, [32]byte{}, "", content.filler, nil, 0, nil)
+	}
+
+	identity, bodyHash, _ := consensus.VertexIdentity(writeVertex(producer, content, tx, seal{}))
 	signed := seal{identity: identity, bodyHash: bodyHash, signature: ed25519.Sign(key, identity[:])}
 
 	return Forged{
 		Link:  Link{Hash: identity, Producer: producer},
 		Round: content.round,
-		Data:  writeVertex(producer, content, signed),
+		Data:  writeVertex(producer, content, tx, signed),
 	}
 }
 
-// writeVertex serializes a vertex without transactions. The order of the writes decides
-// the bytes, so it follows the one of the consensus package.
-func writeVertex(producer [32]byte, content vertexContent, s seal) []byte {
-	b := flatbuffers.NewBuilder(1024)
+// writeVertex serializes a vertex, with tx as its only transaction when there is one. The
+// order of the writes decides the bytes, so it follows the one of the consensus package.
+func writeVertex(producer [32]byte, content vertexContent, tx []byte, s seal) []byte {
+	b := flatbuffers.NewBuilder(1024 + len(tx))
 
-	types.VertexStartTransactionsVector(b, 0)
-	txs := b.EndVector(0)
+	txs := writeTransactions(b, tx)
 	fees := writeFeeSummary(b)
 	parents := writeLinks(b, content.parents)
 
@@ -98,7 +104,35 @@ func writeVertex(producer [32]byte, content vertexContent, s seal) []byte {
 	return b.FinishedBytes()
 }
 
-// writeFeeSummary serializes the summary of a vertex that carries no transaction.
+// writeTransactions serializes the transactions of a vertex: tx alone, or none.
+func writeTransactions(b *flatbuffers.Builder, tx []byte) flatbuffers.UOffsetT {
+	if tx == nil {
+		types.VertexStartTransactionsVector(b, 0)
+		return b.EndVector(0)
+	}
+
+	inner := genesis.RebuildTxInBuilder(b, types.GetRootAsAttestedTransaction(tx, 0).Transaction(nil))
+
+	types.AttestedTransactionStartObjectsVector(b, 0)
+	objects := b.EndVector(0)
+	types.AttestedTransactionStartProofsVector(b, 0)
+	proofs := b.EndVector(0)
+
+	types.AttestedTransactionStart(b)
+	types.AttestedTransactionAddTransaction(b, inner)
+	types.AttestedTransactionAddObjects(b, objects)
+	types.AttestedTransactionAddProofs(b, proofs)
+	types.AttestedTransactionAddAttestationEpoch(b, 0)
+	attested := types.AttestedTransactionEnd(b)
+
+	types.VertexStartTransactionsVector(b, 1)
+	b.PrependUOffsetT(attested)
+
+	return b.EndVector(1)
+}
+
+// writeFeeSummary serializes the summary of a vertex whose transaction, if any, pays
+// nothing.
 func writeFeeSummary(b *flatbuffers.Builder) flatbuffers.UOffsetT {
 	types.FeeSummaryStart(b)
 	types.FeeSummaryAddTotalFees(b, 0)
