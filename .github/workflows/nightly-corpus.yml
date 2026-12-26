@@ -50,8 +50,11 @@ jobs:
       # The full corpus, one scenario at a time (the testing guide's rule). The
       # list comes from the test binary, so a scenario cannot be left out. Every
       # scenario is always attempted: a red does not stop the sweep, the job fails
-      # at the end with the verdict table in the summary.
+      # at the end with the verdict table in the summary. The step has its own limit,
+      # below the job's: past the job's, GitHub cancels instead of failing, and
+      # nothing after this step would run to report the night.
       - name: Run full corpus
+        timeout-minutes: 150
         run: |
           set -euo pipefail
           mkdir -p corpus-logs
