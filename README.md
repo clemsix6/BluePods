@@ -8,7 +8,7 @@ This page is the short version. The rest lives in two documents of record: [VISI
 
 ## Build and run
 
-You will need Go 1.26 or newer and Rust with the WebAssembly target (`rustup target add wasm32-unknown-unknown`). Building the pod with `make release` also compiles the `wasm-gas` instrumenter and stitches gas metering into the deployed `build/pod.wasm`.
+You will need Go 1.27 or newer and Rust with the WebAssembly target (`rustup target add wasm32-unknown-unknown`). Building the pod with `make release` also compiles the `wasm-gas` instrumenter and stitches gas metering into the deployed `build/pod.wasm`.
 
 ```bash
 cd pods/pod-system && make release && cd ../..

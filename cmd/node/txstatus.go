@@ -34,18 +34,25 @@ func newTxStatusIndex() *txStatusIndex {
 }
 
 // markPending records a freshly ingested transaction as pending, without
-// downgrading a hash that already has a committed outcome.
+// downgrading a hash that already has a committed outcome. A refusal for a last epoch
+// too far ahead is not an outcome: the same bytes sent again later can commit, and a
+// wallet that still read them as refused would sign a second payment.
 func (x *txStatusIndex) markPending(hash [32]byte, round uint64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 
-	if _, ok := x.entries[hash]; ok {
+	existing, ok := x.entries[hash]
+	early := existing.state == network.TxStateFailed && consensus.FailReason(existing.reason) == consensus.FailTooFar
+	if ok && !early {
 		return
 	}
 	x.entries[hash] = txStatusEntry{state: network.TxStatePending, round: round}
 }
 
-// markCommitted records a transaction's final outcome from the committed stream.
+// markCommitted records a transaction's outcome from the committed stream. Once it is
+// finalized nothing changes it: the same hash comes back refused when someone sends the
+// transaction again past its last epoch, or a copy with a damaged signature. A failure
+// can still give way, since such a copy may commit before the genuine one.
 // If a pending entry already exists its round is preserved, so pruning is
 // anchored to submission time rather than commit time.
 func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx) {
@@ -58,6 +65,9 @@ func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx) {
 	defer x.mu.Unlock()
 
 	existing, ok := x.entries[[32]byte(tx.Hash)]
+	if ok && existing.state == network.TxStateFinalized {
+		return
+	}
 
 	entry := txStatusEntry{state: state, reason: uint8(tx.Reason), round: tx.Round}
 	// Preserve the original round from markPending if present, so pruning uses

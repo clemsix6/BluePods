@@ -14,7 +14,7 @@ mechanisms; this document covers the scenario corpus only.
 
 ## Prerequisites
 
-- Go 1.26 or newer.
+- Go 1.27 or newer.
 - The system pod built once: `cd pods/pod-system && make release && cd ../..`.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
@@ -351,7 +351,7 @@ must be called out in the commit that does it.
 `tx.committed`'s `reason` attribute is always present: an empty string on
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
-`duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
+`duplicate`, `expired`, `valid_until_too_far`, `execution_error`, `declared_ops`,
 `delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
 `bls_pop_invalid`, `stake_rejected`.
 
@@ -359,6 +359,14 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `undelegate` the protocol refused, for want of funds or of a known validator for
 instance. Moving stake is all such a transaction does, so it fails whole: no
 stake event is emitted, no object version advances, and only the fee is taken.
+
+`expired` and `valid_until_too_far` are the verdicts on the transaction's last
+epoch, checked against the epoch of the committing round: already over, or further
+ahead than the network allows. Nothing is charged and the hash is not remembered.
+Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
+before that boundary and `expired` after it. `expired` is final. A transaction
+refused as `valid_until_too_far` can still commit, once its last epoch is near
+enough, so the two carry distinct failure reasons in a status query as well.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,

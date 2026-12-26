@@ -166,7 +166,7 @@ func testRogueBLSRegistrationRejected(ctx context.Context, t *testing.T, c *harn
 	rogueBLSKey := make([]byte, rogueBLSKeySize)
 	rogueBLSKey[0] = 0xAB
 
-	tx := genesis.BuildRegisterValidatorRawTx(attackerKey, c.SystemPod(), rogueQUICAddr, rogueBLSKey, nil, [32]byte{})
+	tx := genesis.BuildRegisterValidatorRawTx(attackerKey, c.SystemPod(), rogueQUICAddr, rogueBLSKey, nil, [32]byte{}, farTerms())
 
 	hash, err := client.NewQUICTransport(node.QUICAddr).SubmitTx(tx)
 	requireNoErr(t, err)
