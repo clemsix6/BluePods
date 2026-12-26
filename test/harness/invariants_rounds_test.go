@@ -168,6 +168,20 @@ func TestCheckRollbackDetectsDifferentBatches(t *testing.T) {
 	}
 }
 
+// TestCheckRollbackReportsEarliestDispute asserts the reported round is the first one
+// nodes disagreed on, whichever node or order it is met in.
+func TestCheckRollbackReportsEarliestDispute(t *testing.T) {
+	err := checkRollback([]*Node{
+		nodeWithEvents(t, 0, anchorLine(t, 5, "aaaa"), anchorLine(t, 6, "bbbb")),
+		nodeWithEvents(t, 1, anchorLine(t, 5, "aaaa"), skipLine(t, 6)),
+		nodeWithEvents(t, 2, skipLine(t, 5), anchorLine(t, 6, "bbbb")),
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "2 disputed round(s)") || !strings.Contains(err.Error(), "round 5 ") {
+		t.Fatalf("got %v, want 2 disputes and round 5", err)
+	}
+}
+
 // TestCheckRollbackToleratesBatchCutByCrash asserts the first round a node decides
 // again after a restart may apply fewer vertices, since the crash can have cut its
 // batch, but never more, and that the rounds after it get no such tolerance.

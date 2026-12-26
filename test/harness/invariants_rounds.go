@@ -3,6 +3,8 @@ package harness
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,10 +44,12 @@ type roundDecision struct {
 // re-decide the last round after restart, but must decide it identically), and
 // across all nodes and segments a round decided twice carries the same decision.
 // One node committing a round another one skips is a fork, exactly like two
-// different anchors. It is a pure function of the nodes' journals so it can be
-// unit tested against fabricated ones.
+// different anchors. The earliest disputed round is the one reported, since the ones
+// after it may only be its consequences. It is a pure function of the nodes'
+// journals so it can be unit tested against fabricated ones.
 func checkRollback(nodes []*Node) error {
 	decided := make(map[uint64]roundDecision)
+	disputes := make(map[uint64]error)
 
 	for _, n := range nodes {
 		if n == nil {
@@ -58,13 +62,19 @@ func checkRollback(nodes []*Node) error {
 		}
 
 		for _, d := range decisions {
-			if err := confront(decided, d); err != nil {
-				return fmt.Errorf("zero rollback:\n%w", err)
+			if err := confront(decided, d); err != nil && disputes[d.round] == nil {
+				disputes[d.round] = err
 			}
 		}
 	}
 
-	return nil
+	if len(disputes) == 0 {
+		return nil
+	}
+
+	first := slices.Min(slices.Collect(maps.Keys(disputes)))
+
+	return fmt.Errorf("zero rollback: %d disputed round(s), the earliest being:\n%w", len(disputes), disputes[first])
 }
 
 // nodeDecisions lists one node's round decisions in order, failing if they do not
