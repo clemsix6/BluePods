@@ -3,6 +3,9 @@ package consensus
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"BluePods/internal/types"
@@ -181,4 +184,133 @@ func TestAttachedObjects_StaleReferenceStaysAVersionConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAttachedObjects_NodesStayInAgreement commits two wrappers that would split the
+// network, on a holder and on another node. A replicated object left out of a
+// transaction every node executes sits in its holders' stores alone, so only they
+// would hand it to the pod. A singleton attached as if it were replicated would make
+// the nodes that are not its supposed holders skip an execution they all owe. Both
+// nodes must refuse the wrapper, then agree again on the honest one.
+func TestAttachedObjects_NodesStayInAgreement(t *testing.T) {
+	key, owner := newAccount(t)
+	f := newAttachedFixture(owner)
+	single := Hash{0xA5}
+
+	split := rigTx{key: key, fn: "split", args: splitArgs(400, owner), reps: []uint16{0}, gasCoin: f.gas[:],
+		mutable: append(refAt(f.target, 1), refAt(f.coin, 1)...)}
+	relabelled := rigTx{key: key, fn: "set_object", args: append(bytes.Clone(single[:]), borshBytes("new")...), gasCoin: f.gas[:],
+		mutable: refAt(single, 1), objects: [][]byte{objectBody(single, owner, 1, 10, borshBytes("old"))}}
+
+	for _, tc := range []struct {
+		name   string   // name says what is wrong with the wrapper
+		tx     rigTx    // tx carries the wrapper under test
+		honest [][]byte // honest is what the wrapper should have carried
+	}{
+		{"replicated object left out", split, [][]byte{f.body}},
+		{"singleton attached as replicated", relabelled, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refused, committed [2]string
+
+			for i, holds := range []bool{true, false} {
+				rig := f.rig(t, holds)
+				rig.store(objectBody(single, owner, 1, 0, borshBytes("old")))
+
+				verdict := rig.commit(t, rig.sign(tc.tx))
+				if verdict.Reason != FailAuth {
+					t.Fatalf("holder=%v: want the wrapper refused, got %+v", holds, verdict)
+				}
+				refused[i] = f.describe(t, rig, verdict, single)
+
+				honest := tc.tx
+				honest.objects = tc.honest
+				committed[i] = f.describe(t, rig, rig.commit(t, rig.sign(honest)), single)
+			}
+
+			if refused[0] != refused[1] || committed[0] != committed[1] {
+				t.Fatalf("the nodes disagree:\nholder %s, then %s\nother  %s, then %s", refused[0], committed[0], refused[1], committed[1])
+			}
+		})
+	}
+}
+
+// describe sums up what every node must agree on after a commit: the verdict, the
+// tracked objects, the coins and the content of a singleton.
+func (f attachedFixture) describe(t *testing.T, rig *commitRig, verdict CommittedTx, single Hash) string {
+	t.Helper()
+
+	tracker := rig.dag.tracker
+	content := types.GetRootAsObject(rig.st.GetObject(single), 0).ContentBytes()
+
+	return fmt.Sprintf("success=%v reason=%v objects=%d versions=%d/%d/%d coin=%d gas=%d pooled=%d singleton=%q",
+		verdict.Success, verdict.Reason, len(tracker.Export()),
+		tracker.getVersion(f.target), tracker.getVersion(f.coin), tracker.getVersion(single),
+		rigBalance(t, rig, f.coin), rigBalance(t, rig, f.gas), rig.pooled, content)
+}
+
+// TestAttachedObjects_LeftOutOfAnyCall names a replicated object without attaching
+// it, in every kind of call and at every position. Only its holders could hand it to
+// the pod: merging [coin, other coin, object] would fail there and move the money
+// everywhere else. Every node must refuse the wrapper and write nothing at all.
+func TestAttachedObjects_LeftOutOfAnyCall(t *testing.T) {
+	key, owner := newAccount(t)
+	f := newAttachedFixture(owner)
+
+	second := Hash{0xA6}
+	coins := append(refAt(f.coin, 1), refAt(second, 1)...)
+	object := refAt(f.target, 1)
+	amount := binary.LittleEndian.AppendUint64(nil, 5000)
+	overwrite := func(id Hash) []byte { return append(bytes.Clone(id[:]), borshBytes("after")...) }
+
+	for name, tx := range map[string]rigTx{
+		"merge, object last":           {fn: "merge", mutable: slices.Concat(coins, object)},
+		"merge, object first":          {fn: "merge", mutable: slices.Concat(object, coins)},
+		"merge into a coin":            {fn: "merge", mutable: slices.Concat(coins[:1], object)},
+		"merge, object only read":      {fn: "merge", mutable: coins, read: object},
+		"overwrite the object":         {fn: "set_object", args: overwrite(f.target), mutable: object},
+		"overwrite a coin beside it":   {fn: "set_object", args: overwrite(f.coin), mutable: slices.Concat(object, coins[:1])},
+		"split, object first":          {fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, mutable: slices.Concat(object, coins[:1])},
+		"split, object last":           {fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, mutable: slices.Concat(coins[:1], object)},
+		"bond":                         {fn: "bond", args: amount, mutable: slices.Concat(coins[:1], object)},
+		"delegate":                     {fn: "delegate", args: slices.Concat(owner[:], amount), mutable: slices.Concat(coins[:1], object)},
+		"function that does not exist": {fn: "nothing", mutable: slices.Concat(coins[:1], object)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, holds := range []bool{true, false} {
+				rig := f.rig(t, holds)
+				rig.fund(second, owner, 500_000)
+
+				tx.key, tx.gasCoin = key, f.gas[:]
+				before := rig.stored(t)
+
+				if verdict := rig.commit(t, rig.sign(tx)); verdict.Success || verdict.Reason != FailAuth {
+					t.Errorf("holder=%v: want the wrapper refused, got %+v", holds, verdict)
+				}
+				if !maps.Equal(rig.stored(t), before) {
+					t.Errorf("holder=%v: a refused wrapper changed the stored state", holds)
+				}
+				f.requireUntouched(t, rig, holds)
+			}
+		})
+	}
+}
+
+// stored copies everything the node has written.
+func (r *commitRig) stored(t *testing.T) map[string]string {
+	t.Helper()
+
+	entries := make(map[string]string)
+	err := r.dag.tracker.db.IteratePrefix(nil, func(key, value []byte) error {
+		entries[string(key)] = string(value)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the store: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("the store reads empty, the comparison would prove nothing")
+	}
+
+	return entries
 }
