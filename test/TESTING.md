@@ -81,6 +81,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioEquivocation` | 5 |
 | adversarial | `TestScenarioInventedParentFlood` | 5 |
 | adversarial | `TestScenarioLaggingNode` | 5 |
+| adversarial | `TestScenarioFewParents` | 4 |
 | adversarial | `TestScenarioSkippedRounds` | 5 |
 | adversarial | `TestScenarioFrozenNode` | 5 |
 | adversarial | `TestScenarioFullDisk` | 5 |
@@ -288,6 +289,8 @@ what to do when the checker is right to fail.
 | `(*Liar) Forge(round, parents...)` / `ForgeHeavy(round, size, parents...)` / `Graft(root)` | Sign any vertex, fill it, or tie it to the rounds in progress |
 | `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
 | `(*Liar) Skip(rounds)` / `SkipAfterEach(rounds)` | Stay silent for the next rounds, once or after each vertex, and never sign them |
+| `(*Liar) NameOnlyItself()` | Name a single parent, its own, in every expected vertex |
+| `(*Liar) RelayTo(i)` | Pass every vertex heard on to node `i`, which a cut may keep from the others |
 | `(*Liar) TellTwoStories() [2]Forged` | Sign two vertices for the next round, each told to half of the honest nodes |
 | `(*Liar) GoMute(i) (asked func() int64)` | Answer no request any more, and count what node `i` asked |
 | `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
