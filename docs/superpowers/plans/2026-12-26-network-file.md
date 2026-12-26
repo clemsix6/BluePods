@@ -195,9 +195,11 @@ Both are on `main`. They are fixed here, each in its own commit, because the sce
 
 The owner is not in the validator set yet: nothing reads it after genesis, and the formats of the epoch state and of the snapshot do not move. Staked entry and exit adds it there.
 
-- [ ] **Test:** an entry without owner, and one whose owner is the node key, refused by the command and by the file; a founder whose owner has no coin, refused even when its node key has one; two founders with one owner, accepted, and both rewards reach the one coin with the supply unchanged; the reward of an epoch reaches the owner's coin and leaves the node's untouched; `pubkey` prints the key of the file, creates a missing file, and refuses no file.
-- [ ] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `cmd/cli`, `internal/consensus`, `internal/sync`, `cmd/node`, `test/harness`).
-- [ ] **Commit:** `A founder names the owner of its stake`. Body: `[+]` owner of a founder in the network file (breaking); `[+]` `bpctl pubkey`; `[&]` the rewards of a founder go to its owner's coin.
+- [x] **Test:** an entry without owner, and one whose owner is the node key, refused by the command and by the file; a founder whose owner has no coin, refused even when its node key has one; two founders with one owner, accepted, and both rewards reach the one coin with the supply unchanged; the reward of an epoch reaches the owner's coin and leaves the node's untouched; `pubkey` prints the key of the file, creates a missing file, and refuses no file.
+- [x] **Run, expect FAIL → implement → PASS** (`internal/genesis`, `cmd/cli`, `internal/consensus`, `internal/sync`, `cmd/node`, `test/harness`).
+- [x] **Commit:** `A founder names the owner of its stake`. Body: `[+]` owner of a founder in the network file (breaking); `[+]` `bpctl pubkey`; `[&]` the rewards of a founder go to its owner's coin.
+
+**As built:** the harness owner's coin is 1,000,000, out of the reserve, and the default stake target leaves room for it. The harness does not keep the owner's private key: a scenario that signs as the owner has to save it. In `cmd/node` tests an owner gets an empty coin, so the supply figures stay. The tests on shared rewards are in `internal/consensus/owner_reward_test.go`.
 
 ### Task 2.2d: The birth date of the network (§1)
 
@@ -211,9 +213,27 @@ Same agent as Task 2.2c, in a commit of its own.
 
 Nothing in the node reads it.
 
-- [ ] **Test:** a file without the date, and with zero, refused; the command with a date writes exactly that instant, a time zone other than UTC included; without one, a value between the clocks read before and after; a date that does not parse, or before 1970, refused with nothing written.
-- [ ] **Run, expect FAIL → implement → PASS**, the same packages.
-- [ ] **Commit:** `The network file states when the network is born`. Body: `[+]` `born_at`, mandatory in the network file (breaking).
+- [x] **Test:** a file without the date, and with zero, refused; the command with a date writes exactly that instant, a time zone other than UTC included; without one, a value between the clocks read before and after; a date that does not parse, or before 1970, refused with nothing written.
+- [x] **Run, expect FAIL → implement → PASS**, the same packages.
+- [x] **Commit:** `The network file states when the network is born`. Body: `[+]` `born_at`, mandatory in the network file (breaking).
+
+**As built:** `--born-at` refuses any date before 1970, and 1970 itself, which is zero.
+
+### Task 2.2e: The question asks for one vertex (complex, §2)
+
+**Why:** 2.2b reads all that a peer holds, page by page, and takes a short page for the end. The consensus work is about to cut range answers by size, each round starting at a vertex drawn at random: a page would then be short anywhere, and a founder that lost its disk would start again without an error. A node already knows the last round of each producer (`store.lastRoundOf`), so one request answers the question whatever the length of the history.
+
+**Files:** Modify `cmd/node/{founder,founder_test,founder_start_test,clienthandlers,vertexfetch,vertexfetch_test}.go`, `internal/network/{messages,messages_test}.go`, `internal/consensus/store.go` or a file beside it (+ test).
+
+**Produces:**
+- Request `MsgTagGetLastVertex = 0x27`: the tag and the producer's key, nothing more. Response `0x28`: whether the node holds any vertex, its lowest round, and the raw bytes of the last vertex it holds from that producer, or none. Both decoders refuse anything that is not exactly what the encoder writes.
+- `func (d *DAG) LastVertexOf(producer Hash) []byte` and `func (d *DAG) LowestRound() (round uint64, held bool)`. The handler reads the vertex first and the lowest round after: rounds only ever leave by the bottom, so an absence is always judged on what is left.
+- `askFounder` asks once, with the same tries and time limit per request. It refuses on: a vertex signed by this node's key; a lowest round above 0; an answer that is unreadable, or that shows a vertex this node did not sign, since that is not an absence. `answerHoldingNothing` answers this request, and no longer the range request.
+- Gone: `readFounder`, `checkPage`, the total time limit, `DecodeWholeVertexRangeResp`, and the sentence about the first start on `vertexRangeChunk`.
+
+- [ ] **Test:** the tables of 2.2b follow, with their page cases replaced by: a vertex of this founder far above round 0 in a long history; a producer with several vertices at its last round; a vertex in this node's name that another key signed, refused; a peer that holds vertices but none of this founder. On the engine: the last vertex of a producer after a restart, of an unknown producer, and the lowest round of an empty store. On the messages: cut, too long, another tag. The tests of the start (together, one missing, alone, what enters during the question, killed during it) keep their assertions.
+- [ ] **Run, expect FAIL → implement → PASS** (`internal/network`, `internal/consensus`, `cmd/node`).
+- [ ] **Commit:** `A founder asks for its last vertex, not for the whole history`.
 
 ### Task 2.3: Harness, scenarios and documents (integration)
 
