@@ -23,22 +23,30 @@ import (
 func newFetchTestNode(t *testing.T) *Node {
 	t.Helper()
 
-	dir := t.TempDir()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+
+	n, stop := newFetchTestNodeAt(t, t.TempDir(), priv)
+	t.Cleanup(stop)
+
+	return n
+}
+
+// newFetchTestNodeAt is newFetchTestNode over a chosen data directory and key, for
+// a test that restarts a node. stop frees the directory.
+func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *Node, stop func()) {
+	t.Helper()
+
 	db, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("storage: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
-
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 
 	netNode, err := network.NewNode(network.Config{PrivateKey: priv, ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("network: %v", err)
 	}
-	t.Cleanup(func() { netNode.Close() })
 
-	return &Node{
+	n = &Node{
 		cfg: &Config{
 			PrivateKey:    priv,
 			QUICAddress:   "127.0.0.1:0",
@@ -50,6 +58,11 @@ func newFetchTestNode(t *testing.T) *Node {
 		state:   state.New(db, podvm.New()),
 		stats:   newStats(),
 		txIndex: newTxStatusIndex(),
+	}
+
+	return n, func() {
+		netNode.Close()
+		db.Close()
 	}
 }
 

@@ -108,8 +108,7 @@ func indexAtReceiverFrontier(t *testing.T) *index.Manager {
 func newIndexedNode(t *testing.T, db *storage.Storage, vs *ValidatorSet, key testValidator, mgr *index.Manager) (*DAG, func()) {
 	t.Helper()
 
-	dag := New(db, vs, nil, testSystemPod, 0, key.privKey, nil)
-	dag.SetIndexer(mgr)
+	dag := New(db, vs, nil, testSystemPod, 0, key.privKey, nil, WithIndexer(presetIndexer{mgr}))
 
 	var once sync.Once
 	stop := func() { once.Do(dag.Close) }
@@ -331,9 +330,8 @@ func TestQuarantine_MarkSurvivesRestart(t *testing.T) {
 
 	// The restarted node's index carries no round history, exactly as
 	// BuildFromState leaves it: nothing here can re-derive the verdict.
-	restarted := New(reopened, validators, nil, testSystemPod, 0, w.ahead.privKey, nil)
+	restarted := New(reopened, validators, nil, testSystemPod, 0, w.ahead.privKey, nil, WithIndexer(index.NewManager()))
 	t.Cleanup(func() { restarted.Close() })
-	restarted.SetIndexer(index.NewManager())
 
 	if _, ok := restarted.indexer.RootAt(receiverFrontier); ok {
 		t.Fatal("the restarted node retains a root at the lied-about frontier: the test no longer covers the rebuild")

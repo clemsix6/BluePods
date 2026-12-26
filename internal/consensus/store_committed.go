@@ -3,7 +3,6 @@ package consensus
 import (
 	"encoding/binary"
 
-	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 )
 
@@ -44,9 +43,7 @@ func (s *store) markVertexCommitted(hash Hash) {
 // s.mu.
 func (s *store) markVertexCommittedLocked(hash Hash) {
 	s.committedVertices[hash] = true
-	if err := s.db.Set(makeCommittedKey(hash), []byte{1}); err != nil {
-		logger.Error("persist committed flag", "error", err)
-	}
+	_ = s.ledger.Set(makeCommittedKey(hash), []byte{1})
 }
 
 // loadCommittedFlags rebuilds the in-memory committed set from storage at boot.
@@ -88,9 +85,7 @@ func (s *store) loadCommitFloor() {
 func (s *store) saveCommitFloor(round uint64) {
 	data := make([]byte, 8)
 	binary.BigEndian.PutUint64(data, round)
-	if err := s.db.Set(commitFloorKey, data); err != nil {
-		logger.Error("persist commit floor", "error", err)
-	}
+	_ = s.ledger.Set(commitFloorKey, data)
 }
 
 // loadCommitCursor restores the persisted commit cursor at boot. The bool is false
@@ -104,20 +99,15 @@ func (s *store) loadCommitCursor() (uint64, bool) {
 	return binary.BigEndian.Uint64(data), true
 }
 
-// saveCommitCursorBatch atomically persists the commit cursor together with extra
-// metadata pairs (the epoch-boundary state) in ONE Pebble batch. Writing the cursor
-// and the epoch state together closes the crash window in which a cursor advanced
-// past an epoch boundary would be restored beside a stale holder set — the wedge
-// where the cursor says epoch k while the holders still say k-1. SetBatch is atomic:
-// either the whole boundary lands or none of it does.
+// saveCommitCursorBatch persists the commit cursor together with extra metadata
+// pairs (the epoch-boundary state), so neither can ever be restored beside a stale
+// version of the other.
 func (s *store) saveCommitCursorBatch(round uint64, extra []storage.KeyValue) {
 	data := make([]byte, 8)
 	binary.BigEndian.PutUint64(data, round)
 
 	pairs := append([]storage.KeyValue{{Key: commitCursorKey, Value: data}}, extra...)
-	if err := s.db.SetBatch(pairs); err != nil {
-		logger.Error("persist commit cursor batch", "error", err)
-	}
+	_ = s.ledger.SetBatch(pairs)
 }
 
 // makeCommittedKey creates the storage key for a vertex's committed flag.

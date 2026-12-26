@@ -53,7 +53,6 @@ type Node struct {
 	// Aggregation components
 	blsKey     *aggregation.BLSKeyPair                          // blsKey is the BLS key for signing attestations
 	attHandler *aggregation.Handler                             // attHandler responds to attestation requests
-	rendezvous *aggregation.Rendezvous                          // rendezvous computes object-holder mappings
 	isHolder   func(objectID [32]byte, replication uint16) bool // isHolder reports whether this node currently holds a replicated object
 
 	// Search for the objects an epoch hands to this node. It outlives the commit that

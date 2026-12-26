@@ -367,7 +367,7 @@ func encodeObjectResp(data []byte) []byte {
 // remote handler returns not-found rather than re-routing), preventing cascades. Those of
 // the epoch before are asked when none of the current ones has it.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.rendezvous == nil || n.dag == nil {
+	if n.dag == nil {
 		return nil
 	}
 
@@ -375,7 +375,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
 
-	for _, holder := range n.rendezvous.ComputeHolders(id, objectFetchProbeHolders) {
+	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
 		if holder == own {
 			continue
 		}
