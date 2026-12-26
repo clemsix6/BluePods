@@ -56,19 +56,6 @@ table ObjectVersion {
     child_count:uint32;
 }
 
-// ObjectSig carries a holder's eager BLS attestation for an object's current
-// version, so a node that applies the snapshot is warm immediately.
-table ObjectSig {
-    // id is the 32-byte object identifier.
-    id:[ubyte];
-
-    // version is the object version the signature attests.
-    version:uint64;
-
-    // sig is the 96-byte BLS signature over BLAKE3(content || version).
-    sig:[ubyte];
-}
-
 // SnapshotDomain maps a domain name to a leaf in the snapshot: the object it
 // resolves to, the key holding the lease's rights, and the epoch the lease
 // runs to.
@@ -113,9 +100,6 @@ table Snapshot {
 
     // domains contains all registered domain name mappings.
     domains:[SnapshotDomain];
-
-    // signatures contains eager per-object BLS attestations for current versions.
-    signatures:[ObjectSig];
 
     // total_supply is the protocol-maintained total token supply at this state.
     total_supply:uint64;
