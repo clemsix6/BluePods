@@ -244,7 +244,8 @@ func requireHoldersConverged(t *testing.T, c *harness.Cluster, id, owner [32]byt
 		}
 
 		holders++
-		obj := client.ParseObject(data)
+		obj, err := client.ParseObject(data)
+		requireNoErr(t, err)
 
 		if obj.Owner != owner {
 			t.Fatalf("node %d: holder did not converge on the new owner", n.Index)
