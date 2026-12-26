@@ -1,6 +1,8 @@
 package recent
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"BluePods/internal/consensus"
@@ -60,6 +62,20 @@ func TestAnnounce_AnOutcomeLearnedLaterIsAnnounced(t *testing.T) {
 	equal(t, "outcomes in the second", len(j.latest(t).Outcomes), 1)
 	equal(t, "outcome", j.latest(t).Outcomes[0].Outcome, consensus.OutcomeFailed)
 	equal(t, "described again", len(j.latest(t).Txs), 0)
+}
+
+// TestAnnounce_FieldsAreInTheOrderAReaderAppliesThem checks that a vertex comes after the
+// number of its producer, and what a round is after what its vertices say of it.
+func TestAnnounce_FieldsAreInTheOrderAReaderAppliesThem(t *testing.T) {
+	var fields []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Announcement]()) {
+		fields = append(fields, field.Name)
+	}
+
+	want := []string{"Number", "Producers", "Vertices", "Rounds", "Txs", "TxsLeftOut", "Outcomes"}
+	if !slices.Equal(fields, want) {
+		t.Fatalf("fields: got %v, want %v", fields, want)
+	}
 }
 
 // TestAnnounce_AProducerIsNamedOnce checks the numbers that stand for keys.

@@ -25,7 +25,7 @@ type Config struct {
 	Bytes       int                        // Bytes is the memory the rounds and transactions may take
 	Submissions int                        // Submissions is the number of undecided transactions held at most
 	Buffer      int                        // Buffer is the memory the encoded announcements may take
-	Encode      func(*Announcement) []byte // Encode gives the message readers get; it may be nil while nothing calls Flush or Snapshot
+	Encode      func(*Announcement) []byte // Encode gives the message readers get; it may call Asking, never Flush nor Snapshot, and may be nil while nothing calls those two
 }
 
 // Defaults returns the bounds a node runs with. Encode is left to the caller.

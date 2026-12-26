@@ -37,15 +37,16 @@ type RoundVertices struct {
 }
 
 // Announcement holds what changed since the one before it. A reader applies its fields in
-// their order: what a round is in Rounds replaces what Vertices says of its weight.
+// the order they are declared: Producers names those whose numbers Vertices uses, and what a
+// round is in Rounds replaces what Vertices says of its weight.
 type Announcement struct {
 	Number     uint64          // Number follows the one of the announcement before
+	Producers  []NumberedKey   // Producers holds the numbers given since the last announcement
 	Vertices   []RoundVertices // Vertices holds the vertices recorded, by round
 	Rounds     []Round         // Rounds holds every round whose state, finality or counts changed, as it is now, without its vertices
 	Txs        []*Tx           // Txs describes the first transactions decided
 	TxsLeftOut uint32          // TxsLeftOut is the number of transactions decided and not described
 	Outcomes   []*Tx           // Outcomes holds the transactions whose outcome was learned, or found impossible to learn, since they were announced
-	Producers  []NumberedKey   // Producers holds the numbers given since the last announcement
 }
 
 // Snapshot is what a reader starts from. The announcements after its number follow it
