@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"slices"
 	"testing"
 	"time"
 
 	"BluePods/internal/aggregation"
 	"BluePods/internal/consensus"
+	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 )
@@ -311,14 +315,43 @@ func holds(answer bool) func([32]byte, uint16) bool {
 	return func([32]byte, uint16) bool { return answer }
 }
 
+// awaitNode waits for a condition of a running node.
+func awaitNode(t *testing.T, what string, met func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(30 * time.Second); !met(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("never happened: %s", what)
+		}
+	}
+}
+
+// registerValidator submits the registration of a new validator that never runs.
+func registerValidator(t *testing.T, n *Node) {
+	t.Helper()
+
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	bls, err := aggregation.DeriveFromED25519(key)
+	if err != nil {
+		t.Fatalf("derive key: %v", err)
+	}
+
+	n.dag.SubmitTx(genesis.WrapInATX(genesis.BuildRegisterValidatorRawTx(
+		key, n.systemPod, "127.0.0.1:1", bls.PublicKeyBytes(), bls.ProveKeyPossession([32]byte(pub)), [32]byte{},
+	)))
+}
+
 // onlyHolderBefore starts a node, reachable over the network, that was the only holder
-// of every object in the epoch before the one it is in, and holds none any more. It has
-// movedObject committed at movedVersion.
-func onlyHolderBefore(t *testing.T) *Node {
+// of every object during the first epoch. It returns once the next one has begun, with
+// others more validators to share the objects with.
+func onlyHolderBefore(t *testing.T, others int, epochLength uint64) *Node {
 	t.Helper()
 
 	n := newFetchTestNode(t)
-	n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, 5
+	n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, epochLength
 	n.cfg.TransitionGrace, n.cfg.TransitionBuffer = 1, 1
 
 	if err := n.initConsensus(); err != nil {
@@ -331,14 +364,14 @@ func onlyHolderBefore(t *testing.T) *Node {
 		t.Fatalf("start network: %v", err)
 	}
 
-	for deadline := time.Now().Add(30 * time.Second); n.dag.Epoch() == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no epoch change")
-		}
+	for range others {
+		registerValidator(t, n)
 	}
+	awaitNode(t, "the epoch changes", func() bool { return n.dag.Epoch() > 0 })
 
-	n.isHolder = holds(false)
-	n.dag.TrackObject(movedObject, movedVersion, movedReplication, 0, 0, trueOwner)
+	if got := n.dag.EpochHolders().Len(); got != others+1 {
+		t.Fatalf("%d validators in the new epoch, want %d", got, others+1)
+	}
 
 	return n
 }
@@ -346,7 +379,9 @@ func onlyHolderBefore(t *testing.T) *Node {
 // TestAttests_HoldersOfThePreviousEpoch checks a node still answers for the objects it
 // held one epoch before, and for nothing it held in neither.
 func TestAttests_HoldersOfThePreviousEpoch(t *testing.T) {
-	n := onlyHolderBefore(t)
+	n := onlyHolderBefore(t, 0, 5)
+
+	n.isHolder = holds(false)
 	if !n.attests(movedObject, 1) {
 		t.Fatal("no longer answers for an object it held one epoch before")
 	}
@@ -363,34 +398,44 @@ func TestAttests_HoldersOfThePreviousEpoch(t *testing.T) {
 	}
 }
 
+// objectNotAskedFrom returns an object none of whose holders a read asks is the given node.
+func objectNotAskedFrom(t *testing.T, n *Node) [32]byte {
+	t.Helper()
+
+	for i := range 1000 {
+		id := [32]byte{byte(i), byte(i >> 8), 1}
+		if !slices.Contains(n.holdersOf(id, objectFetchProbeHolders), n.myPubkey()) {
+			return id
+		}
+	}
+
+	t.Fatal("the node is asked for every object")
+
+	return [32]byte{}
+}
+
 // TestHandleGetObject_WhileHoldersChange checks an object stays readable while those that
 // now hold it have no copy yet: from the node that held it before, and through any other.
 // A copy that fell behind the committed version is not given for the object.
 func TestHandleGetObject_WhileHoldersChange(t *testing.T) {
-	before := onlyHolderBefore(t)
+	before := onlyHolderBefore(t, 2*objectFetchProbeHolders, 20)
+	id := objectNotAskedFrom(t, before)
+	before.dag.TrackObject(id, movedVersion, movedReplication, 0, 0, trueOwner)
 
-	successor := previousHolder(t, 0, [32]byte{})
 	reader := newFetchTestNode(t)
 	if err := reader.network.Start(); err != nil {
 		t.Fatalf("start reader: %v", err)
 	}
+	if _, err := reader.network.Connect(before.network.Addr()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
 	reader.dag, reader.isHolder = before.dag, holds(false)
 
-	successors := aggregation.NewRendezvous(consensus.NewValidatorSet([]consensus.Hash{successor.myPubkey()}))
-	for _, n := range []*Node{before, reader} {
-		n.rendezvous = successors
-	}
-	for _, holder := range []*Node{before, successor} {
-		if _, err := reader.network.Connect(holder.network.Addr()); err != nil {
-			t.Fatalf("connect: %v", err)
-		}
-	}
-
 	for version, readable := range map[uint64]bool{movedVersion: true, movedVersion - 1: false} {
-		storeReplicatedObject(before.state, movedObject, trueOwner, version, movedReplication)
+		storeReplicatedObject(before.state, id, trueOwner, version, movedReplication)
 
 		for name, n := range map[string]*Node{"the former holder": before, "another node": reader} {
-			if got := routedGetObject(t, n, movedObject).Found; got != readable {
+			if got := routedGetObject(t, n, id).Found; got != readable {
 				t.Errorf("copy at version %d of %d, read from %s: found = %v, want %v", version, movedVersion, name, got, readable)
 			}
 		}
