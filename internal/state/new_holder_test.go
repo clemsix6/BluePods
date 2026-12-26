@@ -56,6 +56,7 @@ func TestExecute_FailureLeavesEveryHolderACopy(t *testing.T) {
 		"holder with the current copy": {true, at(attachedVersion, "true"), attachedVersion + 1, "true"},
 		"holder without a copy":        {true, nil, attachedVersion + 1, "true"},
 		"holder with an old copy":      {true, at(attachedVersion-2, "old"), attachedVersion + 1, "true"},
+		"holder with a newer copy":     {true, at(attachedVersion+2, "newer"), attachedVersion + 2, "newer"},
 		"other node":                   {false, nil, 0, ""},
 		"former holder, behind":        {false, at(attachedVersion-2, "old"), attachedVersion - 2, "old"},
 	} {
