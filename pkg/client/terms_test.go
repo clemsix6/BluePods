@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 // transaction it is handed.
 type recordingNode struct {
 	mu    sync.Mutex // mu guards the other fields
+	epoch uint64     // epoch is the one it announces
+	mute  bool       // mute makes it leave status requests without an answer
 	kept  [][]byte   // kept are the submitted transactions, in order
 	asked int        // asked counts the status requests
 }
@@ -38,8 +41,8 @@ func newRecordingNode(t *testing.T, epoch uint64) (*recordingNode, *Client) {
 	}
 	t.Cleanup(func() { _ = server.Close() })
 
-	node := &recordingNode{}
-	server.OnRequest(func(_ *network.Peer, data []byte) ([]byte, error) { return node.answer(epoch, data) })
+	node := &recordingNode{epoch: epoch}
+	server.OnRequest(func(_ *network.Peer, data []byte) ([]byte, error) { return node.answer(data) })
 
 	cli, err := NewClient(server.Addr(), testPod())
 	if err != nil {
@@ -50,7 +53,10 @@ func newRecordingNode(t *testing.T, epoch uint64) (*recordingNode, *Client) {
 }
 
 // answer serves the three requests a submission makes.
-func (n *recordingNode) answer(epoch uint64, data []byte) ([]byte, error) {
+func (n *recordingNode) answer(data []byte) ([]byte, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	tag, err := network.MessageTag(data)
 	if err != nil {
 		return nil, err
@@ -58,13 +64,14 @@ func (n *recordingNode) answer(epoch uint64, data []byte) ([]byte, error) {
 
 	switch tag {
 	case network.MsgTagStatus:
-		n.mu.Lock()
 		n.asked++
-		n.mu.Unlock()
+		if n.mute {
+			return nil, errors.New("no answer")
+		}
 
-		return network.EncodeStatusResp(&network.StatusResponse{Epoch: epoch}), nil
+		return network.EncodeStatusResp(&network.StatusResponse{Epoch: n.epoch}), nil
 	case network.MsgTagGetValidators:
-		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{Epoch: epoch}), nil
+		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{Epoch: n.epoch}), nil
 	}
 
 	req, err := network.DecodeSubmitTx(data)
@@ -72,11 +79,17 @@ func (n *recordingNode) answer(epoch uint64, data []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.kept = append(n.kept, bytes.Clone(req.Body))
 
 	return network.EncodeSubmitTxResp(&network.SubmitTxResponse{Hash: make([]byte, 32)}), nil
+}
+
+// announce sets the epoch the node gives, or makes it give none.
+func (n *recordingNode) announce(epoch uint64, mute bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.epoch, n.mute = epoch, mute
 }
 
 // received returns the i-th transaction handed to the node.
@@ -168,5 +181,36 @@ func TestSubmit_ABurstDoesNotAskForTheEpochEachTime(t *testing.T) {
 	// One request opens the client, and one more starts each period.
 	if allowed := 2 + int(elapsed/epochFreshness); node.asked > allowed {
 		t.Errorf("%d status requests for %d transactions in %v, want at most %d", node.asked, burst, elapsed, allowed)
+	}
+}
+
+// TestSubmit_AnUnansweredEpochIsNotReplaced has the node stop answering once the epoch it
+// gave is no longer fresh. The client must say so rather than sign with the old one, and
+// ask again for the next transaction.
+func TestSubmit_AnUnansweredEpochIsNotReplaced(t *testing.T) {
+	node, cli := newRecordingNode(t, 3)
+	wallet := NewWallet()
+
+	submit := func() error {
+		_, err := wallet.DomainDelete(cli, "shop", [32]byte{0xEE})
+		return err
+	}
+
+	if err := submit(); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+
+	cli.epochAt = cli.epochAt.Add(-epochFreshness)
+	node.announce(40, true)
+	if err := submit(); err == nil {
+		t.Error("a transaction was signed without knowing the epoch")
+	}
+
+	node.announce(40, false)
+	if err := submit(); err != nil {
+		t.Fatalf("submit once the node answers again: %v", err)
+	}
+	if got, want := node.received(t, 1).ValidUntil(), genesis.NewTerms(40).ValidUntil; got != want {
+		t.Errorf("valid until epoch %d, want %d", got, want)
 	}
 }
