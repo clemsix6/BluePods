@@ -53,22 +53,29 @@ func classifyRejection(err error) string {
 // validateVertex performs full validation of a vertex before accepting it.
 // This is the single entry point for all vertex validation (external and local).
 func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
-	// 1. Producer must be a known validator
+	// 1. The declared hash must be the vertex's own. It comes before the producer:
+	// a vertex by an unknown one is kept under that hash until the producer registers,
+	// and under a borrowed hash it would pass for the vertex the hash belongs to.
+	if err := validateHeaderHash(v); err != nil {
+		return err
+	}
+
+	// 2. Producer must be a known validator
 	if err := d.validateProducer(v); err != nil {
 		return err
 	}
 
-	// 2. Signature must be valid
+	// 3. Signature must be valid
 	if err := d.validateSignature(v); err != nil {
 		return err
 	}
 
-	// 3. Epoch must match current epoch
+	// 4. Epoch must match current epoch
 	if err := d.validateEpoch(v); err != nil {
 		return err
 	}
 
-	// 4. Parents must exist and form quorum.
+	// 5. Parents must exist and form quorum.
 	// Use the vertex's round (not the node's current round) to determine if
 	// validation should be relaxed. A vertex produced during the transition/buffer
 	// window must always be accepted, even if it arrives via gossip after the
@@ -79,17 +86,17 @@ func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
 		}
 	}
 
-	// 5. Parents must represent quorum of validators from round-1
+	// 6. Parents must represent quorum of validators from round-1
 	if err := d.validateParentsQuorum(v); err != nil {
 		return err
 	}
 
-	// 6. Fee summary must match recalculation from tx headers
+	// 7. Fee summary must match recalculation from tx headers
 	if err := d.validateFeeSummary(v); err != nil {
 		return err
 	}
 
-	// 7. The anchored index root must match this node's own history, when this
+	// 8. The anchored index root must match this node's own history, when this
 	// node has the history to check it against (stage 1; unverifiable anchors
 	// pass untouched).
 	//
@@ -98,7 +105,7 @@ func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
 	// other check that ran must therefore have passed before it is reached, or
 	// the quarantine door would be a way to put structurally invalid vertices
 	// into every honest node's store. That claim is scoped, not absolute: check
-	// 4 (validateParents) is skipped for every vertex, quarantined or not,
+	// 5 (validateParents) is skipped for every vertex, quarantined or not,
 	// inside the transition/buffer window, so a quarantined vertex reached from
 	// there may carry unvalidated parents. That is not exposure quarantine
 	// introduces — any vertex, quarantined or clean, is storable on those same
@@ -236,6 +243,19 @@ func (d *DAG) validateSignature(v *types.Vertex) error {
 
 	if !ed25519.Verify(pubkey, hashBytes, sig) {
 		return fmt.Errorf("invalid signature:\n%w", errBadSignature)
+	}
+
+	return nil
+}
+
+// validateHeaderHash requires the hash a vertex declares to be that of the header it
+// declares. It says nothing of the body, which validateVertexHash covers.
+func validateHeaderHash(v *types.Vertex) error {
+	header := headerOf(v)
+
+	if declared, computed := hashFrom(v.HashBytes()), header.hash(); declared != computed {
+		return fmt.Errorf("header hash mismatch: declared %x, computed %x:\n%w",
+			declared[:8], computed[:8], errBadSignature)
 	}
 
 	return nil

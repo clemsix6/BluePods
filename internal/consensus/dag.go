@@ -3,6 +3,8 @@ package consensus
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -1610,33 +1612,64 @@ func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
 // buffered. These are the roots of buffered cascades — a vertex cut mid-broadcast
 // is never re-pushed by gossip, its descendants from the peers that hold it pile
 // up here, and the stored frontier stays causally closed, so no store walk can
-// surface the gap. Only an explicit fetch of these hashes can. Deduplicated;
-// order is not significant (the fetcher deduplicates in flight).
+// surface the gap. Only an explicit fetch of these hashes can.
+//
+// The names come from vertices other nodes wrote, and only so many are fetched at once.
+// A vertex by an unknown producer is therefore left out: it waits for its producer, and
+// anyone can write one. The rest are listed by turns, so that a validator naming parents
+// nobody has does not keep out those the others name, even by naming them too.
 func (d *DAG) pendingMissingParents() []Hash {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
-	seen := make(map[Hash]bool)
-	var missing []Hash
+	type naming struct{ producer, parent Hash }
+
+	seen := make(map[naming]bool)
+	missing := make(map[Hash][]Hash) // missing lists the parents by producer of the vertex naming them
 
 	for _, data := range d.pendingVertices {
 		vertex := types.GetRootAsVertex(data, 0)
 
+		producer := extractProducer(vertex)
+		if !d.validators.Contains(producer) {
+			continue
+		}
+
 		for _, parent := range appendParentHashes(nil, vertex) {
-			if seen[parent] {
+			if seen[naming{producer, parent}] {
 				continue
 			}
-			seen[parent] = true
+			seen[naming{producer, parent}] = true
 
 			if _, buffered := d.pendingVertices[parent]; buffered || d.store.has(parent) {
 				continue
 			}
 
-			missing = append(missing, parent)
+			missing[producer] = append(missing[producer], parent)
 		}
 	}
 
-	return missing
+	return byTurns(slices.Collect(maps.Values(missing)))
+}
+
+// byTurns takes one hash from each list, then a second from each, until none is left. A
+// hash on several lists is taken once, at the first of its turns.
+func byTurns(lists [][]Hash) []Hash {
+	var out []Hash
+	taken := make(map[Hash]bool)
+
+	for turn := 0; len(lists) > 0; turn++ {
+		lists = slices.DeleteFunc(lists, func(list []Hash) bool { return turn == len(list) })
+
+		for _, list := range lists {
+			if hash := list[turn]; !taken[hash] {
+				taken[hash] = true
+				out = append(out, hash)
+			}
+		}
+	}
+
+	return out
 }
 
 // highestPendingRound returns the greatest round among the buffered pending

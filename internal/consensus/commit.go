@@ -222,7 +222,8 @@ func (d *DAG) clearStall() {
 // an old vertex), the walk finds nothing while the node's visible frontier thins
 // below quorum and the cursor wedges. The pending buffer knows exactly which parents
 // it is blocked on, so those are fetched too; any peer that stored the vertex can
-// serve it. Runs under commitMu.
+// serve it. The two sources take turns: a stored vertex may name parents nobody has.
+// Runs under commitMu.
 func (d *DAG) requestMissingFrontier(round uint64) {
 	if d.vertexFetcher == nil {
 		return
@@ -231,8 +232,7 @@ func (d *DAG) requestMissingFrontier(round uint64) {
 	// TODO: the frontier walk re-runs over the whole forward frontier on every stalled
 	// tick with no backoff (the tracked I6 delivery-gap / BFS-cost follow-up); bound
 	// the re-walk cost once the fetch protocol grows a backoff.
-	missing := d.store.missingFrontierAbove(round)
-	missing = append(missing, d.pendingMissingParents()...)
+	missing := byTurns([][]Hash{d.store.missingFrontierAbove(round), d.pendingMissingParents()})
 	if len(missing) == 0 {
 		return
 	}
