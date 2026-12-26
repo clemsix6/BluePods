@@ -117,8 +117,11 @@ func TestTransfer_StaleCopyIsNotPassedOffAsCurrent(t *testing.T) {
 			rig := newCommitRig(t, true)
 			rig.fund(gas, owner, 100_000)
 
-			held := types.ObjectT{Id: object[:], Version: c.held, Owner: owner[:], Replication: 10, Content: plain}
-			rig.st.SetObject(held.Encode())
+			copyAt := func(version uint64) []byte {
+				obj := types.ObjectT{Id: object[:], Version: version, Owner: owner[:], Replication: 10, Content: plain}
+				return obj.Encode()
+			}
+			rig.st.SetObject(copyAt(c.held))
 			rig.dag.TrackObject(object, tracked, 10, 0, keyRootKind, owner)
 
 			move := func(to Hash) genesis.DeclaredOp {
@@ -127,7 +130,8 @@ func TestTransfer_StaleCopyIsNotPassedOffAsCurrent(t *testing.T) {
 			// The first move keeps the sender in control, as the second one needs.
 			ops := []genesis.DeclaredOp{move(owner), move(last)}
 
-			if v := rig.commit(t, rig.sign(rigTx{key: key, gasCoin: gas[:], mutable: refAt(object, tracked), ops: ops})); !v.Success {
+			transfer := rigTx{key: key, gasCoin: gas[:], mutable: refAt(object, tracked), objects: [][]byte{copyAt(tracked)}, ops: ops}
+			if v := rig.commit(t, rig.sign(transfer)); !v.Success {
 				t.Fatalf("transfer refused: %+v", v)
 			}
 

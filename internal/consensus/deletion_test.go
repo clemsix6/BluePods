@@ -310,8 +310,11 @@ func buildDeletionATX(sender, gasCoin Hash, maxGas uint64, delID Hash, delRep ui
 	builder.PrependUOffsetT(objOff)
 	objVec := builder.EndVector(1)
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOff := buildProof(builder, delID, nil)
+
+	types.AttestedTransactionStartProofsVector(builder, 1)
+	builder.PrependUOffsetT(proofOff)
+	prfVec := builder.EndVector(1)
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)
