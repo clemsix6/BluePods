@@ -153,34 +153,52 @@ jobs:
         if: ${{ !env.DOCUMENTS_ONLY }}
         run: go test ./test/harness/ -count=1 -timeout 10m
 
+      - name: Make room for what the scenarios leave
+        if: ${{ !env.DOCUMENTS_ONLY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          echo "KEEP=-artifacts -outputdir $RUNNER_TEMP/smoke" >> "$GITHUB_ENV"
+
       - name: Bootstrap
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioBootstrap$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioBootstrap$' -v -count=1 -timeout 8m $KEEP
 
       - name: Objects
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioObjects$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioObjects$' -v -count=1 -timeout 8m $KEEP
 
       - name: Stress
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioStress$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioStress$' -v -count=1 -timeout 8m $KEEP
 
       - name: Fees
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioFees$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioFees$' -v -count=1 -timeout 8m $KEEP
 
       - name: Stake
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioStake$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioStake$' -v -count=1 -timeout 8m $KEEP
 
       - name: Consensus basics
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioConsensusBasics$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioConsensusBasics$' -v -count=1 -timeout 8m $KEEP
 
       - name: Crash
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioCrash$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioCrash$' -v -count=1 -timeout 8m $KEEP
 
       - name: Churn
         if: ${{ !env.DOCUMENTS_ONLY }}
-        run: go test ./test/scenarios/ -run '^TestScenarioChurn$' -v -count=1 -timeout 8m
+        run: go test ./test/scenarios/ -run '^TestScenarioChurn$' -v -count=1 -timeout 8m $KEEP
+
+      # The job stops at the first red scenario, so its files are the last ones written.
+      - name: Find what the red scenario left
+        if: failure()
+        run: echo "LEFT=$(ls -td "$RUNNER_TEMP"/smoke/_artifacts/* | head -1)" >> "$GITHUB_ENV"
+
+      - name: Keep what the red scenario left
+        if: failure() && env.LEFT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: ${{ env.LEFT }}
