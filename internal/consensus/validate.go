@@ -24,6 +24,7 @@ var (
 	errWrongEpoch   = errors.New("wrong_epoch")
 	errParentRound  = errors.New("parent_round")
 	errNotCanonical = errors.New("not_canonical")
+	errParentCount  = errors.New("too_many_parents")
 	errIndexRoot    = errors.New("index_root")
 )
 
@@ -42,6 +43,8 @@ func classifyRejection(err error) string {
 		return "parent_round"
 	case errors.Is(err, errNotCanonical):
 		return "not_canonical"
+	case errors.Is(err, errParentCount):
+		return "too_many_parents"
 	default:
 		return "unknown" // defensive fallback; unreachable in practice — a forgotten case must surface as "unknown", never masquerade as a real reason
 	}
@@ -71,24 +74,30 @@ func (d *DAG) validateVertex(v *types.Vertex, data []byte) error {
 // not know) is a wait: a node that refused for good a vertex its peers stored and cited
 // could never complete a causal batch that reaches it.
 func (d *DAG) validateSignedVertex(v *types.Vertex) error {
-	// 2. A committee member must answer for the vertex
+	// 2. It must not name more parents than a vertex may. This comes before any check
+	// that can end in a wait, so an oversized vertex never enters the pending buffer.
+	if count := v.ParentsLength(); count > maxVertexParents {
+		return fmt.Errorf("%d parents, at most %d:\n%w", count, maxVertexParents, errParentCount)
+	}
+
+	// 3. A committee member must answer for the vertex
 	if err := d.validateProducer(v); err != nil {
 		return err
 	}
 
-	// 3. The epoch must be one the anchored frontier allows
+	// 4. The epoch must be one the anchored frontier allows
 	if err := d.validateEpoch(v); err != nil {
 		return err
 	}
 
-	// 4. Every parent must be stored and sit in the round just below. Whether they
+	// 5. Every parent must be stored and sit in the round just below. Whether they
 	// carry a stake quorum is not an ingress question: the commit rule reads it from
 	// the committee snapshot (vertexAdmissibility).
 	if err := d.validateParents(v); err != nil {
 		return err
 	}
 
-	// 5. The anchored index root must match this node's own history, when this
+	// 6. The anchored index root must match this node's own history, when this
 	// node has the history to check it against (stage 1; unverifiable anchors
 	// pass untouched).
 	//
