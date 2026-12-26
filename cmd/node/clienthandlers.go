@@ -349,7 +349,7 @@ func encodeObjectResp(data []byte) []byte {
 // the persistent QUIC mesh. It asks each holder for the object locally (the
 // remote handler returns not-found rather than re-routing), preventing cascades.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.rendezvous == nil || n.dag == nil {
+	if n.dag == nil {
 		return nil
 	}
 
@@ -357,7 +357,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
 
-	for _, holder := range n.rendezvous.ComputeHolders(id, objectFetchProbeHolders) {
+	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
 		if holder == own {
 			continue
 		}
