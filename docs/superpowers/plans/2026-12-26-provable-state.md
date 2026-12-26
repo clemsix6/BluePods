@@ -62,7 +62,7 @@ One task, which nothing else waits for. Its tests are its integration: batch 2 i
 **Interfaces produced:**
 
 ```go
-type Prefix struct { Key [32]byte; Depth uint16 }            // Depth in bits, a multiple of 4; the bits past it are zero
+type Prefix struct { Key [32]byte; Depth uint16 }            // Depth in bits; the bits past it are zero
 type StoredLeaf struct { Key, ValueHash [32]byte; Size uint32 }
 type LeafSource interface { Leaves(under Prefix, fn func(StoredLeaf) error) error } // in key order
 type SubtreeKind uint8                                       // SubtreeEmpty, SubtreeLeaf, SubtreeNode
@@ -79,16 +79,18 @@ func FoldChildren(p Prefix, children [16]Subtree) ([32]byte, error)
 - `StoredTree` is immutable: `Update` returns a new version that shares what did not change. The zero value is the empty tree.
 - `leafHash`, `internalHash` and `defaultHashes` of `smt.go` are reused. The position of a leaf is its key, not the hash of its key. A subtree with a single leaf has the hash of that leaf, at any depth.
 - `FoldChildren` gives the hash of `p` from its 16 subtrees four levels down. It computes the hash of an empty child from its depth and never reads the one announced: a source that hides a full subtree behind the word empty is caught at once. A depth past the end of the key is refused.
-- `src` given to `Update` already holds the new leaves. A key that is no longer there is a removal.
+- `src` given to `Update` already holds the new leaves. A key that is no longer there is a removal. A changed key that `changed` does not name goes unnoticed.
+- `Under`, `SubtreeRoot` and `FoldChildren` take depths that are multiples of 4. A `LeafSource` is asked for any depth, to the bit: groups are split one bit at a time. All of them refuse leaves outside the prefix or out of order.
+- `Under` on an old version needs the leaves of that version: a cut gives it its own storage snapshot. Another source can give a wrong answer without an error.
 
-- [ ] **Test** `TestStoredTreeMatchesReference`: 5,000 random insertions, changes and removals over 2,000 keys, in batches of 1 to 200; after each batch the root equals the one of a recursive reference written in the test from the spec's rules alone, and equals `BuildStored` over the same leaves.
-- [ ] **Test** `TestStoredTreeOldVersionKeepsItsRoot`: a version kept aside still answers `Under` with its own hashes after 50 updates.
-- [ ] **Test** `TestStoredTreeUpdateIsLocal`: in a tree of 10,000 leaves, changing one reads 32 leaves at most and hashes 100 nodes at most, counted by a wrapper around the source and by `readHashCount`. Growing from 0 to 10,000 leaves then shrinking back to 0 leaves no level in memory.
-- [ ] **Test** `TestSubtreeRootRefuses`: a leaf outside the prefix, two leaves in the wrong order, a repeated key.
-- [ ] **Test** `TestFoldChildrenMatchesUnder`: for random trees and prefixes, folding the 16 subtrees four levels down gives the hash of the prefix, including when a single leaf remains. A leaf announced as a node never makes a wrong state pass: it changes the fold, or leaves the hash of the child as it was.
-- [ ] **Test** `TestFoldChildrenRefuses`: a full subtree announced empty with its true hash gives another hash. A prefix with no room for 16 children is an error.
-- [ ] **Run** `go test ./internal/index -race -run 'TestStored|TestSubtree|TestFold' -timeout 5m`, expect FAIL, implement, expect PASS.
-- [ ] **Commit:** `A tree over leaves that stay in storage`
+- [x] **Test** `TestStoredTreeMatchesReference`: 5,000 random insertions, changes and removals over 2,000 keys, in batches of 1 to 200; after each batch the root equals the one of a recursive reference written in the test from the spec's rules alone, and equals `BuildStored` over the same leaves.
+- [x] **Test** `TestStoredTreeOldVersionKeepsItsRoot`: a version kept aside still answers `Under` with its own hashes after 50 updates.
+- [x] **Test** `TestStoredTreeUpdateIsLocal`: in a tree of 10,000 leaves, changing one reads 32 leaves at most and hashes 100 nodes at most, counted by a wrapper around the source and by `readHashCount`. Growing from 0 to 10,000 leaves then shrinking back to 0 leaves no level in memory.
+- [x] **Test** `TestSubtreeRootRefuses`: a leaf outside the prefix, two leaves in the wrong order, a repeated key.
+- [x] **Test** `TestFoldChildrenMatchesUnder`: for random trees and prefixes, folding the 16 subtrees four levels down gives the hash of the prefix, including when a single leaf remains. A leaf announced as a node never makes a wrong state pass: it changes the fold, or leaves the hash of the child as it was.
+- [x] **Test** `TestFoldChildrenRefuses`: a full subtree announced empty with its true hash gives another hash. A prefix with no room for 16 children is an error.
+- [x] **Run** `go test ./internal/index -race -run 'TestStored|TestSubtree|TestFold' -timeout 5m`, expect FAIL, implement, expect PASS.
+- [x] **Commit:** `A tree over leaves that stay in storage`
 
 ---
 
@@ -130,11 +132,13 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 - Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), integers big-endian. The first six come from `t:`. The content hash is `attest.ComputeObjectHash` when the replication is zero, zeros otherwise.
 - A stored body without a `t:` entry has a leaf only when the body itself has a replication of zero: that is a delegation position, and its tracking fields are zeros. A replicated body without an entry is a leftover: former holders keep their copies, and a node that did not execute a deletion keeps the body. It has no leaf.
 - Leaf of a domain: `index` domain leaf bytes, under `blake3(name)`. Leaf of a transaction: empty value, read from `c:` itself.
+- The `LeafSource` over `l:` and the one over `c:` compute the bounds of a prefix to the bit, not to the byte.
 - `l:` record: `l:o` + object ID or `l:d` + position, then value hash (32), size (4), and the name for a domain. The size counts the leaf value, its key, and the body of a singleton.
 
 - [ ] **Test** `TestEveryKeyIsClassified`: runs the history of `round_crash_fixture_test.go`, inside `internal/consensus` where that fixture lives, scans the whole storage, and fails on any key `Classify` does not know. The table above is checked entry by entry.
 - [ ] **Test** `TestLeafCoversEveryField`: one object, one domain, one delegation position; changing any single field listed above changes the leaf. Tracking entries and domains are written by their own packages, so a change of their stored form fails here. The test enumerates the fields of `types.Object` by reflection over its accessors, so a field added later fails it until it is covered.
 - [ ] **Test** `TestReplicatedLeafIgnoresBody`: a holder, a node without the body, and a node with an old version of it compute the same leaf. Once the object is deleted, the one that still has the body has no leaf either.
+- [ ] **Test** `TestLeafSourceBounds`: for every depth from 0 to 256, the source returns exactly the leaves whose key starts with the prefix, the last key of a range and keys full of ones included.
 - [ ] **Test** `TestLedgerChanges`: a set, a deletion, a range deletion with both bounds, in order; nothing outside a round.
 - [ ] **Run** `go test ./internal/provable ./internal/storage -race -timeout 5m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every key is declared shared, derived or local`
