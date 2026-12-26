@@ -104,7 +104,7 @@ func TestHandleRequest_ObjectFound(t *testing.T) {
 
 	// Verify hash over the object's content, version, and owner (canonical form)
 	fbObj := types.GetRootAsObject(objData, 0)
-	expectedHash := attest.ComputeObjectHash(fbObj.ContentBytes(), version, fbObj.OwnerBytes())
+	expectedHash := attest.ComputeObjectHash(fbObj)
 	if resp.Hash != expectedHash {
 		t.Error("hash mismatch")
 	}

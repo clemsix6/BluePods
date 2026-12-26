@@ -108,7 +108,7 @@ func enterWithStake(t *testing.T, c *harness.Cluster, n *harness.Node, stake uin
 	requireNoErr(t, err)
 	requireVerdictAll(ctx, t, c, hash, true, "")
 
-	requireNoErr(t, w.RegisterValidator(cli, n.QUICAddr, nil, coin))
+	requireNoErr(t, w.RegisterValidator(cli, n.QUICAddr, coin))
 	requireNoErr(t, w.RefreshCoin(cli, coin))
 
 	_, err = w.Bond(cli, coin, w.GetCoin(coin).Version, stake)

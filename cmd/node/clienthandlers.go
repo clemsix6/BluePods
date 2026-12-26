@@ -176,7 +176,8 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
-// ValidateShape refusal — so every seam calling innerTx labels the same way.
+// ValidateShape or ValidateWrapper refusal — so every seam calling innerTx labels
+// the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -197,6 +198,10 @@ func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 
 	if err := validation.ValidateShape(tx); err != nil {
 		return nil, "malformed_shape", fmt.Errorf("attested transaction shape rejected:\n%w", err)
+	}
+
+	if err := validation.ValidateWrapper(parsed); err != nil {
+		return nil, "malformed_shape", fmt.Errorf("attested transaction wrapper rejected:\n%w", err)
 	}
 
 	return tx, "", nil
@@ -361,7 +366,7 @@ func encodeObjectResp(data []byte) []byte {
 // the persistent QUIC mesh. It asks each holder for the object locally (the
 // remote handler returns not-found rather than re-routing), preventing cascades.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.rendezvous == nil || n.dag == nil {
+	if n.dag == nil {
 		return nil
 	}
 
@@ -369,7 +374,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
 
-	for _, holder := range n.rendezvous.ComputeHolders(id, objectFetchProbeHolders) {
+	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
 		if holder == own {
 			continue
 		}

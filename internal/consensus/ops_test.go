@@ -348,31 +348,35 @@ func TestHandleDeclaredOps_DeleteParentWithChildrenRejected(t *testing.T) {
 	}
 }
 
-// TestSettleDeclaredDeletions_ParentWithChildrenRejected rejects the pod
-// carve-out channel's deletion of a parented object, settling nothing.
-func TestSettleDeclaredDeletions_ParentWithChildrenRejected(t *testing.T) {
+// TestExecuteTx_PodDeletionOfParentRejected rejects the pod carve-out channel's
+// deletion of a parented object before it settles or advances anything.
+func TestExecuteTx_PodDeletionOfParentRejected(t *testing.T) {
 	dag := opsTestDAG(t)
 	defer dag.Close()
 
+	sender, gasCoin := Hash{0xA1}, Hash{0xA2}
+	parent, child := Hash{0x21}, Hash{0x22}
+
 	coinStore := newMockCoinStore()
 	coinStore.SetTotalSupply(10000)
+	coinStore.SetObject(buildTestCoinObject(gasCoin, 1_000_000, sender, 0))
 	params := DefaultFeeParams()
-	dag.SetFeeSystem(coinStore, &params, nil)
-
-	sender := Hash{0xA1}
-	parent := Hash{0x21}
-	child := Hash{0x22}
+	dag.SetFeeSystem(coinStore, &params, func([32]byte, int) []Hash { return nil })
 
 	dag.tracker.trackObject(parent, 0, 3, 1000, keyRootKind, sender)
 	dag.tracker.trackObject(child, 0, 0, 0, objectParentKind, parent)
 
-	tx := buildDeletionTx(sender, nil, parent)
+	atx := types.GetRootAsAttestedTransaction(buildDeletionATX(sender, gasCoin, 500, parent, 3, sender), 0)
+	dag.executeTx(atx, 1, Hash{}, nil, Hash{})
 
-	if dag.settleDeclaredDeletions(tx, Hash{0x0A}) {
-		t.Fatal("pod carve-out deletion of a parented object must be rejected")
+	if verdict := <-dag.Committed(); verdict.Success || verdict.Reason != FailOps {
+		t.Fatalf("pod carve-out deletion of a parented object must be rejected, got %+v", verdict)
 	}
 	if _, _, ok := dag.tracker.getParent(parent); !ok {
 		t.Error("parent settled despite having children")
+	}
+	if v := dag.tracker.getVersion(parent); v != 0 {
+		t.Errorf("a rejected deletion advanced the parent to version %d", v)
 	}
 	if s := coinStore.TotalSupply(); s != 10000 {
 		t.Errorf("supply changed on a rejected deletion: %d", s)
@@ -467,7 +471,7 @@ func TestHandleDeclaredOps_UnknownKindRejected(t *testing.T) {
 // =============================================================================
 
 // opsTestDAG builds a DAG with commit-time authenticity disabled, for tests that
-// drive handleDeclaredOps/settleDeclaredDeletions with synthetic transactions.
+// drive handleDeclaredOps with synthetic transactions.
 // The governed fee parameters are wired at construction, as every production
 // path wires them: the declared-op staging path reads the lease cap off them
 // with no fallback (mustFeeParams).

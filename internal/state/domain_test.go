@@ -7,7 +7,7 @@ import (
 // TestDomainStore_SetGet verifies set stores and get retrieves the correct ObjectID.
 func TestDomainStore_SetGet(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	objectID := Hash{0x01, 0x02, 0x03}
 	store.set(DomainEntry{Name: "example.pod", ObjectID: objectID})
@@ -25,7 +25,7 @@ func TestDomainStore_SetGet(t *testing.T) {
 // TestDomainStore_Exists verifies exists returns true for registered and false for unregistered.
 func TestDomainStore_Exists(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	store.set(DomainEntry{Name: "registered.pod", ObjectID: Hash{0x10}})
 
@@ -41,7 +41,7 @@ func TestDomainStore_Exists(t *testing.T) {
 // TestDomainStore_Delete verifies delete removes the domain.
 func TestDomainStore_Delete(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	store.set(DomainEntry{Name: "to-delete.pod", ObjectID: Hash{0x20}})
 
@@ -59,7 +59,7 @@ func TestDomainStore_Delete(t *testing.T) {
 // TestDomainStore_Overwrite verifies set same name twice uses second value.
 func TestDomainStore_Overwrite(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	first := Hash{0x01}
 	second := Hash{0x02}
@@ -80,7 +80,7 @@ func TestDomainStore_Overwrite(t *testing.T) {
 // TestDomainStore_ExportImport verifies export then import into new store preserves data.
 func TestDomainStore_ExportImport(t *testing.T) {
 	db1 := newTestStorage(t)
-	store1 := newDomainStore(db1)
+	store1 := newDomainStore(db1.Ledger())
 
 	id1 := Hash{0xAA}
 	id2 := Hash{0xBB}
@@ -94,7 +94,7 @@ func TestDomainStore_ExportImport(t *testing.T) {
 
 	// Import into a fresh store
 	db2 := newTestStorage(t)
-	store2 := newDomainStore(db2)
+	store2 := newDomainStore(db2.Ledger())
 	store2.importBatch(entries)
 
 	got1, found1 := store2.get("alpha.pod")
@@ -111,7 +111,7 @@ func TestDomainStore_ExportImport(t *testing.T) {
 // TestDomainStore_GetMissing verifies get returns false for non-existent domain.
 func TestDomainStore_GetMissing(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	_, found := store.get("nonexistent.pod")
 	if found {
@@ -123,7 +123,7 @@ func TestDomainStore_GetMissing(t *testing.T) {
 // and the expiry epoch through a store/load cycle.
 func TestDomainStore_LeafRoundTrip(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	entry := DomainEntry{Name: "lease.pod", ObjectID: Hash{0x11}, Owner: Hash{0x22}, ExpiryEpoch: 42}
 	store.set(entry)
@@ -142,7 +142,7 @@ func TestDomainStore_LeafRoundTrip(t *testing.T) {
 // epoch 0 rather than a lost entry.
 func TestDomainStore_LegacyValueDecodes(t *testing.T) {
 	db := newTestStorage(t)
-	store := newDomainStore(db)
+	store := newDomainStore(db.Ledger())
 
 	legacy := Hash{0x77}
 	if err := db.Set(store.makeKey("legacy.pod"), legacy[:]); err != nil {
@@ -162,10 +162,10 @@ func TestDomainStore_LegacyValueDecodes(t *testing.T) {
 // owner and expiry, not just the object binding: the index root is rebuilt from
 // these entries, so a dropped field forks the domain tree.
 func TestDomainStore_ExportImportCarriesLeaf(t *testing.T) {
-	src := newDomainStore(newTestStorage(t))
+	src := newDomainStore(newTestStorage(t).Ledger())
 	src.set(DomainEntry{Name: "carry.pod", ObjectID: Hash{0xA1}, Owner: Hash{0xB2}, ExpiryEpoch: 9})
 
-	dst := newDomainStore(newTestStorage(t))
+	dst := newDomainStore(newTestStorage(t).Ledger())
 	dst.importBatch(src.export())
 
 	got, found := dst.get("carry.pod")

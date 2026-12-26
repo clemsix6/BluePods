@@ -8,9 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"BluePods/internal/attest"
+	"BluePods/internal/network"
 	"BluePods/internal/types"
 	"BluePods/internal/validators"
 )
@@ -85,10 +84,9 @@ func (d *Daemon) collectOne(ctx context.Context, ref objectRef) (attestationResu
 		return attestationResult{}, fmt.Errorf("singleton must not be collected")
 	}
 
-	// Bind the fetched object's owner into the hash the holders sign and this
-	// collector verifies against, matching the commit-time recompute. A quorum is
-	// then only assembled for the owner the holders actually attest.
-	hash := attest.ComputeObjectHash(obj.ContentBytes(), version, obj.OwnerBytes())
+	// Every signature is checked against the fetched copy, so a quorum is only
+	// assembled for the exact object the holders attest.
+	hash := attest.ComputeObjectHash(obj)
 
 	vs := d.Validators()
 	holders := attest.ComputeHolders(vs, ref.ID, replication)
@@ -218,7 +216,7 @@ func (d *Daemon) attestRoundTrip(ctx context.Context, addr string, id [32]byte, 
 	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
 	defer dialCancel()
 
-	conn, err := quic.DialAddr(dialCtx, addr, d.tlsConfig, d.quicConfig)
+	conn, err := network.Dial(dialCtx, addr, d.tlsConfig, d.quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dial holder:\n%w", err)
 	}

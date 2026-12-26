@@ -73,6 +73,10 @@ func (d *DAG) handleDeclaredOps(tx *types.Transaction, epoch uint64) bool {
 	}
 
 	refs := mutableRefIDSet(tx)
+	if !opsTargetEveryRef(ops, refs) {
+		return false
+	}
+
 	staged := newStagedView(d.tracker, d.domains, epoch, d.maxTermEpochs())
 
 	for i := range ops {
@@ -81,7 +85,32 @@ func (d *DAG) handleDeclaredOps(tx *types.Transaction, epoch uint64) bool {
 		}
 	}
 
+	d.tracker.advanceVersions(tx)
 	d.applyDeclaredOps(tx, sender, epoch, staged.maxTerm, ops)
+
+	return true
+}
+
+// opsTargetEveryRef reports whether every object the transaction references
+// mutably is the target of one of its operations. Only a target has its control
+// proven and its stored body rewritten, so a reference no operation targets would
+// advance the version of an object the sender may not even own.
+func opsTargetEveryRef(ops []genesis.DeclaredOp, refs map[Hash]bool) bool {
+	targets := make(map[Hash]bool, len(refs))
+
+	for i := range ops {
+		if ops[i].Kind != reparentOp && ops[i].Kind != deleteOp {
+			continue
+		}
+
+		targets[toHash(ops[i].ObjectID)] = true
+	}
+
+	for id := range refs {
+		if !targets[id] {
+			return false
+		}
+	}
 
 	return true
 }
@@ -190,8 +219,8 @@ func txHasPodCall(tx *types.Transaction) bool {
 }
 
 // mutableRefIDSet collects the 32-byte IDs of a transaction's mutable refs, so a
-// declared operation can require its target be a version-tracked mutable ref —
-// checkAndUpdate has already verified those versions and bumped them.
+// declared operation can require its target be a version-tracked mutable ref,
+// whose declared version the commit path has already checked.
 func mutableRefIDSet(tx *types.Transaction) map[Hash]bool {
 	set := make(map[Hash]bool, tx.MutableRefsLength())
 

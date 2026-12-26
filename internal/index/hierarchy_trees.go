@@ -119,13 +119,6 @@ type ChildrenTree struct {
 	children map[[32]byte]*childSet // children holds one entry per parent with children
 }
 
-// childSet is one parent's children, kept in two views that always hold the
-// same members.
-type childSet struct {
-	ids  map[[32]byte]bool // ids are the raw child IDs, which the tree's positions cannot give back
-	tree *SMT              // tree is the children subtree over ids
-}
-
 // NewChildrenTree returns an empty children tree.
 func NewChildrenTree() *ChildrenTree {
 	return &ChildrenTree{top: New(), children: make(map[[32]byte]*childSet)}
@@ -136,12 +129,11 @@ func NewChildrenTree() *ChildrenTree {
 func (t *ChildrenTree) addChild(parent, child [32]byte) {
 	set := t.children[parent]
 	if set == nil {
-		set = &childSet{ids: make(map[[32]byte]bool), tree: New()}
+		set = newChildSet()
 		t.children[parent] = set
 	}
 
-	set.ids[child] = true
-	set.tree.Insert(child[:], []byte{presentMarker})
+	set.add(child)
 	t.syncTop(parent)
 }
 
@@ -155,8 +147,7 @@ func (t *ChildrenTree) removeChild(parent, child [32]byte) {
 		return
 	}
 
-	delete(set.ids, child)
-	set.tree.Delete(child[:])
+	set.remove(child)
 	if len(set.ids) == 0 {
 		delete(t.children, parent)
 	}
@@ -173,7 +164,7 @@ func (t *ChildrenTree) syncTop(parent [32]byte) {
 		return
 	}
 
-	root := set.tree.Root()
+	root := set.root()
 	t.top.Insert(parent[:], root[:])
 }
 

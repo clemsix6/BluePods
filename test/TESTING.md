@@ -74,6 +74,8 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
+| adversarial | `TestScenarioHostileTransactions` | 5 |
+| adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
@@ -341,28 +343,50 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `malformed_shape`, `bls_pop_invalid`.
+`delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+
+`malformed_args` is the verdict on a `register_validator` transaction whose args
+are not a registration's: a length the bytes do not back, a missing field,
+anything after the reward coin, or an address that is empty or longer than an
+address can be. It is failed whole, like `bls_pop_invalid` below, because a
+validator nobody can reach would still be elected to hold objects.
 
 `bls_pop_invalid` is the verdict on a `register_validator` transaction that
-claims a BLS public key without a valid proof of possession of it. The claim is
-all such a transaction does, so it is failed whole, before any state is touched
-and without joining the validator set: an unproven key admitted into the
-attestation aggregate is forgeable by whoever chose it.
+carries no valid proof of possession of a BLS public key, whether the key is
+unproven, null or absent. It is failed whole, before any state is touched and
+without joining the validator set: an unproven key admitted into the attestation
+aggregate is forgeable by whoever chose it, and a validator without a key would be
+elected to hold objects it can never attest.
+
+`proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
+more copies or proofs than the transaction has references, or attached objects that
+are not exactly the replicated objects the transaction names, in reference order,
+each under its own proof. The sender does not sign the
+wrapper, so nothing is charged and the hash is not recorded: the same transaction
+can commit later under an honest wrapper, and a journal then holds two
+`tx.committed` events for it.
 
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, or an operation list past its bound. Client
+`created_objects_replication`, an operation list past its bound, or references
+that are too many, malformed, repeated, or that give both an ID and a domain name.
+It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
+
+`execution_error` is the only failure honest nodes report differently: a node
+that holds none of a transaction's mutable objects never runs the pod and records
+a success. It is also the only one that consumes a version. Every other reason
+leaves the objects the transaction named at the version they had.
 
 `ingress.tx.rejected`'s `reason` attribute is one of a fixed set, applied the
 same way at both ingress seams (a client submission and a gossiped body this
 node did not itself receive from a client): `invalid_submission` for a
 structural failure (an unparseable body, a missing nested transaction, a
 malformed hash) and `malformed_shape` for the same shape-gate refusal
-`tx.committed`'s `malformed_shape` names above, caught before the body ever
-reaches consensus.
+`tx.committed`'s `malformed_shape` names above, or for a wrapper with more copies or
+proofs than references, caught before the body ever reaches consensus.
 
 `node.resumed` marks a start that booted from the committed state already in
 its data directory instead of taking state from a peer: no snapshot was
@@ -371,11 +395,16 @@ foreign. It is emitted just before `node.ready`, and never together with
 `sync.completed` in the same journal segment — a start does one or the other.
 
 `node.stopping`'s `reason` attribute is a signal name (`interrupt`,
-`terminated`) or `sync_unverified`: a joining node aborted rather than go live
-on a snapshot no stake quorum of its checkpointed validator set attested (a
-wrong or stale `--trust-checkpoint`, a tampered snapshot, or a network too
-silent to attest anything within the wait). Such a node never emits
-`sync.completed` and never joins the convergence set.
+`terminated`), `sync_unverified` or `storage_failed`.
+
+- `sync_unverified`: a joining node aborted rather than go live on a snapshot no
+  stake quorum of its checkpointed validator set attested (a wrong or stale
+  `--trust-checkpoint`, a tampered snapshot, or a network too silent to attest
+  anything within the wait). Such a node never emits `sync.completed` and never
+  joins the convergence set.
+- `storage_failed`: the disk refused a read or a write, and the process exited
+  with an error status, whatever it was doing. Writes reach the disk behind the
+  node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,

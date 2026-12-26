@@ -342,10 +342,9 @@ func rebuildTransaction(builder *flatbuffers.Builder, tx *types.Transaction) fla
 }
 
 // rebuildObject rebuilds an Object in the builder. Every field the schema
-// declares is written: a field left out here is covered by neither the body hash
-// nor the BLS quorum proof (which signs content||version||owner only), so a
+// declares is written: a field left out here would escape the body hash, so a
 // relaying peer could rewrite it and the vertex would keep its identity and its
-// signature. TestVertexIdentity_MutationMatrixMatchesSchema holds this in lockstep
+// signature, and it would break the BLS quorum proof, which signs every field. TestVertexIdentity_MutationMatrixMatchesSchema holds this in lockstep
 // with types/object.fbs.
 func rebuildObject(builder *flatbuffers.Builder, obj *types.Object) flatbuffers.UOffsetT {
 	idVec := builder.CreateByteVector(obj.IdBytes())
