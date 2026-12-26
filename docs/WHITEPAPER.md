@@ -434,7 +434,7 @@ Where:
 - **Compute**: proportional to the declared gas budget and the fraction of validators that execute. A transaction that carries only declared operations runs no metered code, so it pays a flat `min_gas × gas_price` instead of its declared budget, and its operations are priced individually below.
 - **Transit**: a flat fee per standard object included in the transaction body (singletons excluded).
 - **Storage**: per created object, a share of the flat 4 KB rate weighted by replication, plus the flat `index_entry_fee` its hierarchy-index entry costs every node.
-- **Operations**: per declared operation. Reparent and delete pay a flat fee, since each grows or shrinks global state by a fixed amount. Register and renew pay `rental_rate × term_epochs`, the rent for the lease. The remaining domain kinds rewrite a leaf that already exists and pay nothing beyond the compute floor.
+- **Operations**: per declared operation. Reparent and delete pay a flat fee, since each grows or shrinks global state by a fixed amount. Register and renew pay `rental_rate × term_epochs`, the rent for the lease. Updating, transferring, and deleting a name pay a flat fee as well: the lease pays for the epochs a name is held, not for the writes made during it, and each of these rewrites a leaf that every node hashes again into the anchored root.
 
 `effective_rep(r)` equals `total_validators` for singletons (r=0) and `r` for standard objects. `replication_ratio` is the fraction of validators that execute the transaction, computed as the union of holders across all mutable objects.
 
@@ -451,6 +451,9 @@ Every term is derivable from the header alone, which is what lets ingress, commi
 | `index_entry_fee` | 25 | Per created object, for its hierarchy-index entry |
 | `reparent_fee` | 100 | Per declared reparent |
 | `delete_fee` | 100 | Per declared delete |
+| `domain_update_fee` | 100 | Per declared domain update |
+| `domain_transfer_fee` | 100 | Per declared domain transfer |
+| `domain_delete_fee` | 100 | Per declared domain delete |
 | `rental_rate` | 100 | Per epoch of a domain lease |
 | `max_term_epochs` | 256 | Cap on how far past the current epoch a lease may run |
 | `grace_epochs` | 8 | Window past expiry in which only the owner may renew |
@@ -463,7 +466,7 @@ A fee has two parts that are accounted differently. The consumed part (compute, 
 
 | Destination | Share of consumed fee | Timing |
 |---|---|---|
-| Epoch rewards | 100% | Accumulated and distributed at epoch boundary |
+| Epoch rewards | 100% | Accumulated over the epoch, distributed one epoch after it closes |
 
 One hundred percent of consumed fees go to validators. There is no scarcity burn. The native token is utility-first and stability-oriented (Section 10), and a burn creates appreciation pressure that works against that goal; the token is left mildly inflationary instead. The earlier 70/30 split (and the off-chain aggregation design's 70/30) is superseded.
 
@@ -517,10 +520,10 @@ The genesis epoch is the exception: it holds no frozen snapshot. Its set is stil
 
 At each epoch boundary, the protocol executes the following steps in order:
 
-1. **Issuance and reward distribution**: the thermostat (when enabled) adjusts the per-epoch issuance rate and mints into the reward pool, then the pool (accumulated consumed fees plus issuance) is distributed to validators by `effective_stake x liveness`. Distribution runs before removals so an outgoing validator still receives its share.
+1. **Issuance and reward distribution**: the epoch that closed one boundary earlier is settled. The thermostat (when enabled) adjusts the per-epoch issuance rate and mints into that epoch's reward pool, then the pool (accumulated consumed fees plus issuance) is distributed to validators by `effective_stake x liveness`. Distribution runs before removals so an outgoing validator still receives its share.
 2. **Removal application**: pending validator removals are applied, subject to churn limiting.
 3. **Validator set snapshot**: the current set is frozen as `epochHolders` for the new epoch.
-4. **Counter reset**: epoch fees, round production counters, and pending additions are cleared.
+4. **Counter reset**: pending additions are cleared, along with the fees and round production counters of the epoch just settled.
 5. **Epoch increment**: the epoch counter advances.
 
 ### Registration and deregistration
@@ -554,7 +557,7 @@ Most of the supply on an adopted cloud is user working capital, not validator st
 
 ### Reward distribution
 
-At each epoch boundary, the reward pool (accumulated consumed fees plus any issuance) is distributed to validators by a weighted formula:
+Each epoch's reward pool (its accumulated consumed fees plus any issuance) is distributed to validators by a weighted formula, one full epoch after that epoch closes. Vertices of rounds around a boundary are committed in different batches on different nodes, so the wait is what guarantees that every node settles the same fees and the same liveness. The formula is:
 
 ```
 weight_i = effective_stake_i × liveness_i
@@ -595,7 +598,7 @@ The supply invariant the protocol holds is:
 sum(coin balances) + total_bonded + sum(locked storage deposits) + fees_in_flight == total_supply
 ```
 
-`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the epoch's accumulated consumed fees not yet credited to validators; it is zero immediately after an epoch boundary, so the invariant is asserted as exact equality at the boundary. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
+`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the consumed fees not yet credited to validators: those of the current epoch, and those of the epoch before it until they are settled (see Reward distribution). It is therefore not zero after an epoch boundary, and it does not need to be: counted this way, the equality is exact after every committed round. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
 
 ---
 
@@ -645,15 +648,17 @@ New validators synchronize through state snapshots:
 1. The new validator buffers incoming vertices for a configurable period (default 12 seconds).
 2. It requests a snapshot from the bootstrap node, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, and the last 100 rounds of committed vertices.
 3. The snapshot is compressed with zstd and verified via a BLAKE3 checksum over canonically sorted data.
-4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the state it rebuilt is attested.
+4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the index it rebuilt is attested.
 
 Snapshots are created every 10 seconds. A 2-second delay after genesis prevents premature snapshot creation before the network has bootstrapped.
 
 **Nothing Merkle-shaped travels on the wire.** All four trees are derived from raw mappings the snapshot already carries, so the joining node rebuilds them locally and computes the root itself. Each replayed batch keeps them current, so at the tip its root matches the live attested one.
 
-**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a non-genesis join must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds the checkpointed epoch's validator tree from the holder snapshot it just imported and requires its root to equal the pinned one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails. The node does not go live on unverified state.
+**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a non-genesis join must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds the checkpointed epoch's validator tree from the holder snapshot it just imported and requires its root to equal the pinned one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails.
 
-The residual trust is stated rather than assumed. It is the same weak subjectivity a light client lives with (Section 5), narrowed here to what a joiner can actually recompute: the validator-set hash, not the index root, since a snapshot pinned at the source's last committed round carries no versioned history to recompute a past frontier's root from. An operator who wants none of this can pass an explicit `--insecure-bootstrap` and take the bootstrap's word for both the state and the authority over it; it is a deliberate, loudly logged choice, never a default. Freshness is not closed either: every link verifies authenticity, none verifies recency, so a source able to eclipse a joiner can serve a genuine but old snapshot with its genuine attestations.
+**The attested root covers less than the snapshot carries.** It covers the domain registry, the parent edge of every object, and the epoch's validators with their capped stakes, keys, and status: a source that alters any of these is refused. It does not cover the content of the objects, their versions, replication factors, or storage deposits, the network addresses of the validators, the supply counters, the issuance rate, or the epoch settlement accumulators. The checksum does not close the gap, because the source computes it: it detects corruption, not a lie. For everything the root leaves out, a joining node takes its source's word, checkpoint or not. A dishonest source can hand it a false balance that every check accepts, after which the node judges the transactions touching that object differently from the rest of the network. Closing this is an open problem (Section 14).
+
+For what the root does cover, the residual trust is stated rather than assumed. It is the same weak subjectivity a light client lives with (Section 5), narrowed here to what a joiner can actually recompute: the validator-set hash, not the index root, since a snapshot pinned at the source's last committed round carries no versioned history to recompute a past frontier's root from. An operator who wants none of this can pass an explicit `--insecure-bootstrap` and take the bootstrap's word for both the state and the authority over it; it is a deliberate, loudly logged choice, never a default. Freshness is not closed either: every link verifies authenticity, none verifies recency, so a source able to eclipse a joiner can serve a genuine but old snapshot with its genuine attestations.
 
 A restart is not a join. A node that already owns the committed history in its data directory, because it originated it or proved it before going live, is its own witness: it boots from local state and catches up through gossip with every vertex fully validated, pinning nothing. That state is always the one a complete round left, whatever moment the node was killed at, because everything a round changes reaches the disk in a single write. A node whose disk fails stops instead of running on a memory its disk no longer matches. Only the adopted-state marker settles this, never the mere presence of committed state, since a join the gate refused leaves committed state behind too and resuming that would hand a rejected snapshot the acceptance it was denied. Routing a restart through the join gate would also be unsatisfiable: after a full-cluster outage the first node back can never see a live quorum, because there is none.
 
@@ -744,6 +749,8 @@ These are the problems I know about and have not solved yet:
 **Fraud proofs for incorrect execution.** Multiple holders execute the same transaction and should produce identical results for shared objects. A mechanism to detect and penalize incorrect execution, where a holder produces a different state than its peers, is not yet defined. Potential approaches include periodic cross-holder verification or challenge-based fraud proofs.
 
 **Storage challenge system.** Holders can be challenged to prove they still store the objects they are responsible for. The exact proof format, challenge frequency, and spam prevention for challenges remain to be specified.
+
+**Proving the whole snapshot.** The attested root covers how objects are arranged, not what they contain (Section 11), so a joining node still trusts its source for contents, versions, and protocol counters. What every node knows can go under the root. The content of a replicated object cannot, since only its holders have it: its proof has to come from a quorum of those holders.
 
 **Contended-object collection.** Client-side collection over several round-trips widens the version-race window compared to the old in-node collection, so on a hot, contended object a client can lose repeatedly. The daemon retries with bounded randomized backoff and a validator-set resync, then surfaces a typed error. Genuinely hot objects need an application-level batching or sequencing pattern, which remains an open problem.
 

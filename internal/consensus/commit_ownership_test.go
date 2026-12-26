@@ -1,12 +1,12 @@
 package consensus
 
 import (
-	"bytes"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/events"
+	"BluePods/internal/events/eventstest"
 	"BluePods/internal/types"
 )
 
@@ -47,7 +47,7 @@ func TestExecuteTx_ReplicatedMutationVerdictUniformAcrossHoldership(t *testing.T
 // replicated object locally: a holder has it in its coin store and executes,
 // a non-holder has neither the content nor holdership. buf accumulates the
 // captured event stream and is reset before the replay.
-func replayReplicatedMutationVerdict(t *testing.T, buf *bytes.Buffer, atxBytes []byte, objID, objOwner, gasCoin Hash, hasContent bool) (bool, string) {
+func replayReplicatedMutationVerdict(t *testing.T, buf *eventstest.Buffer, atxBytes []byte, objID, objOwner, gasCoin Hash, hasContent bool) (bool, string) {
 	t.Helper()
 
 	buf.Reset()
