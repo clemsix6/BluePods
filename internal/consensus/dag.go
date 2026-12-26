@@ -640,6 +640,11 @@ func (d *DAG) ValidatorsInfo() []*ValidatorInfo {
 	return d.validators.All()
 }
 
+// IsValidator reports whether the key belongs to a registered validator.
+func (d *DAG) IsValidator(pubkey Hash) bool {
+	return d.validators.Contains(pubkey)
+}
+
 // OnValidatorAdded sets a callback that is called when a new validator is added.
 // This is triggered by register_validator transactions during commit.
 func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
