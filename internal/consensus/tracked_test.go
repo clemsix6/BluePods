@@ -16,7 +16,7 @@ const damagedEntryEnv = "BLUEPODS_TEST_DAMAGED_ENTRY"
 func fullEntry() tracked {
 	return tracked{
 		version: 1, replication: 2, fees: 3, parentKind: objectParentKind, parent: Hash{31: 4}, childCount: 5,
-		contentHash: Hash{31: 6}, createdAt: 7, modifiedAt: 8, draw: 9, drawEpoch: 10,
+		contentHash: Hash{31: 6}, createdAt: 7, updatedAt: 8, draw: 9, drawEpoch: 10,
 	}
 }
 
@@ -41,7 +41,7 @@ func TestTrackedEntryHasOneLength(t *testing.T) {
 
 	singleton := replicated
 	singleton.replication = 0
-	singleton.contentHash, singleton.createdAt, singleton.modifiedAt = Hash{}, 0, 0
+	singleton.contentHash, singleton.createdAt, singleton.updatedAt = Hash{}, 0, 0
 	singleton.draw, singleton.drawEpoch = 0, 0
 
 	for name, entry := range map[string]tracked{"replicated": replicated, "singleton": singleton} {

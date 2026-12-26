@@ -26,7 +26,7 @@ type tracked struct {
 	childCount  uint32 // childCount is the number of objects tracked under this one
 	contentHash Hash   // contentHash is attest.ContentHash of the body, zero while nobody can tell
 	createdAt   uint64 // createdAt is the date of the creation, zero while no date is known
-	modifiedAt  uint64 // modifiedAt is the date of the last change, zero while no date is known
+	updatedAt   uint64 // updatedAt is the date of the last change, zero while no date is known
 	draw        uint64 // draw is the value that designates the holders, zero until the object is drawn
 	drawEpoch   uint32 // drawEpoch is the epoch of the draw, zero until the object is drawn
 }
@@ -78,7 +78,7 @@ func (t tracked) replicatedFields() []byte {
 
 	out = append(out, t.contentHash[:]...)
 	out = binary.LittleEndian.AppendUint64(out, t.createdAt)
-	out = binary.LittleEndian.AppendUint64(out, t.modifiedAt)
+	out = binary.LittleEndian.AppendUint64(out, t.updatedAt)
 	out = binary.LittleEndian.AppendUint64(out, t.draw)
 
 	return binary.LittleEndian.AppendUint32(out, t.drawEpoch)
@@ -101,7 +101,7 @@ func (t *tracked) setReplicatedFields(data []byte) error {
 
 	t.contentHash = Hash(data[:32])
 	t.createdAt = binary.LittleEndian.Uint64(data[32:40])
-	t.modifiedAt = binary.LittleEndian.Uint64(data[40:48])
+	t.updatedAt = binary.LittleEndian.Uint64(data[40:48])
 	t.draw = binary.LittleEndian.Uint64(data[48:56])
 	t.drawEpoch = binary.LittleEndian.Uint32(data[56:])
 
@@ -120,7 +120,7 @@ type ObjectTrackerEntry struct {
 	ChildCount  uint32 // ChildCount is the number of ObjectParent children currently tracked under this object
 	ContentHash Hash   // ContentHash is the hash of the kind and content of a replicated object, zero while nobody can tell
 	CreatedAt   uint64 // CreatedAt is the creation date of a replicated object
-	ModifiedAt  uint64 // ModifiedAt is the date of the last change of a replicated object
+	UpdatedAt   uint64 // UpdatedAt is the date of the last change of a replicated object
 	Draw        uint64 // Draw is the value that designates the holders of a replicated object
 	DrawEpoch   uint32 // DrawEpoch is the epoch Draw was drawn in
 }
@@ -137,7 +137,7 @@ func newObjectTrackerEntry(id Hash, t tracked) ObjectTrackerEntry {
 		ChildCount:  t.childCount,
 		ContentHash: t.contentHash,
 		CreatedAt:   t.createdAt,
-		ModifiedAt:  t.modifiedAt,
+		UpdatedAt:   t.updatedAt,
 		Draw:        t.draw,
 		DrawEpoch:   t.drawEpoch,
 	}
@@ -154,7 +154,7 @@ func (e ObjectTrackerEntry) tracked() tracked {
 		childCount:  e.ChildCount,
 		contentHash: e.ContentHash,
 		createdAt:   e.CreatedAt,
-		modifiedAt:  e.ModifiedAt,
+		updatedAt:   e.UpdatedAt,
 		draw:        e.Draw,
 		drawEpoch:   e.DrawEpoch,
 	}

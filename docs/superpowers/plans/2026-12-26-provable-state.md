@@ -139,7 +139,7 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, status
 func ContentHash(kind types.ObjectKind, content []byte) [32]byte // package attest: blake3(kind (1) || content)
 type tracked struct {                                        // package consensus: one tracking entry
 	version uint64; replication uint16; fees uint64; parentKind byte; parent Hash; childCount uint32
-	contentHash Hash; createdAt, modifiedAt, draw uint64; drawEpoch uint32 // replicated objects only
+	contentHash Hash; createdAt, updatedAt, draw uint64; drawEpoch uint32 // replicated objects only
 }
 func (t tracked) encode() []byte
 func decodeTracked(value []byte) (tracked, error)            // refuses any length but the exact one

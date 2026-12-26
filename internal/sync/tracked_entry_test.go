@@ -17,7 +17,7 @@ import (
 func fullTrackerEntry() consensus.ObjectTrackerEntry {
 	return consensus.ObjectTrackerEntry{
 		ID: consensus.Hash{0x01, 31: 0x01}, Version: 2, Replication: 3, Fees: 4, ParentKind: 1, Parent: consensus.Hash{31: 5}, ChildCount: 6,
-		ContentHash: consensus.Hash{31: 7}, CreatedAt: 8, ModifiedAt: 9, Draw: 10, DrawEpoch: 11,
+		ContentHash: consensus.Hash{31: 7}, CreatedAt: 8, UpdatedAt: 9, Draw: 10, DrawEpoch: 11,
 	}
 }
 
