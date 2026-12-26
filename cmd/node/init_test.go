@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/zeebo/blake3"
 
 	"BluePods/internal/aggregation"
 	"BluePods/internal/consensus"
@@ -29,11 +30,17 @@ func loneNetwork(t *testing.T, key ed25519.PrivateKey) *genesis.Network {
 	return fileNetwork(t, genesis.Network{Founders: []genesis.Founder{founderEntry(t, key, genesis.MinValidatorStake)}})
 }
 
+// ownerOf returns the owner key of the founder owning the node key: a key of its own,
+// always the same for a node key.
+func ownerOf(key ed25519.PrivateKey) [32]byte {
+	return blake3.Sum256(append([]byte("owner"), key.Seed()...))
+}
+
 // founderEntry returns the entry a founder gives of itself.
 func founderEntry(t *testing.T, key ed25519.PrivateKey, stake uint64) genesis.Founder {
 	t.Helper()
 
-	founder, err := genesis.NewFounder(key, "192.0.2.1:9000", stake)
+	founder, err := genesis.NewFounder(key, ownerOf(key), "192.0.2.1:9000", stake)
 	if err != nil {
 		t.Fatalf("founder: %v", err)
 	}
@@ -41,8 +48,8 @@ func founderEntry(t *testing.T, key ed25519.PrivateKey, stake uint64) genesis.Fo
 	return founder
 }
 
-// fileNetwork completes a network, with a starting coin for each founder, and reads it
-// back from its file.
+// fileNetwork completes a network and reads it back from its file. Each founder's node key
+// gets a starting coin, and its owner an empty one.
 func fileNetwork(t *testing.T, described genesis.Network) *genesis.Network {
 	t.Helper()
 
@@ -51,7 +58,8 @@ func fileNetwork(t *testing.T, described genesis.Network) *genesis.Network {
 		described.EpochLength = genesis.MinEpochLength
 	}
 	for _, f := range described.Founders {
-		described.Coins = append(described.Coins, genesis.Coin{Owner: f.Key, Amount: loneFounderCoin})
+		described.Coins = append(described.Coins,
+			genesis.Coin{Owner: f.Key, Amount: loneFounderCoin}, genesis.Coin{Owner: f.Owner})
 	}
 
 	data, err := json.Marshal(described)
@@ -154,6 +162,7 @@ func networkOf(founders *consensus.ValidatorSet) *genesis.Network {
 	for _, v := range founders.All() {
 		network.Founders = append(network.Founders, genesis.Founder{
 			Key:     genesis.Hex32(v.Pubkey),
+			Owner:   blake3.Sum256(v.Pubkey[:]),
 			Address: v.QUICAddr,
 			BLSKey:  v.BLSPubkey,
 			Stake:   v.SelfStake,
@@ -167,10 +176,10 @@ func networkOf(founders *consensus.ValidatorSet) *genesis.Network {
 // one and a coin of a third key. What the node holds is the file's, and its own.
 func TestFounderStartsFromTheFile(t *testing.T) {
 	n := newFetchTestNode(t)
-	other := genesis.Founder{Key: genesis.Hex32{2}, BLSKey: genesis.Hex48{2}, Address: "192.0.2.3:9000", Stake: 30}
+	other := genesis.Founder{Key: genesis.Hex32{2}, Owner: genesis.Hex32{4}, BLSKey: genesis.Hex48{2}, Address: "192.0.2.3:9000", Stake: 30}
 	file := n.cfg.Network
 	file.Founders = append(file.Founders, other)
-	file.Coins = append(file.Coins, genesis.Coin{Owner: other.Key, Amount: 7}, genesis.Coin{Owner: genesis.Hex32{3}, Amount: 11})
+	file.Coins = append(file.Coins, genesis.Coin{Owner: other.Owner, Amount: 7}, genesis.Coin{Owner: genesis.Hex32{3}, Amount: 11})
 
 	openConsensus(t, n)
 	defer n.dag.Close()

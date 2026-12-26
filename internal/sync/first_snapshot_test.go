@@ -33,8 +33,8 @@ func openLoneFounder(t *testing.T) (*consensus.DAG, *SnapshotManager) {
 	key := generateTestKey(t)
 	owner := genesis.Hex32(key.Public().(ed25519.PublicKey))
 	file := &genesis.Network{
-		Founders: []genesis.Founder{{Key: owner, Address: "192.0.2.1:9000", Stake: genesis.MinValidatorStake}},
-		Coins:    []genesis.Coin{{Owner: owner, Amount: 700}},
+		Founders: []genesis.Founder{{Key: owner, Owner: genesis.Hex32{0x44}, Address: "192.0.2.1:9000", Stake: genesis.MinValidatorStake}},
+		Coins:    []genesis.Coin{{Owner: owner, Amount: 700}, {Owner: genesis.Hex32{0x44}}},
 	}
 
 	st := state.New(db, nil)

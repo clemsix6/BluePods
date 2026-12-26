@@ -227,12 +227,13 @@ func TestWithdrawnStakeStaysWithdrawn(t *testing.T) {
 	}
 	founder := deriveOwner(key)
 	coin := genesis.GenesisCoinID(founder)
+	rewards := genesis.GenesisCoinID(ownerOf(key))
 
 	n, stop := openLoneFounder(t, dir, key)
 	stake := n.cfg.Network.Founders[0].Stake
 	started := n.dag.ValidatorSet().Get(founder)
-	if started.SelfStake != stake || started.RewardCoin != coin {
-		t.Fatalf("a network of one starts with founder %+v, want stake %d and its own coin", started, stake)
+	if started.SelfStake != stake || started.RewardCoin != rewards {
+		t.Fatalf("a network of one starts with founder %+v, want stake %d and its owner's coin", started, stake)
 	}
 	if got, want := requireSupplyIdentity(t, n, stake), stake+loneFounderCoin; got != want {
 		t.Fatalf("a network of one starts with supply %d, want %d", got, want)
@@ -251,7 +252,7 @@ func TestWithdrawnStakeStaysWithdrawn(t *testing.T) {
 		stop()
 		n, stop = openLoneFounder(t, dir, key)
 
-		if got := n.dag.ValidatorSet().Get(founder); got == nil || got.SelfStake != 0 || got.RewardCoin != coin {
+		if got := n.dag.ValidatorSet().Get(founder); got == nil || got.SelfStake != 0 || got.RewardCoin != rewards {
 			t.Errorf("restart %d: founder is %+v, want no stake and its reward coin", restart, got)
 		}
 		if got := requireSupplyIdentity(t, n, 0); got != supply {

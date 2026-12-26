@@ -78,14 +78,14 @@ func (n *Network) ID() [32]byte {
 }
 
 // Validators returns the founders as a new validator set, which the caller owns.
-// Each founder is rewarded on its own starting coin.
+// Each founder is rewarded on its owner's starting coin.
 func (n *Network) Validators() *validators.ValidatorSet {
 	set := validators.NewValidatorSet(nil)
 
 	for _, f := range n.Founders {
 		key := validators.Hash(f.Key)
 		set.AddWithStake(key, f.Address, f.BLSKey, f.Stake, 0, false)
-		set.SetRewardCoin(key, GenesisCoinID(f.Key))
+		set.SetRewardCoin(key, GenesisCoinID(f.Owner))
 	}
 
 	return set
@@ -105,12 +105,12 @@ func (n *Network) check() error {
 		return fmt.Errorf("max churn %d is negative", n.MaxChurn)
 	}
 
-	owners, err := n.checkCoins()
+	coinOwners, err := n.checkCoins()
 	if err != nil {
 		return err
 	}
 
-	if err := n.checkFounders(owners); err != nil {
+	if err := n.checkFounders(coinOwners); err != nil {
 		return err
 	}
 
@@ -131,9 +131,9 @@ func (n *Network) checkCoins() (map[Hex32]bool, error) {
 	return owners, nil
 }
 
-// checkFounders refuses a founder that is invalid, repeated, or without the
-// starting coin that receives its rewards.
-func (n *Network) checkFounders(owners map[Hex32]bool) error {
+// checkFounders refuses a founder that is invalid, repeated, or whose owner has no
+// starting coin to receive its rewards. Founders may share an owner.
+func (n *Network) checkFounders(coinOwners map[Hex32]bool) error {
 	if len(n.Founders) == 0 {
 		return errors.New("no founder")
 	}
@@ -151,8 +151,8 @@ func (n *Network) checkFounders(owners map[Hex32]bool) error {
 		}
 		keys[f.Key], blsKeys[f.BLSKey] = true, true
 
-		if !owners[f.Key] {
-			return fmt.Errorf("founder %d: key %x owns no starting coin", i, f.Key)
+		if !coinOwners[f.Owner] {
+			return fmt.Errorf("founder %d: owner key %x has no starting coin", i, f.Owner)
 		}
 	}
 

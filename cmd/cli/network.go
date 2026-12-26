@@ -37,32 +37,90 @@ func cmdNetwork(e *env, args []string) error {
 
 // cmdNetworkFounder prints the founder entry of a node key.
 func cmdNetworkFounder(e *env, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("network founder", flag.ContinueOnError)
-	keyPath := fs.String("key", e.keyPath, "node key file (generated if missing)")
-	address := fs.String("quic", "", "host:port the other nodes dial")
-	stake := fs.Uint64("stake", 0, "bonded stake")
-
-	if err := parseAll(fs, args); err != nil {
-		return err
-	}
-
-	// An ephemeral key would found a network no node can join.
-	if *keyPath == "" {
-		return errors.New("--key is required")
-	}
-
-	key, err := loadOrGenerateKey(*keyPath)
+	founder, err := parseFounderFlags(e, args)
 	if err != nil {
 		return err
-	}
-
-	founder, err := genesis.NewFounder(key, *address, *stake)
-	if err != nil {
-		return fmt.Errorf("build founder entry:\n%w", err)
 	}
 
 	if err := json.NewEncoder(out).Encode(founder); err != nil {
 		return fmt.Errorf("write founder entry:\n%w", err)
+	}
+
+	return nil
+}
+
+// parseFounderFlags builds the founder entry described on the command line.
+func parseFounderFlags(e *env, args []string) (genesis.Founder, error) {
+	var none genesis.Founder
+
+	fs := flag.NewFlagSet("network founder", flag.ContinueOnError)
+	keyPath := fs.String("key", e.keyPath, "node key file (generated if missing)")
+	ownerHex := fs.String("owner", "", "owner key the stake and rewards belong to, as public key hex")
+	address := fs.String("quic", "", "host:port the other nodes dial")
+	stake := fs.Uint64("stake", 0, "bonded stake")
+
+	if err := parseAll(fs, args); err != nil {
+		return none, err
+	}
+
+	// An ephemeral key would found a network no node can join.
+	if *keyPath == "" {
+		return none, errors.New("--key is required")
+	}
+
+	owner, err := parseOwner(*ownerHex)
+	if err != nil {
+		return none, err
+	}
+
+	key, err := loadOrGenerateKey(*keyPath)
+	if err != nil {
+		return none, err
+	}
+
+	founder, err := genesis.NewFounder(key, owner, *address, *stake)
+	if err != nil {
+		return none, fmt.Errorf("build founder entry:\n%w", err)
+	}
+
+	return founder, nil
+}
+
+// parseOwner reads the owner key given to --owner. It has no default: the node key
+// must not hold the money.
+func parseOwner(value string) (genesis.Hex32, error) {
+	var owner genesis.Hex32
+
+	if value == "" {
+		return owner, errors.New("--owner is required: the public key of the owner key, kept away from the node's machine")
+	}
+
+	if err := owner.UnmarshalText([]byte(value)); err != nil {
+		return owner, fmt.Errorf("--owner:\n%w", err)
+	}
+
+	return owner, nil
+}
+
+// cmdPubkey prints the public key of the wallet of --key, without talking to a node:
+// before a network exists, its coins and its owner keys are named by it.
+func cmdPubkey(e *env, args []string, out io.Writer) error {
+	if len(args) != 0 {
+		return fmt.Errorf("unexpected argument %q", args[0])
+	}
+
+	// An ephemeral key would own coins nobody can spend.
+	if e.keyPath == "" {
+		return errors.New("--key is required")
+	}
+
+	key, err := loadOrGenerateKey(e.keyPath)
+	if err != nil {
+		return err
+	}
+
+	if _, err := fmt.Fprintf(out, "%x\n", key.Public()); err != nil {
+		return fmt.Errorf("print public key:\n%w", err)
 	}
 
 	return nil

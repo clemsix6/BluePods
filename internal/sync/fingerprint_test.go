@@ -192,7 +192,7 @@ func TestComputeFingerprint_SupplyInvariantAtGenesis(t *testing.T) {
 	owner[0] = 0x42
 
 	network := &genesis.Network{
-		Founders: []genesis.Founder{{Key: owner, Address: "192.0.2.1:9000", Stake: 300_000}},
+		Founders: []genesis.Founder{{Key: owner, Owner: genesis.Hex32{0x44}, Address: "192.0.2.1:9000", Stake: 300_000}},
 		Coins:    []genesis.Coin{{Owner: owner, Amount: 700_000}, {Owner: genesis.Hex32{0x43}, Amount: 5}},
 	}
 

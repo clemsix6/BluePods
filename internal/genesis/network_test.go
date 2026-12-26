@@ -21,20 +21,25 @@ func testKey(i int) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
-// testNetwork returns a valid network of n founders, each owning a coin.
+// testOwner returns the owner key of the founder of testKey(i), apart from its node key.
+func testOwner(i int) Hex32 {
+	return blake3.Sum256(fmt.Appendf(nil, "owner-%d", i))
+}
+
+// testNetwork returns a valid network of n founders, each with an owner that has a coin.
 func testNetwork(t *testing.T, n int) *Network {
 	t.Helper()
 
 	network := &Network{Name: "test", EpochLength: 1000}
 
 	for i := range n {
-		f, err := NewFounder(testKey(i), fmt.Sprintf("127.0.0.1:%d", 9000+i), MinValidatorStake)
+		f, err := NewFounder(testKey(i), testOwner(i), fmt.Sprintf("127.0.0.1:%d", 9000+i), MinValidatorStake)
 		if err != nil {
 			t.Fatalf("new founder: %v", err)
 		}
 
 		network.Founders = append(network.Founders, f)
-		network.Coins = append(network.Coins, Coin{Owner: f.Key, Amount: 10})
+		network.Coins = append(network.Coins, Coin{Owner: f.Owner, Amount: 10})
 	}
 
 	return network
@@ -88,7 +93,21 @@ func TestParseNetworkRules(t *testing.T) {
 		{"founder twice", func(n *Network) { n.Founders[1] = n.Founders[0] }, false},
 		{"BLS key twice", func(n *Network) { n.Founders[1].BLSKey = n.Founders[0].BLSKey }, false},
 		{"coin owner twice", func(n *Network) { n.Coins = append(n.Coins, n.Coins[0]) }, false},
-		{"founder without coin", func(n *Network) { n.Coins = n.Coins[:1] }, false},
+		{"owner without coin", func(n *Network) { n.Coins = n.Coins[:1] }, false},
+		{"coin of the node key and none of the owner", func(n *Network) { n.Coins[1].Owner = n.Founders[1].Key }, false},
+		{"coin of the node key beside the owner's", func(n *Network) {
+			n.Coins = append(n.Coins, Coin{Owner: n.Founders[0].Key, Amount: 1})
+		}, true},
+		{"no owner", func(n *Network) {
+			n.Founders[0].Owner = Hex32{}
+			n.Coins = append(n.Coins, Coin{})
+		}, false},
+		{"owner is the node key", func(n *Network) {
+			n.Founders[0].Owner, n.Coins[0].Owner = n.Founders[0].Key, n.Founders[0].Key
+		}, false},
+		{"one owner for two founders", func(n *Network) {
+			n.Founders[1].Owner, n.Coins = n.Founders[0].Owner, n.Coins[:1]
+		}, true},
 		{"coin of another owner", func(n *Network) { n.Coins = append(n.Coins, Coin{Amount: 0}) }, true},
 		{"proof of another identity", func(n *Network) { n.Founders[0].BLSProof = n.Founders[1].BLSProof }, false},
 		{"proof for another BLS key", func(n *Network) {
@@ -124,6 +143,7 @@ func TestParseNetworkStrict(t *testing.T) {
 		"missing max_churn":        {`"max_churn":0,`, ``},
 		"missing epoch_length":     {`"epoch_length":1000,`, ``},
 		"missing amount":           {`,"amount":10`, ``},
+		"missing owner":            {fmt.Sprintf(`"owner":"%x",`, network.Founders[0].Owner), ``},
 		"null field":               {`"max_churn":0`, `"max_churn":null`},
 		"null coins":               {`"coins":[`, `"coins":null,"x":[`},
 		"null coin":                {`"coins":[`, `"coins":[null,`},
@@ -211,7 +231,7 @@ func TestNetworkValidators(t *testing.T) {
 			t.Fatal("founder missing")
 		}
 
-		if info.RewardCoin != GenesisCoinID(f.Key) || info.SelfStake != f.Stake ||
+		if info.RewardCoin != GenesisCoinID(f.Owner) || info.SelfStake != f.Stake ||
 			info.QUICAddr != f.Address || info.BLSPubkey != f.BLSKey {
 			t.Fatalf("founder lost a field: %+v", info)
 		}

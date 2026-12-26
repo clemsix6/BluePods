@@ -17,22 +17,18 @@ const defaultEpochLength = 1000
 // many. The rest is its starting coin.
 const founderShare = 10
 
-// writeNetwork gives founder its key and writes at path the network file it starts from,
-// with that node for only founder and owner of the only starting coin. The key comes
-// first because the file names it, before the node has ever run.
-func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts) error {
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		return fmt.Errorf("generate founder key:\n%w", err)
-	}
-	if err := os.WriteFile(founder.KeyPath, key, 0o600); err != nil {
-		return fmt.Errorf("write founder key:\n%w", err)
-	}
+// ownerCoin is the starting coin of the founder's owner key, taken out of the reserve.
+// It is what the founder's rewards land on.
+const ownerCoin = 1_000_000
 
+// writeNetwork gives founder its key and writes at path the network file it starts from,
+// with that node for only founder. The reserve is the coin of its node key, which the
+// faucet draws from, and its stake belongs to an owner key of its own.
+func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts) error {
 	stake := o.initialMint / founderShare
-	entry, err := genesis.NewFounder(key, founder.QUICAddr, stake)
+	entry, err := newFounderEntry(founder, stake)
 	if err != nil {
-		return fmt.Errorf("founder entry:\n%w", err)
+		return err
 	}
 
 	data, err := json.Marshal(genesis.Network{
@@ -41,7 +37,10 @@ func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts)
 		EpochLength: o.epochLength,
 		MaxChurn:    o.maxChurn,
 		Founders:    []genesis.Founder{entry},
-		Coins:       []genesis.Coin{{Owner: entry.Key, Amount: o.initialMint - stake}},
+		Coins: []genesis.Coin{
+			{Owner: entry.Key, Amount: o.initialMint - stake - ownerCoin},
+			{Owner: entry.Owner, Amount: ownerCoin},
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("encode network file:\n%w", err)
@@ -58,4 +57,31 @@ func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts)
 	}
 
 	return nil
+}
+
+// newFounderEntry writes the node key of founder and returns its entry, owned by a key
+// of its own. The node key comes first because the file names it, before the node has
+// ever run.
+func newFounderEntry(founder *Node, stake uint64) (genesis.Founder, error) {
+	var none genesis.Founder
+
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return none, fmt.Errorf("generate founder key:\n%w", err)
+	}
+	if err := os.WriteFile(founder.KeyPath, key, 0o600); err != nil {
+		return none, fmt.Errorf("write founder key:\n%w", err)
+	}
+
+	owner, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return none, fmt.Errorf("generate owner key:\n%w", err)
+	}
+
+	entry, err := genesis.NewFounder(key, genesis.Hex32(owner), founder.QUICAddr, stake)
+	if err != nil {
+		return none, fmt.Errorf("founder entry:\n%w", err)
+	}
+
+	return entry, nil
 }

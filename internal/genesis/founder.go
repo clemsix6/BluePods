@@ -26,16 +26,18 @@ const (
 
 // Founder is one founding validator of a network file.
 type Founder struct {
-	Key      Hex32  `json:"key"`       // Key is the validator's Ed25519 public key
+	Key      Hex32  `json:"key"`       // Key is the validator's Ed25519 public key, its node key
+	Owner    Hex32  `json:"owner"`     // Owner is the owner key, which the stake and the rewards belong to
 	BLSKey   Hex48  `json:"bls_key"`   // BLSKey is its BLS public key, for attestations
 	BLSProof Hex96  `json:"bls_proof"` // BLSProof proves Key holds the secret of BLSKey
 	Address  string `json:"address"`   // Address is the host:port the other nodes dial
 	Stake    uint64 `json:"stake"`     // Stake is the bonded self-stake it starts with
 }
 
-// NewFounder builds the entry of the validator owning key, with the BLS key the
-// node derives from it and the proof that it holds it.
-func NewFounder(key ed25519.PrivateKey, address string, stake uint64) (Founder, error) {
+// NewFounder builds the entry of the validator whose node key is key and whose
+// stake belongs to owner, with the BLS key the node derives from its node key and
+// the proof that it holds it.
+func NewFounder(key ed25519.PrivateKey, owner Hex32, address string, stake uint64) (Founder, error) {
 	if len(key) != ed25519.PrivateKeySize {
 		return Founder{}, fmt.Errorf("invalid private key size %d", len(key))
 	}
@@ -45,7 +47,7 @@ func NewFounder(key ed25519.PrivateKey, address string, stake uint64) (Founder, 
 		return Founder{}, fmt.Errorf("derive BLS key:\n%w", err)
 	}
 
-	f := Founder{Address: address, Stake: stake}
+	f := Founder{Owner: owner, Address: address, Stake: stake}
 	copy(f.Key[:], key.Public().(ed25519.PublicKey))
 	copy(f.BLSKey[:], bls.PublicKeyBytes())
 	copy(f.BLSProof[:], bls.ProveKeyPossession(f.Key))
@@ -74,6 +76,10 @@ func ParseFounder(data []byte) (Founder, error) {
 
 // check refuses a founder that could not be one of any network.
 func (f Founder) check() error {
+	if err := f.checkOwner(); err != nil {
+		return err
+	}
+
 	if err := checkAddress(f.Address); err != nil {
 		return fmt.Errorf("address %q:\n%w", f.Address, err)
 	}
@@ -84,6 +90,20 @@ func (f Founder) check() error {
 
 	if !attest.VerifyKeyPossession(f.BLSProof[:], f.Key, f.BLSKey[:]) {
 		return errors.New("invalid proof of possession of the BLS key")
+	}
+
+	return nil
+}
+
+// checkOwner refuses a founder whose money the node key would hold: the node key
+// stays on a machine that is always on.
+func (f Founder) checkOwner() error {
+	if f.Owner == (Hex32{}) {
+		return errors.New("no owner key: the stake and the rewards need one")
+	}
+
+	if f.Owner == f.Key {
+		return errors.New("the owner key is the node key: name a key kept away from the node's machine")
 	}
 
 	return nil

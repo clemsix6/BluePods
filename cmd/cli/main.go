@@ -42,8 +42,12 @@ A command that sends a transaction returns once the network has decided it, and
 fails with the reason if the network refused it.
 
 Commands:
-  network founder --key <file> --quic <addr> --stake <n>
-                                         Print this node's founder entry
+  --key <file> pubkey                    Print the public key of a wallet (generated
+                                         if missing), without talking to a node
+  network founder --key <file> --owner <pubkey-hex> --quic <addr> --stake <n>
+                                         Print this node's founder entry: --key is
+                                         the node key, --owner the owner key that
+                                         holds the stake and the rewards
   network new --name <s> --system-pod <wasm> [--epoch-length <n>]
               [--max-churn <n>] --founder <entry.json>... --coin <pubkey-hex>=<amount>...
                                          Write a network file (stdout) and
@@ -209,6 +213,8 @@ func dispatch(e *env, cmd string, args []string) error {
 	switch cmd {
 	case "network":
 		return cmdNetwork(e, args)
+	case "pubkey":
+		return cmdPubkey(e, args, os.Stdout)
 	case "status":
 		return cmdStatus(e)
 	case "validators":

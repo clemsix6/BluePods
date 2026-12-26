@@ -79,7 +79,7 @@ func (c *Cluster) setupStakes() {
 // non-founder, just no longer exactly equal to the founder.
 func defaultStakeTarget(initialMint uint64, nonFounders int) uint64 {
 	founderStake := initialMint / founderShare
-	budget := initialMint - founderStake - reserveHeadroom
+	budget := initialMint - founderStake - ownerCoin - reserveHeadroom
 
 	perNodeOverhead := uint64(bondFeeMargin + faucetFeeAllowance)
 

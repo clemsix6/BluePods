@@ -112,7 +112,7 @@ func startPeer(t *testing.T, key ed25519.PrivateKey, respond answer) *network.No
 func founderAt(t *testing.T, key ed25519.PrivateKey, address string) genesis.Founder {
 	t.Helper()
 
-	founder, err := genesis.NewFounder(key, address, genesis.MinValidatorStake)
+	founder, err := genesis.NewFounder(key, ownerOf(key), address, genesis.MinValidatorStake)
 	if err != nil {
 		t.Fatalf("founder: %v", err)
 	}

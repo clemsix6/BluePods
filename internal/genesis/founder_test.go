@@ -45,7 +45,7 @@ func TestCheckAddress(t *testing.T) {
 func TestNewFounder(t *testing.T) {
 	key := testKey(0)
 
-	f, err := NewFounder(key, "127.0.0.1:9000", MinValidatorStake)
+	f, err := NewFounder(key, testOwner(0), "127.0.0.1:9000", MinValidatorStake)
 	if err != nil {
 		t.Fatalf("new founder: %v", err)
 	}
@@ -59,16 +59,44 @@ func TestNewFounder(t *testing.T) {
 		t.Fatal("founder keys differ from the node's")
 	}
 
-	if _, err := NewFounder(key, "127.0.0.1:9000", MinValidatorStake-1); err == nil {
+	if _, err := NewFounder(key, testOwner(0), "127.0.0.1:9000", MinValidatorStake-1); err == nil {
 		t.Error("stake below minimum accepted")
 	}
 
-	if _, err := NewFounder(key, ":9000", MinValidatorStake); err == nil {
+	if _, err := NewFounder(key, testOwner(0), ":9000", MinValidatorStake); err == nil {
 		t.Error("address without host accepted")
 	}
 
-	if _, err := NewFounder(key[:10], "127.0.0.1:9000", MinValidatorStake); err == nil {
+	if _, err := NewFounder(key[:10], testOwner(0), "127.0.0.1:9000", MinValidatorStake); err == nil {
 		t.Error("short key accepted")
+	}
+
+	if f.Owner != testOwner(0) {
+		t.Errorf("owner %x, want the one given", f.Owner)
+	}
+
+	var node Hex32
+	copy(node[:], key.Public().(ed25519.PublicKey))
+	for name, tc := range map[string]struct {
+		owner Hex32  // owner is the key named as owner
+		says  string // says is what the refusal must say
+	}{
+		"no owner":              {Hex32{}, "owner key"},
+		"the node key as owner": {node, "node key"},
+	} {
+		if _, err := NewFounder(key, tc.owner, "127.0.0.1:9000", MinValidatorStake); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: err = %v, want a refusal naming the %s", name, err, tc.says)
+		}
+
+		entry := f
+		entry.Owner = tc.owner
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := ParseFounder(data); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: entry read with err = %v, want a refusal naming the %s", name, err, tc.says)
+		}
 	}
 
 	data, err := json.Marshal(f)

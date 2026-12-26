@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"BluePods/internal/genesis"
 )
+
+// ownerHex is the owner public key the founder entries of these tests name.
+var ownerHex = strings.Repeat("ab", 32)
 
 // founderEntry runs "network founder" for the key at keyPath and stores the
 // entry in a file, returning its path.
@@ -17,7 +21,7 @@ func founderEntry(t *testing.T, keyPath string) string {
 	t.Helper()
 
 	var out bytes.Buffer
-	args := []string{"--key", keyPath, "--quic", "127.0.0.1:9000", "--stake", "1000000"}
+	args := []string{"--key", keyPath, "--owner", ownerHex, "--quic", "127.0.0.1:9000", "--stake", "1000000"}
 
 	if err := cmdNetworkFounder(&env{}, args, &out); err != nil {
 		t.Fatalf("network founder: %v", err)
@@ -51,7 +55,7 @@ func TestNetworkFounderThenNew(t *testing.T) {
 	var out, info bytes.Buffer
 	args := []string{
 		"--name", "test", "--system-pod", podPath, "--founder", entry,
-		"--coin", fmt.Sprintf("%x=500", pubkey),
+		"--coin", ownerHex + "=500",
 	}
 
 	if err := cmdNetworkNew(args, &out, &info); err != nil {
@@ -63,7 +67,7 @@ func TestNetworkFounderThenNew(t *testing.T) {
 		t.Fatalf("output does not load: %v", err)
 	}
 
-	if !bytes.Equal(network.Founders[0].Key[:], pubkey) || network.EpochLength != defaultEpochLength {
+	if !bytes.Equal(network.Founders[0].Key[:], pubkey) || fmt.Sprintf("%x", network.Founders[0].Owner) != ownerHex || network.EpochLength != defaultEpochLength {
 		t.Fatalf("wrong network: %+v", network)
 	}
 
@@ -85,7 +89,7 @@ func TestNetworkNewRefusals(t *testing.T) {
 
 	cases := map[string][]string{
 		"no founder":            {},
-		"founder without coin":  {"--founder", entry},
+		"owner without coin":    {"--founder", entry},
 		"coin without amount":   {"--coin", "ab"},
 		"argument left over":    {"--founder", entry, entry},
 		"missing founder entry": {"--founder", filepath.Join(dir, "absent.json")},
@@ -103,8 +107,66 @@ func TestNetworkNewRefusals(t *testing.T) {
 func TestNetworkCommandsNeedNoNode(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "node.key")
 
-	err := run([]string{"--node", "127.0.0.1:1", "network", "founder", "--key", keyPath, "--quic", "127.0.0.1:9000", "--stake", "1000000"})
+	err := run([]string{"--node", "127.0.0.1:1", "network", "founder", "--key", keyPath, "--owner", ownerHex, "--quic", "127.0.0.1:9000", "--stake", "1000000"})
 	if err != nil {
 		t.Fatalf("network founder: %v", err)
+	}
+}
+
+func TestNetworkFounderRefusals(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "node.key")
+	key, err := loadOrGenerateKey(keyPath)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		owner []string // owner holds the --owner arguments
+		says  string   // says is what the refusal must say
+	}{
+		"no owner":              {nil, "--owner"},
+		"the node key as owner": {[]string{"--owner", fmt.Sprintf("%x", key.Public())}, "node key"},
+		"a truncated owner":     {[]string{"--owner", ownerHex[2:]}, "--owner"},
+	} {
+		var out bytes.Buffer
+		args := append([]string{"--key", keyPath, "--quic", "127.0.0.1:9000", "--stake", "1000000"}, tc.owner...)
+
+		err := cmdNetworkFounder(&env{}, args, &out)
+		if err == nil || !strings.Contains(err.Error(), tc.says) || out.Len() != 0 {
+			t.Errorf("%s: err = %v, wrote %d bytes, want a refusal saying %q", name, err, out.Len(), tc.says)
+		}
+	}
+}
+
+func TestPubkey(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "owner.key")
+
+	var first, again bytes.Buffer
+	if err := cmdPubkey(&env{keyPath: keyPath}, nil, &first); err != nil {
+		t.Fatalf("pubkey: %v", err)
+	}
+
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("the missing key file was not created: %v", err)
+	}
+	if want := fmt.Sprintf("%x\n", ed25519.PrivateKey(key).Public()); first.String() != want {
+		t.Fatalf("printed %q, want the key of the file %q", first.String(), want)
+	}
+
+	if err := cmdPubkey(&env{keyPath: keyPath}, nil, &again); err != nil || again.String() != first.String() {
+		t.Fatalf("second run printed %q with %v, want %q", again.String(), err, first.String())
+	}
+
+	var out bytes.Buffer
+	if err := cmdPubkey(&env{}, nil, &out); err == nil || !strings.Contains(err.Error(), "--key") || out.Len() != 0 {
+		t.Errorf("without --key: err = %v, wrote %d bytes", err, out.Len())
+	}
+	if err := cmdPubkey(&env{keyPath: keyPath}, []string{"extra"}, &out); err == nil || out.Len() != 0 {
+		t.Errorf("with an argument: err = %v, wrote %d bytes", err, out.Len())
+	}
+
+	if err := run([]string{"--node", "127.0.0.1:1", "--key", keyPath, "pubkey"}); err != nil {
+		t.Errorf("pubkey needs a node: %v", err)
 	}
 }

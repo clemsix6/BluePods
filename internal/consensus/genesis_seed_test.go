@@ -25,12 +25,12 @@ func newGenesisNetwork(t *testing.T, n int) (*genesis.Network, ed25519.PrivateKe
 	file := genesis.Network{Name: "genesis", EpochLength: genesis.MinEpochLength}
 
 	for i, v := range vals {
-		founder, err := genesis.NewFounder(v.privKey, fmt.Sprintf("192.0.2.1:%d", 9000+i), genesis.MinValidatorStake+uint64(i))
+		founder, err := genesis.NewFounder(v.privKey, genesis.Hex32{0xA0, byte(i)}, fmt.Sprintf("192.0.2.1:%d", 9000+i), genesis.MinValidatorStake+uint64(i))
 		if err != nil {
 			t.Fatalf("founder: %v", err)
 		}
 		file.Founders = append(file.Founders, founder)
-		file.Coins = append(file.Coins, genesis.Coin{Owner: founder.Key, Amount: 500 + uint64(i)})
+		file.Coins = append(file.Coins, genesis.Coin{Owner: founder.Owner, Amount: 500 + uint64(i)})
 	}
 	file.Coins = append(file.Coins, genesis.Coin{Owner: genesis.Hex32{0xEE}, Amount: 7_000})
 
