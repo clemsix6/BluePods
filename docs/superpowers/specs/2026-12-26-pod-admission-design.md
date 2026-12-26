@@ -14,6 +14,7 @@
 - The memory a pod starts with is paid at each call. The SDK asks for little by default.
 - `bluepods pod check my_pod.wasm` says yes, or names the function and the reason. It is the code the nodes run.
 - A change in the price of gas never asks anyone to compile a pod again.
+- A pod answers one hour after its deployment when the network rests, nine minutes when it is busy. On a network at home, two seconds.
 
 ## 2. Scope
 
@@ -136,7 +137,11 @@ These prices belong to the code of the pass. `instructions_per_gas` stays in the
 
 **The pass is part of the rules of the protocol.** A new price, limit or instruction is a new version of the rules (rule changes design), and every node applies it from the same epoch. **A pod that was accepted stays accepted**: a new version may allow more, or refuse new pods. If it has to stop an existing one, it says so by name.
 
-**A node never compiles during a round.** A pod can be called from the second epoch that starts after its deployment, which leaves every node at least the length of an epoch. The same goes for a new version of the rules: a node prepares every pod for it from the moment it is decided. A node that is not ready waits, and falls behind like a slow one. It never skips a pod. On restart, it takes the compiled code from its disk.
+**A node never compiles during a round.** A pod can be called a fixed number of rounds after its deployment, set by the network file: **7,200** on a network that lasts, one hour at rest and nine minutes under load. Every node compiles it in the background meanwhile.
+
+It is counted in rounds rather than in epochs for the developer who tries a pod at home. An epoch cannot be shorter than 50 rounds, which is 25 seconds at rest. A test network sets this delay to 4 rounds instead, so a pod answers in two seconds, whatever its epoch.
+
+A new version of the rules still starts with an epoch: a node prepares every pod for it from the moment it is decided. A node that is not ready waits, and falls behind like a slow one. It never skips a pod. On restart, it takes the compiled code from its disk.
 
 **Changing the version of the engine** is not a change of rules, since both follow the same standard. The tests of section 10 have to pass with the old and the new one before it is released.
 
@@ -144,7 +149,8 @@ These prices belong to the code of the pass. `instructions_per_gas` stays in the
 
 - The check of section 5 runs before the pod is stored, on every node, and its result is that of the transaction.
 - Its price covers reading the module and its compile estimate, on every validator.
-- The pod is callable from the second epoch after.
+- **A pod can take several transactions to arrive.** In the transaction line design, a transaction of 2,500 gas carries 400 KB at most, at 160 bytes per gas. The system pod fits in one, a pod of 1 MiB takes three. The deployment design says how the pieces are paid, joined and dropped when some never come. The check runs once, on the whole module.
+- The delay of section 8 starts when the pod is whole and accepted.
 - The compiled code of a pod takes several times its size in the memory of each node. How many a node keeps ready, and what an old pod costs to wake up, is to be measured there.
 
 ## 10. The check a developer runs, and the tests
@@ -174,7 +180,7 @@ The scenario needs a way to load a second pod on every node of a test network. A
 ## 11. What changes
 
 - **Breaking, pods:** `env.gas` is gone, and a pod already metered is refused.
-- **Breaking, network file:** `system_pod` is the hash of the module before metering.
+- **Breaking, network file:** `system_pod` is the hash of the module before metering. The delay before a pod can be called is a new value.
 - **Gas used:** lower for most calls, higher for the memory at the start. No fee changes, since a transaction pays what it declares. The system pod stays under the smallest gas a transaction can declare: about 45 for a call that fails at once, to be measured for each function.
 - **Removed:** `wasm-gas/`, its CI step, and its place in the build of the system pod.
 - **Whitepaper:** the interface has three functions. "Gas metering" is written again, and the sentence that says the counter cannot be bypassed becomes true. The limits and the check enter "WASM runtime".
