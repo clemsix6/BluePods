@@ -316,6 +316,7 @@ type hostileTx struct {
 	fn      string                  // fn is the pod function, empty for declared operations
 	args    []byte                  // args are the encoded arguments
 	reps    []uint16                // reps are the created objects' replication factors
+	maxGas  uint64                  // maxGas is the declared gas budget, zero for the client library's
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	refs    []genesis.ObjectRefData // refs are the mutable references
 	ops     []genesis.DeclaredOp    // ops are the declared operations
@@ -323,7 +324,10 @@ type hostileTx struct {
 
 // buildHostileTx signs a hostile transaction. Returns the tx bytes and hash.
 func buildHostileTx(tx hostileTx) ([]byte, [32]byte) {
-	const maxGas = 1000
+	maxGas := tx.maxGas
+	if maxGas == 0 {
+		maxGas = 1000
+	}
 
 	pub := tx.key.Public().(ed25519.PublicKey)
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,

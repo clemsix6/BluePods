@@ -387,7 +387,7 @@ If you have written Solidity or Move, the model will feel familiar: a function r
 
 Gas metering is implemented through WASM instrumentation: a separate tool (`wasm-gas`) injects calls to the `gas()` host function into the pod's bytecode before deployment. This ensures metering is transparent to the developer and cannot be bypassed.
 
-The default gas budget is 10,000,000 units per transaction. If execution exceeds this budget, it is immediately aborted and the transaction reverts. Fees are deducted regardless. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
+One unit of gas buys `instructions_per_gas` WASM instructions, and a transaction declares its budget in `max_gas`. That budget is what the sender pays for and all the pod can consume: past it, execution is immediately aborted and the transaction reverts like any other failed call. The declaration itself is bounded, by `min_gas` below and `max_gas_cap` above, for the fee-exempt validator registrations too. A transaction declaring anything else is refused before execution. Both the unit and the bounds are protocol parameters (Section 9), because every node has to stop a pod at the same instruction. Fees are deducted regardless of the outcome. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
 
 ### System pod
 
@@ -452,6 +452,8 @@ Every term is derivable from the header alone, which is what lets ingress, commi
 |---|---|---|
 | `gas_price` | 1 | Price per gas unit |
 | `min_gas` | 100 | Minimum gas per transaction (anti-spam), and the flat compute of a declared-operation transaction |
+| `max_gas_cap` | 10,000 | Largest gas budget a transaction may declare |
+| `instructions_per_gas` | 1,000 | WASM instructions one gas unit buys |
 | `transit_fee` | 10 | Per standard object in the transaction body |
 | `storage_fee` | 1,000 | Per created object (flat 4 KB rate) |
 | `index_entry_fee` | 25 | Per created object, for its hierarchy-index entry |

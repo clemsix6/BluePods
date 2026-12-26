@@ -732,7 +732,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// Protocol-level fee deduction (before execution)
 	feeSplit, storageDeposit, proceed := d.deductFees(tx, atx, producer)
 
-	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, min_gas violation)
+	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, gas budget out of bounds)
 	if !proceed {
 		logger.Debug("fee deduction rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailFee)
@@ -1063,14 +1063,21 @@ func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, v
 // against the object the pod creates; the caller pools it instead when execution
 // creates no object, so the debited fee never leaks from the supply identity.
 // proceed=true means fees were successfully handled (or no coin store is wired).
-// proceed=false means tx must be rejected (missing/invalid gas_coin, min_gas,
-// insufficient funds).
+// proceed=false means tx must be rejected (missing/invalid gas_coin, a gas budget
+// out of bounds, insufficient funds).
 func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, producer Hash) (FeeSplit, uint64, bool) {
 	if d.coinStore == nil {
 		return FeeSplit{}, 0, true
 	}
 
 	params := d.mustFeeParams() // fail loud: see mustFeeParams
+
+	// The declared budget is what the pod may consume on every node that executes,
+	// so it is bounded for every transaction, the fee-exempt ones included.
+	if gas := tx.MaxGas(); gas < params.MinGas || gas > params.MaxGas {
+		logger.Warn("max_gas out of bounds", "max_gas", gas, "min_gas", params.MinGas, "cap", params.MaxGas)
+		return FeeSplit{}, 0, false
+	}
 
 	// No gas coin: reject, unless this is a validator-set-management action.
 	// Genesis is seeded state and protocol actions (issuance, reward crediting,
@@ -1089,12 +1096,6 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 
 	var gasCoinID [32]byte
 	copy(gasCoinID[:], gasCoinBytes)
-
-	// min_gas anti-spam check
-	if tx.MaxGas() < params.MinGas {
-		logger.Warn("max_gas below minimum", "max_gas", tx.MaxGas(), "min_gas", params.MinGas)
-		return FeeSplit{}, 0, false
-	}
 
 	// Validate gas_coin ownership: must belong to sender
 	if err := d.validateGasCoin(tx, gasCoinID); err != nil {
