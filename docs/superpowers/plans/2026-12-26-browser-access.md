@@ -50,14 +50,16 @@ The inputs the spec implies and that no obvious test covers, each pinned in the 
 | 2 | Certificates, entry records, the module, its worker, keys, tests in browsers | batch 1 |
 | 3 `review` | The entry in the node | #55, #33 |
 | 4 `review` | A committee believed by its age, on both clients | #33, which also brings the birth date of a network (`Network.BornAt`, milliseconds), and the trust file of the forgetting history work |
-| 5 | Replicated objects through one node, and the general call | #19, #35, batch 3 |
-| 6 | The library a site uses, against a real cluster | batches 2 to 5 |
+| 5 | Replicated objects through one node, and the general call | the decision on #95, then #19, #35, batch 3 |
+| 6 | The library a site uses, against a real cluster | batches 2 to 5, #84 |
 | 7 | Recent rounds, transactions and the live feed | #69 |
 | 8 | Documents, weight, a real phone: end of the first delivery | batches 1 to 7 |
 | 9 | Proofs of the state, in the node | #58 |
 | 10 | Proofs in the library: end of the second delivery | batch 9, object dates |
 
 Batches 3 to 10 stand on work that is not merged. Before each is dispatched, the orchestrator merges `main`, reads what landed, and corrects names and signatures here in a commit of its own. What a batch promises does not change that way.
+
+**Batch 5 may go.** #95 puts the hash of every object's content in the state. If it is accepted, no client collects attestations any more, a page reads an object from any node and compares it with its proven hash, and `purebls` leaves with the gathering. The general call then moves to batch 6. Nothing of batch 5 is written before that decision.
 
 **`review` marks.** Batch 3 lands messages that everything after it speaks, and shared limits whose error would pass its own tests. Batch 4 decides what every later answer is allowed to claim.
 
@@ -628,7 +630,7 @@ The worker owns the connections. The Go program asks through a `client.Sender` t
 
 - **Order:** the last node that worked, then the others at random, one at a time, five seconds each. The whole list of fingerprints is given to the browser. The library looks at the dates only to say `entry_expired`.
 - **Every wait has a deadline of its own**: opening, `Hello`, opening a stream, each read. A session that misses one is dropped.
-- **At most 64 requests at once.** The rest wait in a queue, in order. When the node answers `busy`, or closes a stream without an answer, the queue pauses, one second at first and up to eight, then asks again within the deadline of each call. The library knows no rate: the allowance is the node's.
+- **At most 64 requests at once.** The rest wait in a queue, in order. When the node answers `busy`, or closes a stream without an answer, the call asks again within its deadline. The brake is the one of the Go client (`pkg/client/pace.go`, #84), which the page goes through, and there is no second one here: two would multiply their attempts. Two tabs share the allowance of one address, so a refusal stays possible.
 - **Moves to another node** when the session closes, when a request finds no answer, and when the round has not advanced for ten seconds.
 - **Asks again by itself** for a read, never for a submission whose fate is unknown: it looks the transaction up by its hash first.
 - Codes: `unreachable` with one line per node tried, `entry_expired`, `other_network`, `other_version`, `busy`, `too_large`.
@@ -670,6 +672,8 @@ export interface Chain {
 `status`, `validators`, `resolve`, `object`, `children`, `parent`, `coins`, with `Answer<T>` and the words of the first delivery's column in section 7.
 
 - The word is set in one Go function that takes how the answer was checked and `start`. No other code writes a word.
+- **Proved reads are asked at the round whose signatures were just checked** (#84): `resolve`, `children`, `coins`, `validators`, and `parent`, whose request needs the same field. Asked at the latest round, they never succeed on a network whose index moves at each one.
+- `children` and `coins` go by pages, each proved, as #84 brings them.
 - `resolve` gives the entry of the registry: the name, the object it points to, its owner, and `endsAt`. It compares the end of the name with the epoch the quorum names: past it, `object` is `null`, since the network no longer follows the name, while the owner alone can still renew it. The value itself is `null` only when the registry holds no such name, which is proved. If the duration of names moves from epochs to time before this batch, it compares with the network time of the round, and that answer is `told` as long as this time is not proven.
 - `coins(key)` lists the objects of a key, `proved`, then reads each: the sum is `told`.
 - `object(id)` also gives who must hold it, computed from the verified committee, and never says that they do. The dates of an object and the end of a name can be `null`.
@@ -859,5 +863,8 @@ The second column of section 7: `proved`, `signed`, and `proved` beside a live v
 | Staked entry and clean exit | A validator gets an owner key and a node key. Registration comes from the owner's wallet, without a BLS secret, so a page can send it through `call` |
 | #55, limits | Task 3.1 puts a second door on its gate. The number of connections is its setting |
 | #35, attestations | Tasks 1.2 and 5.2 touch `pkg/daemon` |
+| #84, the page of a key | Reads at a signed round, lists by pages, `ErrBackwards`, and the brake of the client. Whichever lands second uses the names it finds |
+| #95, content hashes | Would replace batch 5, see "Order" |
+| The signature algorithms | ML-DSA keys are held by Chrome 159, and by neither Firefox 162 nor Safari 27.0. The promise of section 10, a key the page cannot read, holds with Ed25519 only in these two |
 | #58, provable state | Tasks 9.1 and 9.2 are reviewed by its author |
 | The explorer | Built on the names of task 7.2, in a folder of its own |
