@@ -6,6 +6,10 @@ import "BluePods/internal/attest"
 // transaction that claims a BLS public key without proving possession of it.
 const reasonBLSPoPInvalid = "bls_pop_invalid"
 
+// reasonMalformedArgs is the tx.committed reason for a register_validator
+// transaction whose args do not decode as a registration's.
+const reasonMalformedArgs = "malformed_args"
+
 // verifiedRegistrationBLSKey returns the BLS public key a register_validator
 // transaction may be credited with, and false when the registration must be
 // refused outright.

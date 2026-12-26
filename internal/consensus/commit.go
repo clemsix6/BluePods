@@ -722,6 +722,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return feeSplit
 	}
 
+	// A transaction that fails from here on creates no object, so nothing will lock
+	// the storage deposit deductFees already debited: every failure pools it, and
+	// the debited fee stays accounted.
+	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
+
 	// Declared protocol operations (reparent, transfer, delete) apply here, on
 	// every node, without pod execution, and never fall through to a pod call.
 	// Routing before the ownership check is deliberate: these operations answer
@@ -736,7 +741,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Warn("mutable_ref ownership rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOwner)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership")
-		return feeSplit
+		return failedSplit
 	}
 
 	// A declared deletion of an object that still has tracked children fails the
@@ -746,20 +751,18 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOps)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
-		return feeSplit
+		return failedSplit
 	}
 
-	// Handle system transactions. A registration claiming a BLS public key it
-	// cannot prove possession of fails the whole transaction here, before any
-	// state is touched: the claim is the only thing the transaction does, and
-	// admitting an unproven key is what makes an aggregated attestation forgeable
-	// (verifiedRegistrationBLSKey). The verdict comes from committed bytes alone,
-	// so every node reaches it identically.
-	if !d.handleRegisterValidator(tx, commitRound) {
-		logger.Warn("registration rejected: BLS key without a valid proof of possession", "func", funcName)
+	// Handle system transactions. A refused registration fails the whole
+	// transaction here, before any state is touched: joining the validator set is
+	// the only thing the transaction does. The verdict comes from committed bytes
+	// alone, so every node reaches it identically.
+	if refusal := d.handleRegisterValidator(tx, commitRound); refusal != "" {
+		logger.Warn("registration rejected", "func", funcName, "reason", refusal)
 		d.emitTransaction(tx, false, FailAuth)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, reasonBLSPoPInvalid)
-		return feeSplit
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
+		return failedSplit
 	}
 
 	// A refused stake operation fails the whole transaction: moving stake is all it
@@ -768,7 +771,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Debug("stake operation rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailStake)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "stake_rejected")
-		return poolUnlockedStorage(feeSplit, storageDeposit)
+		return failedSplit
 	}
 
 	// Nothing can reject the transaction from here on, except the pod itself.
@@ -822,15 +825,10 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	logger.Debug("tx completed", "func", funcName, "success", success)
 
-	// A failed execution created no object, so nothing locks the storage deposit
-	// deductFees already debited; pool it so the debited fee stays accounted.
-	if !success {
-		feeSplit = poolUnlockedStorage(feeSplit, storageDeposit)
-	}
-
 	reason := FailNone
 	if !success {
 		reason = FailRevert
+		feeSplit = failedSplit
 	}
 	d.emitTransaction(tx, success, reason)
 
@@ -846,11 +844,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // poolUnlockedStorage folds a storage deposit that was debited but never locked
 // into a fee split's epoch pool. A created-object transaction pays its storage
 // deposit up front, withheld from the pool in anticipation of locking it against
-// the object the pod creates. When execution fails no object is created, so
-// nothing locks the withheld storage: pooling it like the consumed portion keeps
-// the full debited fee accounted, so the supply identity does not leak the
-// storage component in the deflationary direction. The verdict is
-// network-uniform: a created-object transaction's declared replication forces
+// the object the pod creates. When the transaction is refused or its execution
+// fails no object is created, so nothing locks the withheld storage: pooling it
+// like the consumed portion keeps the full debited fee accounted, so the supply
+// identity does not leak the storage component in the deflationary direction. The
+// verdict is network-uniform: a created-object transaction's declared replication forces
 // every validator to execute it, and its pod input is the attested transaction
 // plus the singleton gas coin every node debited identically, so the pod's
 // success or failure is the same on every node.
@@ -1454,30 +1452,34 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // The validator pubkey is taken from tx.Sender (matching the Rust pod behavior).
 // Network addresses are parsed from tx.Args.
 //
-// It returns false only for a registration the whole transaction must be failed
-// for: one claiming a BLS public key it does not prove possession of
-// (verifiedRegistrationBLSKey). Every other outcome, including "this is not a
-// registration at all", returns true and leaves the transaction's fate to the
-// rest of the commit path.
-func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) bool {
+// It returns the reason the whole transaction must be failed for: args that are
+// not a registration's (the pod could not read them either, and a validator
+// nobody can reach would still be elected to hold objects), or a BLS public key
+// the sender does not prove possession of (verifiedRegistrationBLSKey). Every
+// other outcome, including "this is not a registration at all", returns an empty
+// reason and leaves the transaction's fate to the rest of the commit path.
+func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
-		return true
+		return ""
 	}
 
 	sender := tx.SenderBytes()
 	if len(sender) != 32 {
-		return true
+		return ""
 	}
 
 	var pubkey Hash
 	copy(pubkey[:], sender)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
-	quicAddr, blsPubkeyBytes, blsPoP := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
+	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
+	if !wellFormed {
+		return reasonMalformedArgs
+	}
 
 	blsPubkey, proven := verifiedRegistrationBLSKey(pubkey, blsPubkeyBytes, blsPoP)
 	if !proven {
-		return false
+		return reasonBLSPoPInvalid
 	}
 
 	// Read committed membership BEFORE recordCommittedMember below admits pubkey
@@ -1529,7 +1531,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 		d.enterTransition(commitRound)
 	}
 
-	return true
+	return ""
 }
 
 // setRewardCoinFromArgs designates the validator's reward coin from committed,
