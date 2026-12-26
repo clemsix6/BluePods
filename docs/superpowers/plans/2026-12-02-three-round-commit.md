@@ -31,16 +31,16 @@
 
 | Batch | Subject | Spec § | Tasks | Marks |
 |---|---|---|---|---|
-| 1 | Ingress independent of the receiver, admissible vertices, strict production, resumed position | 3 | 7 | `review`, complex (opus) |
+| 1 | Ingress independent of the receiver, admissible vertices, strict production, resumed position | 3 | 9 | `review`, complex (opus) |
 | 2 | Three-round decision rule | 4 | 6 | `review`, complex (opus) |
 | 3 | Proof by delivery order | 4.7, 8 | 3 | complex (opus) |
 | 4 | Paced production and vertex size | 5 | 5 | complex (opus) |
-| 5 | Round-denominated parameters and scenarios | 5.6, 8 | 3 | |
+| 5 | Round-denominated parameters, vertex format and scenarios | 3.6, 5.6, 8 | 4 | |
 | 6 | Documents of record | 9 | 2 | |
 
 ## File map
 
-Created (internal/consensus): `pending_buffer.go`, `known_producer.go`, `admissible.go`, `regime_mirror.go`, `round_cursor.go`, `production_position.go`, `strict_tally.go`, `strict_decision.go`, `strict_indirect.go`, `production_gate.go`, `production_pacing.go`, and their `_test.go` files; `hostile_ingress_test.go`, `fabricated_parent_test.go`, `removed_producer_test.go`, `joiner_ingress_test.go`, `restart_production_test.go`, `strict_crossing_test.go`, `commit_wedge_drift_test.go`, `partial_view_test.go`, `admissible_rule_test.go`, `delivery_order_test.go`.
+Created (internal/consensus): `pending_buffer.go`, `known_producer.go`, `admissible.go`, `regime_mirror.go`, `round_cursor.go`, `production_position.go`, `strict_tally.go`, `strict_decision.go`, `strict_indirect.go`, `production_gate.go`, `production_pacing.go`, and their `_test.go` files; `hostile_ingress_test.go`, `fabricated_parent_test.go`, `removed_producer_test.go`, `joiner_ingress_test.go`, `restart_production_test.go`, `strict_crossing_test.go`, `snapshot_window_test.go`, `commit_wedge_drift_test.go`, `partial_view_test.go`, `admissible_rule_test.go`, `delivery_order_test.go`.
 Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go`, `epoch.go`, `eligible.go`, `anchorbundle.go`, `internal/events/consensus.go`, `internal/events/catalog.go`, `internal/sync/manager.go`, `test/scenarios/scenario_consensus_test.go`, `test/scenarios/scenario_anchor_crash_test.go`, `test/TESTING.md`, `docs/WHITEPAPER.md`, `README.md`.
 
 ---
@@ -51,7 +51,7 @@ Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go
 
 **Why `review`:** batch 2's safety argument (L3) and every later test build on the predicate's exact semantics: which parents count (stored, round r - 1, producer read from the parent), what "not yet admissible" means, which weights. Two assumptions of the same argument land here as well: one vertex per validator per round (Task 1.6), and a vertex one honest node cited being storable by every other (Task 1.2). A wrong version still compiles and passes its own tests.
 
-**Seven tasks rather than five:** each is one commit with its own regression test, dispatched to a fresh subagent, and they share one review because the argument needs them all.
+**Nine tasks rather than five:** each is one commit with its own regression test, dispatched to a fresh subagent, and they share one review because the argument needs them all.
 
 **Context (verified on the branch base):** `AddVertex` (`dag.go:477`) validates, then buffers on a missing parent or an unknown producer; `tryProcessPending` (`dag.go:1657`) revalidates the whole buffer after each stored vertex. `validateProducer` (`validate.go:197`) runs before `validateSignature`. `validateParentsQuorum` (`validate.go:346`) is a one-known-parent check; `validateParentLink` (`validate.go:301`) skips parents of unknown producers. `hasQuorumFromRound` (`dag.go:1353`) relaxes on node-local windows (`dag.go:1355`) and falls back to the live set (`dag.go:1367-1370`). `onVertexAdded` (`dag.go:1033`) calls `updateRound` (`dag.go:1054`) with any received round. `roundIsRelaxed` (`regime.go:19`) reads `commitMu`-guarded fields. `HoldersForEpoch` is lock-free (`epoch.go:698`). The commit floor is set by a snapshot import alone (`store.go:387`).
 
@@ -77,12 +77,12 @@ Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go
 - `validateParentLink`: an absent parent always returns the missing-parent error, whatever its producer, unless the child sits at or below the store's commit floor. The parent-round check is unchanged.
 - `validateVertex` runs `validateParents` for every vertex: the convergence window no longer skips it. The one-known-parent refusal is gone.
 - An unknown producer's vertex is stored when it is **cited**: reachable by parent links, through the pending buffer, from a buffered vertex of a known producer. Buffering a known producer's vertex triggers a pass over the buffer, so a vertex that was waiting for a citation is stored without waiting for another arrival. A cited entry is never evicted by an uncited one, and only cited or known producers' entries make the node fetch parents.
-- `validateFeeSummary` requires the summary's presence with transactions and no longer recomputes it. `buildFeeSummary` is unchanged.
+- `validateFeeSummary` and its rejection reason are removed, with the tests that only pin the check. The field itself leaves the format in Task 5.3; until then `buildFeeSummary` is unchanged.
 
 - [ ] **Test, reproductions:** a fabricated parent in the strict regime and during bootstrap, with an unknown, a known and a removed producer named in the link (the bootstrap cases need a DAG longer than the relaxed silence span, because the refused member's designated rounds wait for it); a removed validator's late vertex, at the boundary that removes it and at the following one; two overlapping joiners with `minValidators` below the committee size; a snapshot joiner facing a chain withheld from one round below its window.
 - [ ] **Test, neighbours:** a transaction on a replicated object, the producer and the receiver holding different validator counts (record that the base refuses the vertex before changing anything); an unknown producer's vertex nobody cites is never stored; a chain of two unknown-producer vertices cited only at its tip is stored; a vertex received during bootstrap before its parent is promoted when the parent arrives; nodes on both sides of each case end with the same decided rounds and the same stored set above the floor.
 - [ ] **Run, expect FAIL → implement → PASS**, then the full package.
-- [ ] **Commit:** `Any vertex an honest node cites can be stored by every other`. Body: `[!]` one validator could halt the chain with a parent that does not exist; `[!]` a node froze on a vertex of a validator it had removed or not registered yet; `[!]` a node froze on a vertex whose fee summary it computed differently; `[-]` ingress no longer recomputes the fee summary.
+- [ ] **Commit:** `Any vertex an honest node cites can be stored by every other`. Body: `[!]` one validator could halt the chain with a parent that does not exist; `[!]` a node froze on a vertex of a validator it had removed or not registered yet; `[!]` a node froze on a vertex whose fee summary it computed differently; `[-]` the fee summary check and its rejection reason (breaking for a consumer of the event attribute).
 
 ### Task 1.3: The admissibility predicate
 
@@ -132,7 +132,30 @@ Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go
 - [ ] **Run, expect FAIL → implement → PASS.**
 - [ ] **Commit:** `Production resumes above the last signed round`. Body: `[!]` a restarted validator signed twice for the same round; `[!]` a validator broadcast its vertex before the vertex was on disk; `[!]` a validator that fell behind stayed behind for good.
 
-### Task 1.7: Integration — crossing into the strict regime
+### Task 1.7: A vertex names a bounded number of parents (§3.6)
+
+**Files:** Modify `internal/consensus/validate.go` (`validateParents`), `internal/consensus/dag.go` (`collectParents`) (+ tests).
+
+**Produces:**
+- `maxVertexParents`, one package constant read by both sides. Its comment says what it must stay above (every member of the largest committee can be cited) and what it is for.
+- `validateParents` refuses for good a vertex over it, before looking any parent up.
+- `collectParents` returns at most that many: one vertex per holder of the previous round's epoch, then one per other producer, then further vertices of producers already cited. The order only matters past the limit; under it, the returned list is the one of today.
+
+- [ ] **Test:** at the limit stored, one over refused and never buffered; a known producer's flood of double signatures in one round, above the limit: the vertex produced next is under it, is admissible, and cites every holder; strangers' vertices above the limit never push a holder out; under the limit the list and its order are unchanged. Set the limit through an unexported field or variable if building that many vertices makes the test slow, and keep one test on the real constant.
+- [ ] **Run, expect FAIL → implement → PASS**, then the full package.
+- [ ] **Commit:** `A vertex names a bounded number of parents`. Body: `[!]` one validator could make every node store as many foreign vertices as it cited.
+
+### Task 1.8: A snapshot covers every undecided round (§3.6)
+
+**Files:** Modify `internal/consensus/regime_sync.go` (`ExportConsistentCut` and its docstring), `internal/sync/manager.go` (the comment on the history constant); Test `internal/consensus/snapshot_window_test.go` (reproduction given by the dispatch).
+
+**Produces:** the exported window starts `historyRounds` below the lower of the commit cursor and the round cursor, and still ends at the round cursor.
+
+- [ ] **Test:** the reproduction, and its control with the cursor inside the window, comparing the vertices applied and not only the cursor; a cursor at zero; a cursor lower than the history length; a source up to date exports the same window as before. Check what bounds the size of a snapshot on the wire and report it: the window now grows with the source's lag.
+- [ ] **Run, expect FAIL → implement → PASS**, then `internal/sync`.
+- [ ] **Commit:** `A snapshot covers every round its source has yet to decide`. Body: `[!]` a node that joined from a lagging source missed part of the history without any error.
+
+### Task 1.9: Integration — crossing into the strict regime
 
 **Files:** Create `internal/consensus/strict_crossing_test.go`; Test `internal/consensus/admissible_test.go`.
 
@@ -309,7 +332,17 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 - [ ] **Commit** the scenario change, **then run** both scenarios, bounded, one at a time; a failure becomes a fix commit.
 - [ ] **Commit:** `Scenarios assert three-round direct decisions`.
 
-### Task 5.3: Integration — corpus recalibration
+### Task 5.3: The fee summary leaves the vertex format
+
+**Waits for:** the object-kind change on `main`, which regenerates the same types. The orchestrator merges `main` into the branch first.
+
+**Files:** Modify `types/vertex.fbs` and the generated types, `internal/consensus/build.go`, `internal/consensus/header.go`, the identity fixtures and coverage tests, the fixtures that write a summary, `docs/WHITEPAPER.md` (vertex body `:147`, "Fee summary verification" `:474` removed, and any sentence that points to it).
+
+- [ ] No `FeeSummary` left outside `docs/superpowers/`; the identity coverage test still walks every remaining field; the whitepaper says fees are computed at commit, once.
+- [ ] **Run** the full unit suite and `go test -short ./... -timeout 300s`.
+- [ ] **Commit:** `Vertices no longer carry a fee summary`. Body: `[-]` the field and its table (breaking: vertex format).
+
+### Task 5.4: Integration — corpus recalibration
 
 - [ ] The orchestrator runs every `TestScenario*` one at a time with `-timeout 20m`. For each failure, decide from its log whether it is a cadence assumption (a round-denominated epoch length or wait whose comment states a wall-clock intent, for example `scenario_aggregation_test.go:24-27`, `scenario_churn_test.go:21-24`, `scenario_partition_test.go:22`, `scenario_domains_test.go:17-20`) or a defect. Recalibrate a cadence assumption to keep its stated intent, one commit per scenario (`Recalibrate <scenario> for paced rounds`); report a defect to the orchestrator without weakening the scenario.
 - [ ] Commits only fixes; none when everything is green.
