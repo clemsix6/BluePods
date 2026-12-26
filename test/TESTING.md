@@ -344,8 +344,9 @@ aggregate is forgeable by whoever chose it, and a validator without a key would 
 elected to hold objects it can never attest.
 
 `proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
-or attached objects that are not exactly the replicated objects the transaction
-names, in reference order, each under its own proof. The sender does not sign the
+more copies or proofs than the transaction has references, or attached objects that
+are not exactly the replicated objects the transaction names, in reference order,
+each under its own proof. The sender does not sign the
 wrapper, so nothing is charged and the hash is not recorded: the same transaction
 can commit later under an honest wrapper, and a journal then holds two
 `tx.committed` events for it.
@@ -353,8 +354,9 @@ can commit later under an honest wrapper, and a journal then holds two
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
 `created_objects_replication`, an operation list past its bound, references that
-are too many, malformed, or repeated, or a sender or sponsor that is a small-order
-key, under which anyone can forge a signature. Client
+are too many, malformed, repeated, or that give both an ID and a domain name, or a
+sender or sponsor that is a small-order key, under which anyone can forge a
+signature. It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
@@ -369,8 +371,8 @@ same way at both ingress seams (a client submission and a gossiped body this
 node did not itself receive from a client): `invalid_submission` for a
 structural failure (an unparseable body, a missing nested transaction, a
 malformed hash) and `malformed_shape` for the same shape-gate refusal
-`tx.committed`'s `malformed_shape` names above, caught before the body ever
-reaches consensus.
+`tx.committed`'s `malformed_shape` names above, or for a wrapper with more copies or
+proofs than references, caught before the body ever reaches consensus.
 
 `node.resumed` marks a start that booted from the committed state already in
 its data directory instead of taking state from a peer: no snapshot was
