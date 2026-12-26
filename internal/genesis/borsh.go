@@ -79,45 +79,47 @@ func DecodeRegisterValidatorRewardCoin(data []byte) (rewardCoin [32]byte, ok boo
 // register_validator args. Each field after the address is an independent Borsh
 // Vec<u8> (u32 length prefix + bytes); a missing field yields a nil slice.
 func decodeRegisterValidatorArgs(data []byte) (quicAddr string, blsPubkey, blsPoP, rewardCoin []byte) {
-	if len(data) < 4 {
+	addr, rest, ok := readBorshVec(data)
+	if !ok {
 		return "", nil, nil, nil
 	}
+	quicAddr = string(addr)
 
-	quicLen := binary.LittleEndian.Uint32(data[0:4])
-	if len(data) < int(4+quicLen) {
-		return "", nil, nil, nil
-	}
-	quicAddr = string(data[4 : 4+quicLen])
-
-	offset := 4 + quicLen
-	blsPubkey, offset, ok := readBorshVec(data, offset)
+	blsPubkey, rest, ok = readBorshVec(rest)
 	if !ok {
 		return quicAddr, nil, nil, nil
 	}
 
-	blsPoP, offset, ok = readBorshVec(data, offset)
+	blsPoP, rest, ok = readBorshVec(rest)
 	if !ok {
 		return quicAddr, blsPubkey, nil, nil
 	}
 
-	rewardCoin, _, _ = readBorshVec(data, offset)
+	rewardCoin, _, _ = readBorshVec(rest)
 	return quicAddr, blsPubkey, blsPoP, rewardCoin
 }
 
-// readBorshVec reads a Borsh Vec<u8> (u32 little-endian length + bytes) at offset.
-// It returns the bytes, the offset past the field, and ok=false when the field is
-// absent or truncated.
-func readBorshVec(data []byte, offset uint32) (value []byte, next uint32, ok bool) {
-	if uint32(len(data)) < offset+4 {
-		return nil, offset, false
+// readBorshVec reads a Borsh Vec<u8> (u32 little-endian length + bytes) from the
+// front of data. It returns the bytes, what follows them, and ok=false when the
+// field is absent or truncated. The declared length comes from a transaction
+// anyone can write, so it is compared to the bytes actually there before it
+// slices or allocates anything, in a type no u32 can overflow.
+func readBorshVec(data []byte) (value, rest []byte, ok bool) {
+	const prefix = 4
+
+	if len(data) < prefix {
+		return nil, nil, false
 	}
 
-	length := binary.LittleEndian.Uint32(data[offset : offset+4])
-	if uint32(len(data)) < offset+4+length {
-		return nil, offset, false
+	length := uint64(binary.LittleEndian.Uint32(data))
+	data = data[prefix:]
+
+	if uint64(len(data)) < length {
+		return nil, nil, false
 	}
 
 	value = make([]byte, length)
-	copy(value, data[offset+4:offset+4+length])
-	return value, offset + 4 + length, true
+	copy(value, data)
+
+	return value, data[length:], true
 }
