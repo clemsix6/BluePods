@@ -83,7 +83,7 @@ fn collect_seqs(func: &LocalFunction, seq_id: InstrSeqId, out: &mut Vec<(InstrSe
     for (instr, _) in seq.instrs.iter() {
         match instr {
             Instr::Block(b) => collect_seqs(func, b.seq, out),
-            Instr::Loop(_) => {}
+            Instr::Loop(l) => collect_seqs(func, l.seq, out),
             Instr::IfElse(ie) => {
                 collect_seqs(func, ie.consequent, out);
                 collect_seqs(func, ie.alternative, out);
