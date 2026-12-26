@@ -238,7 +238,8 @@ it runs before the nodes stop, over the still-alive set: schema drift (an
 unparsable JSON line), convergence (all alive nodes reach the same committed
 round and the same state fingerprint, polled with a bounded wait for
 laggards), zero rollback (anchor rounds strictly increase within a process
-segment; a round committed twice never carries two different anchors), and
+segment; a round committed twice never carries two different anchors), shared
+lead (no validator leads round after round in a committee of three or more), and
 supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 

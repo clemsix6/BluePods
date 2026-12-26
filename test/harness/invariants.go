@@ -22,7 +22,7 @@ const (
 )
 
 // CheckInvariants runs the cardinal checks over all alive nodes: schema
-// drift, zero rollback, convergence, and supply conservation. It is
+// drift, zero rollback, shared lead, convergence, and supply conservation. It is
 // registered by NewCluster in t.Cleanup (running BEFORE node teardown)
 // unless WithoutInvariants was given.
 //
@@ -38,6 +38,7 @@ func (c *Cluster) CheckInvariants(t *testing.T) {
 
 	c.checkSchemaDrift(t)
 	c.checkRollbackT(t)
+	c.checkSharedLeadT(t)
 
 	fps := c.checkConvergence(t)
 	c.checkSupplyT(t, fps)
