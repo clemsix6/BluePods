@@ -550,23 +550,27 @@ func (d *DAG) collectRoundProofs(hashes []Hash) []*types.AttestedTransaction {
 				continue
 			}
 
-			// Mirror executeTx exactly: an ATX with a nil transaction returns
-			// before the proof check, and an ATX with no proofs skips it, so
-			// neither is part of the batch. Keeping these predicates identical
-			// keeps the verdict cursor aligned with the apply loop.
-			if atx.Transaction(nil) == nil {
-				continue
+			if reachesProofCheck(atx) {
+				atxs = append(atxs, atx)
 			}
-
-			if atx.ProofsLength() == 0 {
-				continue
-			}
-
-			atxs = append(atxs, atx)
 		}
 	}
 
 	return atxs
+}
+
+// reachesProofCheck reports whether executeTx gets as far as consuming a proof verdict
+// for atx. It mirrors executeTx exactly: a missing transaction, a refused shape and an
+// overfull wrapper all return before the proof check, and an ATX with no proofs skips
+// it. Keeping the predicates identical keeps the verdict cursor aligned with the apply
+// loop.
+func reachesProofCheck(atx *types.AttestedTransaction) bool {
+	tx := atx.Transaction(nil)
+	if tx == nil || atx.ProofsLength() == 0 {
+		return false
+	}
+
+	return validation.ValidateShape(tx) == nil && validation.ValidateWrapper(atx) == nil
 }
 
 // processTransactions handles committed transactions from a vertex. h is the
@@ -622,7 +626,36 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	funcName := string(tx.FunctionName())
 	logger.Debug("processing tx", "func", funcName)
 
-	// Verify BLS quorum proofs first (skip genesis/singletons/creates_objects with
+	// Shape gate: the rules every transaction must satisfy are re-checked here, on
+	// every node, through the very functions client ingress runs. Ingress binds
+	// polite clients only — a byzantine producer includes what it likes, and a forged
+	// submission arrives wrapped in an ATX — so the rules have to hold where every
+	// node agrees or they hold nowhere. It runs per transaction and never at vertex
+	// level: producers include gossiped transactions without validating them, so
+	// rejecting a whole vertex over one malformed body would hand any client a
+	// lever to get honest vertices dropped.
+	//
+	// Nothing is charged. No honest node would have accepted this shape, so it
+	// buys neither block space nor a version bump, and the sender's coin is not
+	// touched. That is also why the gate comes first: a refusal costs its author
+	// nothing, so it must not cost every node a round of signature checks.
+	if err := validation.ValidateShape(tx); err != nil {
+		logger.Warn("tx shape rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
+		return FeeSplit{}
+	}
+
+	// The wrapper is not signed, so an overfull one is refused like a bad proof:
+	// free of charge, and without recording the hash.
+	if err := validation.ValidateWrapper(atx); err != nil {
+		logger.Warn("tx wrapper rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailAuth)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+		return FeeSplit{}
+	}
+
+	// Verify BLS quorum proofs (skip genesis/singletons/creates_objects with
 	// no proofs). This runs before the commit-once guard on purpose: a proof or
 	// epoch failure depends on the attested-transaction wrapper (its proofs and
 	// attestation epoch), not on the inner transaction, so a client that recollects
@@ -653,27 +686,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
-	// Shape gate: the rules a declared-operation transaction must satisfy are
-	// re-checked here, on every node, through the very function client ingress
-	// runs. Ingress binds polite clients only — a byzantine producer includes
-	// what it likes, and a forged submission arrives wrapped in an ATX — so the
-	// exclusivity clauses and the operation bound have to hold where every node
-	// agrees or they hold nowhere. It runs per transaction and never at vertex
-	// level: producers include gossiped transactions without validating them, so
-	// rejecting a whole vertex over one malformed body would hand any client a
-	// lever to get honest vertices dropped.
-	//
-	// Nothing is charged. No honest node would have accepted this shape, so it
-	// buys neither block space nor a version bump, and the sender's coin is not
-	// touched. The gate sits after the proof verdict so the round's batch cursor
-	// stays aligned, and before every state touch below.
-	if err := validation.ValidateShape(tx); err != nil {
-		logger.Warn("tx shape rejected", "func", funcName, "error", err)
-		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
-		return FeeSplit{}
-	}
-
 	// Sponsored-transaction expiry: a sponsor bounds its exposure to a stale signed
 	// artifact with valid_until (in epochs). This runs before fee deduction so an
 	// expired sponsorship never charges the sponsor's coin. A non-sponsored tx is
@@ -691,20 +703,38 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// object creation, fees, and validator changes are never applied twice. The
 	// hash covers the mutable refs (with versions), so a legitimate retry against a
 	// newer version has a different hash and is not blocked.
-	if txCommit, ok := txCommitHash(tx); ok {
-		if d.tracker.wasCommitted(txCommit) {
-			logger.Debug("duplicate tx skipped", "func", funcName)
-			events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
-			return FeeSplit{}
-		}
-
-		d.tracker.markCommitted(txCommit)
+	txCommit, hashed := txCommitHash(tx)
+	if hashed && d.tracker.wasCommitted(txCommit) {
+		logger.Debug("duplicate tx skipped", "func", funcName)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "duplicate")
+		return FeeSplit{}
 	}
 
 	// The versions are only checked here. They advance once every check a node can
 	// make without executing has passed: advancing them earlier would let anyone
 	// invalidate an object they do not own by naming it in a doomed transaction.
-	if !d.tracker.checkVersions(tx) {
+	current := d.tracker.checkVersions(tx)
+
+	// The attached copies are what the pod executes on, so they must be the
+	// replicated objects the transaction names, under the proofs verified above.
+	// Like a proof failure, a mismatch is a defect of the wrapper, which the sender
+	// never signed: anyone can wrap a transaction badly, so it returns before the
+	// hash is recorded and leaves the sender free to submit it again. A version
+	// conflict comes from the signed transaction itself and keeps its own verdict.
+	if current {
+		if err := d.checkAttachedObjects(atx, tx); err != nil {
+			logger.Warn("attached objects rejected", "func", funcName, "error", err)
+			d.emitTransaction(tx, false, FailAuth)
+			events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+			return FeeSplit{}
+		}
+	}
+
+	if hashed {
+		d.tracker.markCommitted(txCommit)
+	}
+
+	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
@@ -849,11 +879,12 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // the object the pod creates. When the transaction is refused or its execution
 // fails no object is created, so nothing locks the withheld storage: pooling it
 // like the consumed portion keeps the full debited fee accounted, so the supply
-// identity does not leak the storage component in the deflationary direction. The
-// verdict is network-uniform: a created-object transaction's declared replication forces
-// every validator to execute it, and its pod input is the attested transaction
-// plus the singleton gas coin every node debited identically, so the pod's
-// success or failure is the same on every node.
+// identity does not leak the storage component in the deflationary direction.
+//
+// The verdict must be the same on every node. A transaction that creates objects is
+// executed by all of them, on singletons they all hold and on the attached copies of
+// everything else: checkAttachedObjects refuses one that names a replicated object
+// without attaching it, which its holders alone could hand to the pod.
 func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	split.Total = safeAdd(split.Total, storage)
 	split.Epoch = safeAdd(split.Epoch, storage)
