@@ -10,11 +10,11 @@ import (
 // The regime state a sync snapshot must carry so a joiner landing AFTER the first
 // epoch boundary is not left with zero epoch state (which would make HoldersForEpoch
 // return false forever and wedge the commit loop — C2). It is the current epoch, the
-// three holder snapshots, and the strict latch, read as ONE consistent cut and
+// two holder snapshots, and the strict latch, read as ONE consistent cut and
 // installed at construction, overriding any stale local epoch state (I3).
 
 // ExportRegimeState reads the commit cursor together with the encoded regime state
-// (current epoch, the three holder snapshots, the strict latch) as ONE consistent cut
+// (current epoch, the two holder snapshots, the strict latch) as ONE consistent cut
 // under commitMu, for a sync snapshot to carry. Pairing the cursor with the epoch state
 // in a single hold is load-bearing: the commit loop advances lastCommitted and
 // transitions the epoch under the same commitMu, so a boundary that would otherwise land
@@ -29,7 +29,7 @@ func (d *DAG) ExportRegimeState() (cursor uint64, blob []byte) {
 }
 
 // encodeRegimeState serializes the regime state a sync snapshot carries: the epoch
-// counter, the strict latch, the three holder snapshots, the eligibility sets, and
+// counter, the strict latch, the two holder snapshots, the eligibility sets, and
 // the epoch settlement accumulators. The caller must hold commitMu so the encoded
 // bytes pair with a consistent commit cursor.
 func (d *DAG) encodeRegimeState() []byte {
@@ -38,7 +38,6 @@ func (d *DAG) encodeRegimeState() []byte {
 	buf = binary.BigEndian.AppendUint64(buf, d.strictStartRound)
 	buf = appendHolderBlob(buf, d.epochHolders)
 	buf = appendHolderBlob(buf, d.prevEpochHolders)
-	buf = appendHolderBlob(buf, d.nextEpochHolders)
 
 	// Designation eligibility travels with the snapshots it was frozen with, plus
 	// the live produced set, so the joiner's later freezes observe the same
@@ -183,7 +182,7 @@ func (d *DAG) applyRegimeState(blob []byte) error {
 	return nil
 }
 
-// readCommittees installs the three frozen committees at the head of data and returns
+// readCommittees installs the two frozen committees at the head of data and returns
 // the bytes after them.
 func (d *DAG) readCommittees(data []byte) (rest []byte, err error) {
 	if d.epochHolders, data, err = readHolderBlob(data); err != nil {
@@ -194,9 +193,7 @@ func (d *DAG) readCommittees(data []byte) (rest []byte, err error) {
 		return nil, fmt.Errorf("previous epoch:\n%w", err)
 	}
 
-	if d.nextEpochHolders, data, err = readHolderBlob(data); err != nil {
-		return nil, fmt.Errorf("next epoch:\n%w", err)
-	}
+	d.inferNextCommittee()
 
 	return data, nil
 }

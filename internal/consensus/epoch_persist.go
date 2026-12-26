@@ -9,7 +9,7 @@ import (
 	"BluePods/internal/storage"
 )
 
-// Epoch-state metadata keys. The epoch counter and the three holder snapshots are
+// Epoch-state metadata keys. The epoch counter and the two holder snapshots are
 // persisted at every epoch boundary (atomically with the commit cursor) so a
 // restarted node serves HoldersForEpoch for its decided epochs without re-running
 // transitionEpoch, and never wedges on a cursor that advanced past a boundary.
@@ -17,7 +17,6 @@ var (
 	currentEpochKey     = metaKey("currentEpoch")     // currentEpochKey holds the persisted epoch counter
 	epochHoldersKey     = metaKey("epochHolders")     // epochHoldersKey holds the current epoch's frozen snapshot
 	prevEpochHoldersKey = metaKey("prevEpochHolders") // prevEpochHoldersKey holds the grace-window previous snapshot
-	nextEpochHoldersKey = metaKey("nextEpochHolders") // nextEpochHoldersKey holds the one-epoch-ahead forward proxy
 	strictStartRoundKey = metaKey("strictStartRound") // strictStartRoundKey holds the strict-regime latch; its presence means latched
 
 	producedMembersKey = metaKey("producedMembers")     // producedMembersKey holds the live produced set (members with a committed vertex)
@@ -45,7 +44,7 @@ func metaKey(name string) []byte {
 }
 
 // epochStateKVs returns the persisted epoch/regime state as batch pairs: the epoch
-// counter, the issuance rate, the three holder snapshots, the committed member set,
+// counter, the issuance rate, the two holder snapshots, the committed member set,
 // and the strict latch (only when latched, so an unlatched node writes no latch key
 // and restores as unlatched). It is written atomically with the commit cursor both at an epoch
 // boundary and, during the genesis epoch, whenever the regime changes (a committed
@@ -60,7 +59,6 @@ func (d *DAG) epochStateKVs() []storage.KeyValue {
 		{Key: issuanceRateKey, Value: binary.BigEndian.AppendUint64(nil, d.issuanceRateMicro)},
 		{Key: epochHoldersKey, Value: encodeHolderSnapshot(d.epochHolders)},
 		{Key: prevEpochHoldersKey, Value: encodeHolderSnapshot(d.prevEpochHolders)},
-		{Key: nextEpochHoldersKey, Value: encodeHolderSnapshot(d.nextEpochHolders)},
 		{Key: producedMembersKey, Value: encodeMemberSet(d.producedMembers)},
 		{Key: eligibleHoldersKey, Value: encodeMemberSet(d.eligibleHolders)},
 		{Key: prevEligibleKey, Value: encodeMemberSet(d.prevEligibleHolders)},
@@ -139,9 +137,8 @@ func (d *DAG) restoreEpochState() {
 	)
 }
 
-// restoreCommittees loads the three frozen committees. One that cannot be read whole is
-// an error: a shorter committee would pay an epoch, and count a quorum, on part of the
-// stake.
+// restoreCommittees loads the two frozen committees. One that cannot be read whole is an
+// error: a shorter committee would pay an epoch, and count a quorum, on part of the stake.
 func (d *DAG) restoreCommittees() (err error) {
 	if d.epochHolders, err = decodeHolderSnapshot(d.store.loadMetaBytes(epochHoldersKey)); err != nil {
 		return fmt.Errorf("current epoch:\n%w", err)
@@ -151,11 +148,19 @@ func (d *DAG) restoreCommittees() (err error) {
 		return fmt.Errorf("previous epoch:\n%w", err)
 	}
 
-	if d.nextEpochHolders, err = decodeHolderSnapshot(d.store.loadMetaBytes(nextEpochHoldersKey)); err != nil {
-		return fmt.Errorf("next epoch:\n%w", err)
-	}
+	d.inferNextCommittee()
 
 	return nil
+}
+
+// inferNextCommittee sets the committee the next epoch is weighed against as
+// transitionEpoch left it: the current one, or none before the first boundary. It is
+// neither stored nor sent, since it would repeat every delegation of the current one.
+func (d *DAG) inferNextCommittee() {
+	d.nextEpochHolders = nil
+	if d.currentEpoch > 0 {
+		d.nextEpochHolders = d.epochHolders
+	}
 }
 
 // restoreStrictLatch restores the strict-regime latch: its persisted key is present

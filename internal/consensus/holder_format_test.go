@@ -66,16 +66,16 @@ func openFormatNode(t *testing.T, db *storage.Storage, opts ...Option) *DAG {
 }
 
 // TestHolders_UnreadableStateIsNotLoaded checks a node says it cannot use a data
-// directory or a snapshot as soon as one of its three committees is unreadable, and that
+// directory or a snapshot as soon as one of its two committees is unreadable, and that
 // a good snapshot replaces a bad directory.
 func TestHolders_UnreadableStateIsNotLoaded(t *testing.T) {
 	old := encodeWithoutDelegations(frozenPair())
 	source := openFormatNode(t, newTestStorage(t))
-	source.epochHolders, source.prevEpochHolders, source.nextEpochHolders = frozenPair(), frozenPair(), frozenPair()
+	source.epochHolders, source.prevEpochHolders = frozenPair(), frozenPair()
 	source.currentEpoch = 1
 	good := source.encodeRegimeState()
 
-	for _, key := range [][]byte{epochHoldersKey, prevEpochHoldersKey, nextEpochHoldersKey} {
+	for _, key := range [][]byte{epochHoldersKey, prevEpochHoldersKey} {
 		db := newTestStorage(t)
 		if err := db.SetBatch(source.epochStateKVs()); err != nil {
 			t.Fatal(err)
@@ -95,7 +95,7 @@ func TestHolders_UnreadableStateIsNotLoaded(t *testing.T) {
 		}
 	}
 
-	for n := 1; n < 17+3*(4+len(encodeHolderSnapshot(frozenPair()))); n++ {
+	for n := 1; n < 17+2*(4+len(encodeHolderSnapshot(frozenPair()))); n++ {
 		if err := new(DAG).applyRegimeState(good[:n]); !errors.Is(err, errHolderRecord) {
 			t.Fatalf("a snapshot cut after %d bytes: load error %v", n, err)
 		}
