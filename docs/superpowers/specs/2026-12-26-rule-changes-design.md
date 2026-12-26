@@ -153,7 +153,7 @@ Emergencies elsewhere went about as fast. In August 2024, [two thirds of Solana]
 
 Consensus counts the stake, but the holders of an object are drawn one validator, one seat. Ten large validators can hold 80% of the stake while two hundred small ones have not updated.
 
-| Validators that stop at the switch | Objects blocked today, two thirds of the holders needed, 30 copies | Objects blocked with the content hash, one holder is enough, 19 copies |
+| Validators that stop at the switch | Objects that wait, if two thirds of 30 holders were needed | Objects that wait, with the content hash and 19 copies |
 |---|---|---|
 | 20% | 3 to 5% | None |
 | 33% | 56% | None |
@@ -161,7 +161,7 @@ Consensus counts the stake, but the holders of an object are drawn one validator
 | 80% | All | 1% |
 | 200 out of 210 | All | 38% |
 
-**This rests on the content hash in the state** (signatures study), where an object works as long as one of its holders is alive. Up to half of the validators can then stop without blocking anything that matters. **If the study is refused, a second condition is needed:** 80% of the validators, beside 80% of the stake.
+**This rests on the content hash in the state**, which is approved: an object works as long as one of its holders is alive, and other validators replace the silent ones. Up to half of the validators can then stop without blocking anything that matters. Past four in ten, every node runs every call, so calls get slower until the late ones are back. Without the hash, a second condition would be needed: 80% of the validators, beside 80% of the stake.
 
 One case stays: when almost all the validators are small and late, some objects wait for the return of one of their holders. Nothing is lost, since those nodes stop with their disks whole, and the three days are there to make them few.
 
@@ -180,6 +180,7 @@ New events: `rules.accepted` (version, date), `rules.decided` (version, epoch) a
 ## 12. What it needs, and what it touches
 
 - **After** the prices are in the network file (batch 4 of the protocol constants), since `Rules` starts from them, and after network time, which measures the delay.
+- **In force only with the content hash** in the state (section 10). The code can land before it.
 - **The field in the vertex** changes its canonical body, which the consensus work and the check of outside bytes describe. It can go first, alone: every node announces version 1 and nothing reads it.
 - **The network file** gains the delay.
 - **The signed record** of provable state gains four entries.
