@@ -334,7 +334,7 @@ The common depth design says that a transaction in a vertex nobody applies is no
 
 ## 8. What stays open
 
-- **Keeping calls busy costs less than payments**, because a call pays for the share of the validators that run it. Two large calls that share a voice never run together, so two calls of 1,300 gas per round are enough to keep that half busy: about 40 USD per hour at the normal price, 400 at eleven times. The price makes blocking expensive, not annoying. Blocking every call for a day costs 4 to 7 million USD, less than a third of the stake, about 15 million. Payments are not touched.
+- **Keeping calls busy costs less than payments**, because a call pays for the share of the validators that run it. Two large calls that share a voice never run together, so one or two calls of 1,251 gas per round are enough to keep that half busy. Simulated with 50 to 200 validators, keeping out 95 % of the calls of others costs 20 to 36 USD per hour if they accept only the normal price, 320 to 370 if they accept eleven times. The price makes blocking expensive, not annoying. Keeping them out at any price costs 6 to 7 million USD per day, less than a third of the stake, about 15 million. Payments are not touched.
 - **Nothing pays a validator to carry.** Its reward counts the rounds it produced, empty or not. Silence costs a delay to the user and nothing to the validator. It takes many of them to matter: the slowest 1 % go from 0.6 to 1.2 seconds with a third of the validators carrying nothing, 1.8 with half, and pass 2 seconds at 60 % (simulated, 100 validators of equal stake). A rule is worth writing only if a real network gets near that.
 
 ## 9. Tests
