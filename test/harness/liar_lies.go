@@ -3,6 +3,7 @@ package harness
 import (
 	"crypto/ed25519"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,42 @@ func (l *Liar) SkipAfterEach(rounds uint64) {
 	defer l.mu.Unlock()
 
 	l.gap = rounds
+}
+
+// NameOnlyItself makes every vertex the nodes expect from the Liar name its own vertex of the
+// round below, and no other, from now on.
+func (l *Liar) NameOnlyItself() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.alone = true
+}
+
+// RelayTo makes the Liar pass every vertex it hears on to node index, from now on. A node cut
+// off from the others then still follows them.
+func (l *Liar) RelayTo(index int) {
+	l.t.Helper()
+
+	target := slices.IndexFunc(l.targets, func(target liarTarget) bool { return target.node.Index == index })
+	if target < 0 {
+		l.t.Fatalf("node %d is not one the liar speaks to", index)
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.relay = &l.targets[target]
+}
+
+// passOn hands what an honest node said to the node the Liar relays to, if any.
+func (l *Liar) passOn(data []byte) {
+	l.mu.Lock()
+	target := l.relay
+	l.mu.Unlock()
+
+	if target != nil {
+		l.tell(*target, Forged{Data: data})
+	}
 }
 
 // Round returns the highest round heard, from an honest node or in the Liar's own vertices.

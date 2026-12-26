@@ -52,6 +52,8 @@ type Liar struct {
 	spoken uint64            // spoken is the last round it signed an expected vertex for, or skipped
 	gap    uint64            // gap is how many rounds it skips after each vertex it signs
 	graft  *graft            // graft is the lie waiting for the next expected vertex, if any
+	alone  bool              // alone makes its expected vertices name its own one below and no other
+	relay  *liarTarget       // relay is the node it passes every honest vertex on to, if any
 
 	stories chan [2]Forged // stories receives the two vertices to sign for the next round instead of one, if any
 }
@@ -104,7 +106,10 @@ func newLiar(t *testing.T, n *Node, honest []*Node) (*Liar, error) {
 	}
 
 	l := &Liar{t: t, key: key, net: mesh, done: make(chan struct{}), heard: make(map[uint64][]Link), spoken: lastProduced(n)}
-	mesh.OnMessage(func(_ *network.Peer, data []byte) { l.hear(data) })
+	mesh.OnMessage(func(_ *network.Peer, data []byte) {
+		l.hear(data)
+		l.passOn(data)
+	})
 
 	if err := l.enter(n, honest); err != nil {
 		_ = mesh.Close()
@@ -286,7 +291,20 @@ func (l *Liar) nextRound() (round uint64, parents []Link, pending *graft) {
 
 	l.spoken, pending, l.graft = below+1+l.gap, l.graft, nil
 
-	return below + 1, append([]Link{}, l.heard[below]...), pending
+	return below + 1, l.parentsAt(below), pending
+}
+
+// parentsAt returns what an expected vertex names at the round below it: every vertex heard
+// there, or the Liar's own when it speaks alone. The caller holds mu.
+func (l *Liar) parentsAt(below uint64) []Link {
+	parents := append([]Link{}, l.heard[below]...)
+	if !l.alone {
+		return parents
+	}
+
+	others := func(link Link) bool { return link.Producer != l.Pubkey() }
+
+	return slices.DeleteFunc(parents, others)
 }
 
 // quorumLocked reports whether more than two thirds of the committee were heard at round,
