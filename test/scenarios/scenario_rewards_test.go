@@ -79,6 +79,12 @@ func TestScenarioRewards(t *testing.T) {
 	waitNextBoundary(t, node0)
 	after := readRewards(t, c)
 
+	t.Cleanup(func() {
+		if t.Failed() {
+			after.ledger.dump()
+		}
+	})
+
 	requireRewardsMatch(t, before, after)
 	requireStakesMatch(t, cli, after, position, mover.Pubkey(), target.Pubkey())
 	requireRewardCasesCrossed(t, after.ledger, hexID(leaver.Pubkey()))

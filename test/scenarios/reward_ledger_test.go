@@ -249,6 +249,22 @@ func (l *rewardLedger) stakeMoved(epoch uint64) bool {
 	return false
 }
 
+// dump logs what the ledger read and paid in every epoch, for a run that failed.
+func (l *rewardLedger) dump() {
+	earned := make(map[uint64]map[string]uint64)
+	for _, s := range l.settled {
+		earned[s.epoch] = s.earned
+	}
+
+	for epoch := uint64(0); epoch <= l.epoch; epoch++ {
+		l.t.Logf("epoch %d: pool %d, paid %v", epoch, l.pools[epoch], earned[epoch] != nil)
+		for validator, stake := range l.committee[epoch] {
+			l.t.Logf("  %s: %d rounds, stake %d, delegated %d, earned %d", validator[:8],
+				len(l.rounds[epoch][validator]), stake.self, stake.total()-stake.self, earned[epoch][validator])
+		}
+	}
+}
+
 // bonded returns the sum of every stake, delegated ones included.
 func (l *rewardLedger) bonded() uint64 {
 	var sum uint64
