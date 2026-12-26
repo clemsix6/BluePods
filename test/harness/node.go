@@ -41,6 +41,7 @@ type NodeArgs struct {
 	InitialMint       uint64 // InitialMint is the bootstrap mint amount (0 = node default)
 	TrustCheckpoint   string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against
 	InsecureBootstrap bool   // InsecureBootstrap joins without verification, for a founding committee that has no stable set to pin yet
+	Listener          bool   // Listener starts a node that follows the network without registering or producing
 }
 
 // Node is one managed node process: its identity (data directory, key, QUIC
@@ -196,6 +197,10 @@ func (n *Node) buildArgs(args NodeArgs) []string {
 	}
 
 	out = append(out, "--bootstrap-addr", args.BootstrapAddr)
+
+	if args.Listener {
+		out = append(out, "--listener")
+	}
 
 	// A syncing node pins its trust anchor. The checkpoint wins when both are
 	// set, so a cluster that learns a real one never falls back to the hatch.
