@@ -1,22 +1,49 @@
 name: Nightly corpus
 
+run-name: ${{ github.event_name == 'schedule' && 'Nightly corpus' || format('Corpus on {0}, {1}', inputs.ref || github.ref_name, inputs.scenarios) }}
+
 on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test (the branch the workflow is run from if empty)
+        type: string
+        default: ""
+      scenarios:
+        description: Scenarios to run, as a go test regular expression
+        type: string
+        default: ^TestScenario
+      runs:
+        description: How many times to run each one
+        type: number
+        default: 1
+
+# The code under test may be any branch: it gets no write access.
+permissions:
+  contents: read
 
 jobs:
-  corpus:
+  # Settles once what every other job runs: the exact commit, its system pod, and the
+  # scenarios its own test binary lists, so that none can be left out.
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -37,52 +64,119 @@ jobs:
       - name: Build instrumented system pod
         run: cd pods/pod-system && make release
 
+      - name: Upload system pod
+        uses: actions/upload-artifact@v4
+        with:
+          name: pod-wasm
+          path: pods/pod-system/build/pod.wasm
+          retention-days: 1
+
+      - name: List the scenarios
+        id: plan
+        env:
+          SCENARIOS: ${{ inputs.scenarios || '^TestScenario' }}
+          RUNS: ${{ inputs.runs || 1 }}
+        run: |
+          set -euo pipefail
+          listed=$(go test ./test/scenarios/ -list "$SCENARIOS")
+          names=$(grep '^Test' <<< "$listed" || true)
+          if [ -z "$names" ]; then
+            echo "::error::no scenario matches $SCENARIOS"
+            exit 1
+          fi
+          matrix=$(jq -cn --arg names "$names" --argjson runs "$RUNS" '
+            [$names | split("\n")[] as $scenario | range(1; $runs + 1) as $run
+              | {scenario: $scenario, label: (if $runs == 1 then $scenario else "\($scenario)-\($run)" end)}]')
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Commit $(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
+
+  # One machine per scenario: they never compete for processor or disk, and a red one
+  # stops no other. The cap leaves room for the pull requests' own checks.
+  scenario:
+    name: ${{ matrix.label }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download system pod
+        uses: actions/download-artifact@v4
+        with:
+          name: pod-wasm
+          path: pods/pod-system/build
+
       # The runners' default kernel limits cap UDP buffers far below what
       # quic-go asks for, causing packet loss under multi-node load — exactly
       # the delivery skew the scenarios are sensitive to.
       - name: Raise UDP buffer limits
         run: sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 
-      # The full 17-scenario corpus, one at a time (the testing guide's rule),
-      # every scenario always attempted: a red does not stop the sweep, the
-      # job fails at the end with the verdict table in the summary.
-      - name: Run full corpus
+      - name: Run the scenario
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: |
-          set -u
-          scenarios="
-          TestScenarioBootstrap
-          TestScenarioConsensusBasics
-          TestScenarioObjects
-          TestScenarioFees
-          TestScenarioSponsored
-          TestScenarioStake
-          TestScenarioAggregation
-          TestScenarioJoining
-          TestScenarioJoinLoad
-          TestScenarioChurn
-          TestScenarioStress
-          TestScenarioCrash
-          TestScenarioAnchorCrash
-          TestScenarioEpochs
-          TestScenarioEpochCrash
-          TestScenarioColdRestart.*
-          TestScenarioPartition
-          "
-          failed=0
-          {
-            echo "| Scenario | Duration | Verdict |"
-            echo "|---|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          for s in $scenarios; do
-            start=$(date +%s)
-            if go test ./test/scenarios/ -run "^${s}\$" -v -count=1 -timeout 30m > "/tmp/${s}.log" 2>&1; then
-              verdict=green
-            else
-              verdict=RED
-              failed=1
-              echo "=== FAILURE LOG: ${s} ==="
-              tail -100 "/tmp/${s}.log"
-            fi
-            echo "| ${s} | $(( $(date +%s) - start ))s | ${verdict} |" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit "$failed"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/corpus"
+          log="$RUNNER_TEMP/corpus/test.log"
+          code=0
+          go test ./test/scenarios/ -run "^${SCENARIO}\$" -v -count=1 -timeout 30m \
+            -artifacts -outputdir "$RUNNER_TEMP/corpus" > "$log" 2>&1 || code=$?
+          grep -E '^ *--- ' "$log" || true
+          if [ "$code" -ne 0 ]; then
+            tail -100 "$log"
+          fi
+          exit "$code"
+
+      - name: Keep what a red scenario leaves
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: ${{ runner.temp }}/corpus
+
+  # One open issue carries every red night: opening it or commenting on it is what
+  # notifies the repository owner. A run somebody asked for is theirs to read.
+  report:
+    needs: [prepare, scenario]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.scenario.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+
+    steps:
+      - name: Report a red night
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Nightly corpus is red
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          red=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
+            --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | .name' | paste -sd ' ' -)
+          body="Red: ${red:-the run failed before any verdict}. ${RUN_URL}"
+          issue=$(gh issue list --state open --limit 200 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body" --assignee "$GITHUB_REPOSITORY_OWNER"
+          fi

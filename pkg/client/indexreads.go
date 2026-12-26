@@ -97,9 +97,7 @@ func (c *Client) Parent(objectID [32]byte) (kind byte, parent [32]byte, hasParen
 // at commit — or timeout elapses. It is the synchronous counterpart of the
 // interactive console's polling loop (cmd/cli/tui/model.go's fetchTrack):
 // same transport call, same terminal states, blocking instead of driving a UI
-// tick. Non-interactive callers that need to know a transaction landed before
-// acting on its effect (the domain-registration saga in domain.go) use this
-// instead of racing the console's tick.
+// tick.
 func (c *Client) WaitForTx(hash [32]byte, timeout time.Duration) (*network.GetTxStatusResponse, error) {
 	deadline := time.Now().Add(timeout)
 

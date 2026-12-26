@@ -85,6 +85,7 @@ func (r FailReason) String() string {
 // CommittedTx represents a finalized transaction from the DAG.
 type CommittedTx struct {
 	Hash     Hash       // Hash is the transaction hash
+	Round    uint64     // Round is the committed round that decided the transaction
 	Success  bool       // Success is true if executed, false if it failed
 	Reason   FailReason // Reason explains a failure; FailNone on success
 	Function string     // Function is the function name (e.g., "register_validator")
