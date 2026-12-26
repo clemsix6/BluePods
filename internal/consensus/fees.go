@@ -94,6 +94,20 @@ func safeMul(a, b uint64) uint64 {
 	return a * b
 }
 
+// mulDiv returns a * b / c, rounded down, over the full-width product: capping it
+// first would level large amounts. b must not exceed c, the case of a share of a
+// whole, so the result never exceeds a. A zero c returns 0.
+func mulDiv(a, b, c uint64) uint64 {
+	if c == 0 {
+		return 0
+	}
+
+	hi, lo := bits.Mul64(a, b)
+	quotient, _ := bits.Div64(hi, lo, c)
+
+	return quotient
+}
+
 // safeAdd returns a + b, capping at MaxUint64 on overflow.
 func safeAdd(a, b uint64) uint64 {
 	sum := a + b

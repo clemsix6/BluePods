@@ -13,7 +13,8 @@ import (
 // TestScenarioFees drives a 5-node cluster through the fee rules: full
 // deduction visible through fees.deducted events and balance reads, a split
 // whose amount exceeds the coin's balance failing execution rather than fee
-// deduction, the underfunded-gas-coin rejection with its partial amount
+// deduction, a version conflict paying like the call it is, the
+// underfunded-gas-coin rejection with its partial amount
 // pooled and the per-node supply identity asserted right after, the
 // three gas-coin validation rejections (missing, not owned, not a
 // singleton), and the declared gas budget, which stops a pod that exceeds
@@ -41,6 +42,10 @@ func TestScenarioFees(t *testing.T) {
 
 	t.Run("split_exceeds_balance_is_execution_error", func(t *testing.T) {
 		testSplitExceedsBalance(t, c, cli, node0)
+	})
+
+	t.Run("version_conflict_pays", func(t *testing.T) {
+		testVersionConflictPays(t, c, cli, node0)
 	})
 
 	t.Run("underfunded_gas_coin_pools_partial", func(t *testing.T) {
@@ -170,6 +175,44 @@ func testSplitExceedsBalance(t *testing.T, c *harness.Cluster, cli *client.Clien
 	_, retryHash, err := w.Split(cli, coinID, 1000, recipient.Pubkey())
 	requireNoErr(t, err)
 	requireVerdictAll(stepCtx(t), t, c, retryHash, true, "")
+}
+
+// testVersionConflictPays splits a coin twice from the same version. The second split
+// loses, and must still cost what the first did, on every node: otherwise anyone could
+// fill the network with stale transactions for nothing. The owner then reads the coin
+// again and spends it.
+func testVersionConflictPays(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	const amount = uint64(1000)
+
+	w, coinID := fundedWallet(stepCtx(t), t, cli, node0, 1_000_000)
+	stale := *w.GetCoin(coinID)
+
+	_, hash, err := w.Split(cli, coinID, amount, client.NewWallet().Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+	requireNoErr(t, w.RefreshCoin(cli, coinID))
+
+	current := *w.GetCoin(coinID)
+	price := stale.Balance - amount - current.Balance
+
+	*w.GetCoin(coinID) = stale
+	lost, hash, err := w.Split(cli, coinID, amount, client.NewWallet().Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, false, "version_conflict")
+	requireCoinBalanceEverywhere(t, c, coinID, current.Balance-price)
+
+	data, err := client.NewQUICTransport(node0.QUICAddr).GetObjectLocal(lost)
+	requireNoErr(t, err)
+	if data != nil {
+		t.Fatalf("a conflicting split created a coin anyway: %x", lost[:4])
+	}
+
+	requireNoErr(t, w.RefreshCoin(cli, coinID))
+	_, hash, err = w.Split(cli, coinID, amount, client.NewWallet().Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
 }
 
 // testUnderfundedGasCoin funds a coin with 1 unit (below any fee), attempts a
