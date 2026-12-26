@@ -403,6 +403,24 @@ strings from a fixed set per event. Every record also carries `node` (a
 short prefix of the emitting validator's pubkey), stripped into `Event.Node`
 by the journal rather than left in `Event.Attrs`.
 
+## Running the corpus on GitHub
+
+The nightly workflow gives every scenario a machine of its own, and runs on any
+branch on request:
+
+```
+gh workflow run nightly-corpus.yml -f ref=my-branch -f scenarios='^TestScenarioCrash$' -f runs=30
+gh run list --workflow nightly-corpus.yml
+gh run view <run>
+gh run download <run> -n TestScenarioCrash-7
+```
+
+`scenarios` is a `go test` regular expression, the whole corpus by default, and
+`runs` repeats each scenario, to measure how often it fails. The branch must be
+pushed; its commit is settled when the run starts. A red scenario leaves its
+log and its nodes' directories as an artifact, named after the scenario, with
+the number of the repetition when there are several.
+
 ## Maintenance rule
 
 - Every new mutation of persisted state gets a constructor in
@@ -414,8 +432,7 @@ by the journal rather than left in `Event.Attrs`.
   construction.
 - A new scenario joins the nightly corpus by existing: the workflow takes its
   list from the test binary, so every scenario's name starts with
-  `TestScenario`. A red night opens an issue, or comments on the open one, and
-  keeps the full logs as an artifact of the run.
+  `TestScenario`. A red night opens an issue, or comments on the open one.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.
