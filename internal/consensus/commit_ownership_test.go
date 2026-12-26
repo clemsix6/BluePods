@@ -15,8 +15,8 @@ import (
 // object whose attested copy rides in the ATX — on two nodes: one that holds
 // the object's content locally and one that does not. A replicated object's
 // content lives only on its holders, so the commit verdict must be derived
-// from the committed artifact (identical on every node), never from a
-// holdership-dependent local lookup. The two nodes must therefore agree on
+// from the tracker (identical on every node), never from a holdership-dependent
+// local lookup. The two nodes must therefore agree on
 // the tx.committed verdict (success and fail reason).
 func TestExecuteTx_ReplicatedMutationVerdictUniformAcrossHoldership(t *testing.T) {
 	buf := captureEvents(t)
@@ -26,8 +26,8 @@ func TestExecuteTx_ReplicatedMutationVerdictUniformAcrossHoldership(t *testing.T
 	gasCoin := Hash{0xFE}
 	const maxGas = 1000
 
-	// The single committed artifact both nodes replay. The attested object in
-	// the ATX is owned by the sender, so the transfer is legitimate.
+	// The single committed transaction both nodes replay. The object belongs to
+	// the sender, so the transfer is legitimate and must succeed on both.
 	atxBytes := buildReplicatedTransferATX(t, sender, objID, sender, 3, gasCoin, maxGas)
 
 	holderSuccess, holderReason := replayReplicatedMutationVerdict(t, buf, atxBytes, objID, sender, gasCoin, true)
@@ -36,6 +36,9 @@ func TestExecuteTx_ReplicatedMutationVerdictUniformAcrossHoldership(t *testing.T
 	if holderSuccess != nonHolderSuccess || holderReason != nonHolderReason {
 		t.Fatalf("commit verdict diverges by holdership: holder=(success=%v reason=%q) non-holder=(success=%v reason=%q)",
 			holderSuccess, holderReason, nonHolderSuccess, nonHolderReason)
+	}
+	if !holderSuccess {
+		t.Fatalf("the owner's own transfer was rejected: %q", holderReason)
 	}
 }
 
@@ -64,6 +67,7 @@ func replayReplicatedMutationVerdict(t *testing.T, buf *eventstest.Buffer, atxBy
 	if hasContent {
 		coinStore.SetObject(buildTestCoinObject(objID, 0, objOwner, 3))
 	}
+	dag.tracker.trackObject(objID, 0, 3, 0, keyRootKind, objOwner)
 	feeParams := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &feeParams, func([32]byte, int) []Hash { return nil })
 	coinStore.SetObject(buildTestCoinObject(gasCoin, 1_000_000, objOwner, 0))
@@ -88,8 +92,8 @@ func replayReplicatedMutationVerdict(t *testing.T, buf *eventstest.Buffer, atxBy
 
 // buildReplicatedTransferATX builds an attested "transfer" transaction mutating
 // objID, with the attested replicated object (owner objOwner, given replication)
-// carried in the ATX Objects vector. It carries no proofs, so the proof gate is
-// skipped and the transaction reaches the ownership check.
+// carried in the ATX Objects vector under a proof nothing verifies here, so the
+// transaction reaches the ownership check.
 func buildReplicatedTransferATX(t *testing.T, sender, objID, objOwner Hash, replication uint16, gasCoin Hash, maxGas uint64) []byte {
 	t.Helper()
 
@@ -129,8 +133,11 @@ func buildReplicatedTransferATX(t *testing.T, sender, objID, objOwner Hash, repl
 	builder.PrependUOffsetT(objOff)
 	objVec := builder.EndVector(1)
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOff := buildProof(builder, objID, nil)
+
+	types.AttestedTransactionStartProofsVector(builder, 1)
+	builder.PrependUOffsetT(proofOff)
+	prfVec := builder.EndVector(1)
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)

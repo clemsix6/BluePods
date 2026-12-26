@@ -101,8 +101,9 @@ func testFullDeduction(t *testing.T, c *harness.Cluster, cli *client.Client, nod
 // pod rejects with ERR_INSUFFICIENT_BALANCE regardless of the exact fee
 // value. Confirms the typed execution_error verdict on every node, that the
 // fee still landed (fee deduction is unconditional and precedes the WASM
-// call), and that no new coin was ever created: the pod's ExecuteResult::err
-// short-circuits before building one.
+// call), that no new coin was ever created (the pod's ExecuteResult::err
+// short-circuits before building one), and that the owner can still spend the
+// coin the failed split named.
 func testSplitExceedsBalance(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
 	t.Helper()
 
@@ -157,6 +158,10 @@ func testSplitExceedsBalance(t *testing.T, c *harness.Cluster, cli *client.Clien
 		t.Fatalf("failed-execution fee not fully accounted: coin lost %d, deposits+fees_in_flight only gained %d",
 			coinsLost, accountedFor)
 	}
+
+	_, retryHash, err := w.Split(cli, coinID, 1000, recipient.Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, retryHash, true, "")
 }
 
 // testUnderfundedGasCoin funds a coin with 1 unit (below any fee), attempts a

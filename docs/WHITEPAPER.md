@@ -67,7 +67,7 @@ Singletons benefit from a key optimization: since every validator already has th
 
 ### Versioning and conflict detection
 
-Every time an object appears in the MutableRefs list of a successful transaction, its version increments by 1, regardless of whether the pod actually changed its content. This ensures that version tracking is deterministic and deducible from the transaction header alone, without executing the pod.
+Every time an object appears in the MutableRefs list of a transaction that passes every protocol check (authenticity, versions, fees, ownership), its version increments by 1, whether or not the pod changed its content, and even if the pod then fails. Only holders run the pod, so a version that depended on its verdict would be unknown to every other node: this rule keeps versions deducible without execution. A transaction the protocol rejects increments nothing, so naming an object one does not control has no effect on it.
 
 Conflict detection is straightforward: a transaction declares the expected version of each object it touches. If the current version (computed from the committed DAG history) does not match, the transaction is rejected. No locks, no two-phase commits, just an optimistic version check.
 
@@ -78,9 +78,9 @@ In practice, this means two transactions modifying the same object will conflict
 A transaction declares its object dependencies through two lists:
 
 - **ReadRefs**: objects read but not modified. Their version is checked but not incremented.
-- **MutableRefs**: objects that may be modified. Their version is incremented upon success.
+- **MutableRefs**: objects that may be modified. Their version is incremented once the transaction passes the protocol checks.
 
-A transaction may reference up to 40 objects total across both lists. References can use either a 32-byte object ID or a human-readable domain name (see Section 3). Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
+A transaction may reference up to 40 objects total across both lists. Each reference names its object one way, by a 32-byte object ID or by a human-readable domain name (see Section 3), never both, and no ID or name may appear twice across the two lists. A transaction that breaks one of these rules is refused at submission and again at commit, on every node and with no fee. Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
 
 ---
 
@@ -171,7 +171,7 @@ The commit check runs every 50ms. Rounds are decided sequentially: the protocol 
 
 When two transactions declare the same object in their MutableRefs with the same expected version, the DAG determines which one succeeds. The committed ordering is deterministic: if the conflicting transactions are in different vertices, commit order decides priority. If they are in the same vertex, lexicographic ordering of transaction hashes provides a deterministic tiebreaker.
 
-The key insight is that **conflict detection requires no execution**. Every validator can compute the current version of any object by scanning the committed DAG history: for each committed transaction, objects in its MutableRefs have their version incremented by 1. This tracking is lightweight: an entry is 55 bytes in persistent storage, holding the version, the replication, the locked deposit, the parent reference with its kind tag, and the count of nested children. Everything the protocol must decide without execution, version conflicts and cascade control alike, is decided from those bytes.
+The key insight is that **conflict detection requires no execution**. Every validator can compute the current version of any object by scanning the committed DAG history: for each committed transaction that passed the protocol checks, objects in its MutableRefs have their version incremented by 1. This tracking is lightweight: an entry is 55 bytes in persistent storage, holding the version, the replication, the locked deposit, the parent reference with its kind tag, and the count of nested children. Everything the protocol must decide without execution, version conflicts and cascade control alike, is decided from those bytes.
 
 ### The detached vertex header
 
@@ -244,7 +244,7 @@ The daemon's role is purely coordinative: it cannot forge attestations because i
 
 ### BLS signatures and stored attestations
 
-Each holder attests to an object's state by signing `H = BLAKE3(content || version_u64_BE)` over the object's content bytes with its BLS key. BLS keys are derived deterministically from the validator's Ed25519 seed: `BLAKE3("bluepods-bls-keygen" || ed25519_seed)`.
+Each holder attests to an object by signing `H = BLAKE3(object)` with its BLS key, where `object` is every field of the object it stores: ID, owner, content, version, replication, deposit, and parent kind, the variable-length ones preceded by their length. Covering the whole object is what lets a transaction carry it: a copy altered in any field, or presented under another object's ID, no longer matches the signature. BLS keys are derived deterministically from the validator's Ed25519 seed: `BLAKE3("bluepods-bls-keygen" || ed25519_seed)`.
 
 The signature is deterministic: it is identical for every requester for as long as the object stays at that version. A holder therefore computes it once, eagerly, at execution time, and stores it next to the object. An attestation request is then a pure read of stored bytes. There is no designated top-ranked holder and no full-object response: every holder answers with the same hash and its stored signature (32 + 96 bytes), and a holder that does not hold the object, or holds it at a different version, answers with a static error and signs nothing. Getting the object content is a separate request the daemon makes to any holder it chooses.
 
@@ -288,13 +288,21 @@ Before a committed transaction takes effect, each node re-verifies its authentic
 
 Because forwarding places a transaction in several validators' pending sets, the same transaction can appear in more than one committed vertex. The commit path is therefore idempotent per transaction: each validator records the hashes it has already processed and skips any repeat, so object creation, fee deduction, and validator-set changes apply exactly once. The hash covers the mutable references and their versions, so a genuine retry against a newer version is a distinct transaction and is not mistaken for a duplicate. Replay of a sponsored transaction is prevented by the same duplicate guard, now keyed on a commit-verified hash, bounded further by `valid_until`.
 
+### Attached objects
+
+A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in reference order with MutableRefs before ReadRefs, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
+
+The order counts because a pod addresses its inputs by position, while the sender signs the references and not the copies: a free order would let whoever wraps a transaction choose which object it writes. The wrapper being unsigned also decides what a failure costs. Anyone can wrap someone else's transaction badly, so a proof or attachment failure never records the transaction's hash, and the sender can submit the same signed transaction again under an honest wrapper.
+
+Since such a failure is free, it must also be cheap. Checking a signature is the most expensive thing a node does for a refused transaction, while an entry repeated in a wrapper weighs a few bytes. A transaction with malformed references, or a wrapper with more copies or proofs than the transaction has references, is therefore refused before any proof is verified.
+
 ### Attestation epoch validity
 
 Holders change at epoch boundaries, so an attested transaction carries the epoch its attestations were collected in. At commit, each validator recomputes the quorum against the holder snapshot of that epoch, but only after validating the epoch against the round the transaction commits at. The deterministic commit epoch is always accepted; the immediately preceding epoch is accepted only when the commit round still falls within a fixed grace window after the boundary, so an attestation collected late in an epoch and committed shortly into the next still verifies. An attestation that lands outside this window is rejected, and the client recollects against the current epoch and resubmits. The grace window is sized so that, at production epoch lengths, an attestation always commits well within it; only artificially short epochs make the window tight.
 
 ### Fee deduction
 
-After commit, the protocol computes fees from the transaction header and deducts them from the sender's gas coin. This deduction is implicit: it does not increment the gas coin's version, allowing multiple in-flight transactions from the same sender without version conflicts on the gas coin. Fees are always deducted, even if the transaction subsequently fails.
+After commit, the protocol computes fees from the transaction header and deducts them from the sender's gas coin. This deduction is implicit: it does not increment the gas coin's version, allowing multiple in-flight transactions from the same sender without version conflicts on the gas coin. Fees are always deducted, even if the transaction subsequently fails. A transaction that fails creates no object, so the storage deposit it paid has nothing to be locked in: it joins the epoch reward pool with the rest of the fee.
 
 ### Version check and ownership validation
 
@@ -302,7 +310,7 @@ Each validator checks that the declared versions match the versions computed fro
 
 A transaction carrying declared operations is routed out here, before the ownership check and instead of it: those operations answer to the cascade control model, resolved by walking parent metadata, not to the object's parent bytes read directly.
 
-For a pod call the protocol verifies that the sender owns every object in MutableRefs, comparing the sender against the object's parent bytes, which reach it from the source every node reads identically: a replicated object's from the attested copy carried in the transaction, whose BLS quorum proof binds it, a singleton's from local content every node holds. A pod call therefore reaches only objects rooted directly at the sender's key; a nested object is mutated by first reparenting it out, which is a declared operation. Domain references, identified by name rather than ID, are exempt from the check, enabling shared-access patterns through the naming system.
+For a pod call the protocol verifies that the sender owns every object in MutableRefs, comparing the sender against the object's parent reference in the tracker, which every node holds for every object. The verdict never depends on which objects a node stores, nor on the copy a transaction carries. A pod call therefore reaches only objects rooted directly at the sender's key; a nested object is mutated by first reparenting it out, which is a declared operation. Domain references, identified by name rather than ID, are exempt from the check, enabling shared-access patterns through the naming system.
 
 ### Declared operations
 
@@ -314,7 +322,7 @@ The list is covered by the canonical body hash, so the sender's signature, and t
 
 The list is all or nothing. Each operation validates against the state the previous ones in the same list would produce, so a transaction can register a namespace and a name under it in one shot, and the first failure rejects the whole list with no effect. Nothing is written until the entire list is proven valid, because a settled deletion, with its supply burn and deposit release, cannot be undone. Fees are paid regardless, as everywhere else.
 
-The protocol enforces, from tracker metadata alone: the sender controls the object, through the cascade walk of Section 2; a reparent onto another object requires that object to be sender-controlled too, while a reparent onto a key may target any key, which is precisely what a transfer is; the new edge closes no cycle; and a deleted object has no children, so a subtree is dismantled from the leaves or its children are reparented away first. An object-targeted operation must name its object in MutableRefs, so it increments the object's version and fails cleanly on a version mismatch like any other mutation. Domain operations reference no object and bump no version: the name's leaf is their only state.
+The protocol enforces, from tracker metadata alone: the sender controls the object, through the cascade walk of Section 2; a reparent onto another object requires that object to be sender-controlled too, while a reparent onto a key may target any key, which is precisely what a transfer is; the new edge closes no cycle; and a deleted object has no children, so a subtree is dismantled from the leaves or its children are reparented away first. An object-targeted operation must name its object in MutableRefs, so it increments the object's version and fails cleanly on a version mismatch like any other mutation; conversely, every object in MutableRefs must be the target of an operation of the list, so a transaction cannot advance the version of an object whose control it never proved. Domain operations reference no object and bump no version: the name's leaf is their only state.
 
 Leases are measured against the epoch the transaction's **commit round** belongs to, the same deterministic mapping attestation-proof verification uses, never a node's live epoch counter, which would date a lease by when that node happened to reach the round.
 
@@ -326,7 +334,7 @@ The output is bounded by what only holders can see. A pod may set the parent of 
 
 ### Post-execution
 
-Object versions in MutableRefs are incremented. Created objects receive deterministic IDs computed as `BLAKE3(tx_hash || index_u32_LE)` and are stored by their respective holders (computed via Rendezvous Hashing). This eliminates the need for a separate object creation transaction, so finality is achieved in 2 rounds instead of 4. A deletion, declared or from the pod-output carve-out, settles the same way: the storage deposit is released, 95% refunded to the gas coin of the deleting transaction and 5% burned, and the object leaves the tracker and both hierarchy trees.
+Object versions in MutableRefs are incremented, whether the pod succeeded or failed. Created objects receive deterministic IDs computed as `BLAKE3(tx_hash || index_u32_LE)` and are stored by their respective holders (computed via Rendezvous Hashing). This eliminates the need for a separate object creation transaction, so finality is achieved in 2 rounds instead of 4. A deletion, declared or from the pod-output carve-out, settles the same way: the storage deposit is released, 95% refunded to the gas coin of the deleting transaction and 5% burned, and the object leaves the tracker and both hierarchy trees.
 
 When a validator becomes a new holder of an existing object (due to an epoch change or another validator departing), it recovers the object from the remaining holders via the routing mechanism. The DAG contains the trace of the transaction that created the object, allowing verification of authenticity.
 
@@ -363,7 +371,7 @@ The output is a `PodExecuteOutput` containing:
 2. **Created objects**: new objects, each with a replication factor declared in the transaction header via the `created_objects_replication` vector, and a parent the creation rule authorizes.
 3. **Deleted objects**: objects to remove from the state, accepted only in a globally executed transaction (Section 7).
 4. **Logs**: debug messages emitted by the pod.
-5. **Error code**: 0 for success, non-zero causes a revert (fees still deducted).
+5. **Error code**: 0 for success, non-zero causes a revert: no content changes, but fees are still deducted and the versions of the MutableRefs still increment.
 
 There is no domain output. Binding a name is a declared operation, so a pod output that declares one reverts the transaction.
 
@@ -692,7 +700,7 @@ A transaction's authenticity, its sender signature, its sponsor signature when s
 
 Ownership is enforced at the protocol level, not inside pods, so a buggy or malicious pod cannot bypass it. Two checks do it, and both read data every node holds identically.
 
-For a pod call, every object in MutableRefs must carry the sender's key as its parent, read from the attested copy for a replicated object and from local content for a singleton. Those attested bytes are authenticated by the object's BLS quorum proof, which covers content, version, and parent together, so a submitter cannot rewrite them to steal the object. Reading them from a source every node holds identically is what makes the verdict identical too: a replicated object's body lives only on its holders, so validating from local content would have non-holders reject, for want of the bytes, the very transaction holders accept.
+For a pod call, every object in MutableRefs must have the sender's key as its parent, read from the object tracker. The tracker holds the parent reference of every object on every node, which is what makes the verdict identical everywhere: a replicated object's body lives only on its holders, so validating from local content would have non-holders reject, for want of the bytes, the very transaction holders accept. It also leaves a submitter nothing to forge, since the owner written in the copy a transaction carries plays no part in the verdict.
 
 For a declared operation, control is resolved by walking the object's parent chain in the tracker to its terminal key and comparing that key to the sender. The walk is bounded and fails closed, so an unresolvable chain confers control on nobody, and an all-zero sender is rejected before it can reach the walk at all and seize an object frozen under the zero key.
 
