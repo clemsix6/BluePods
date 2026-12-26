@@ -243,6 +243,45 @@ func (c *Cluster) startOne(index int, isBootstrap bool, bootstrapAddr, checkpoin
 // (see node.go), so passing insecure=true alongside a real checkpoint is
 // harmless, but every current call site still states its intent plainly.
 func (c *Cluster) startOneErr(index int, isBootstrap bool, bootstrapAddr, checkpoint string, insecure bool) (*Node, error) {
+	args := c.tuning()
+	args.Bootstrap = isBootstrap
+	args.BootstrapAddr = bootstrapAddr
+	args.TrustCheckpoint = checkpoint
+
+	// Only the cluster's FOUNDING members start unverified, and only
+	// because there is nothing stable to pin yet: the genesis committee is
+	// refrozen on every committed registration until the strict latch
+	// arms, so a checkpoint read before a founder's snapshot is cut is
+	// routinely stale by the time that snapshot arrives. Production has the
+	// same shape — a founding set is provisioned out of band. Every join
+	// AFTER the cluster is up (Spawn, Restart) pins a real checkpoint and
+	// takes the verified path. The caller states this explicitly through
+	// insecure rather than it being inferred here from an absent
+	// checkpoint.
+	args.InsecureBootstrap = insecure
+
+	return c.launch(index, args)
+}
+
+// tuning returns the settings every node of the cluster shares. The caller adds
+// what depends on the node: its role, its upstream and its trust anchor.
+func (c *Cluster) tuning() NodeArgs {
+	return NodeArgs{
+		SystemPod:        c.systemPod,
+		MinValidators:    c.opts.minValidators,
+		SyncBuffer:       c.opts.syncBuffer,
+		EpochLength:      c.opts.epochLength,
+		MaxChurn:         c.opts.maxChurn,
+		GossipFanout:     c.opts.gossipFanout,
+		TransitionGrace:  c.opts.transitionGrace,
+		TransitionBuffer: c.opts.transitionBuffer,
+		InitialMint:      c.opts.initialMint,
+	}
+}
+
+// launch allocates a port, creates a node under the cluster's directory and
+// starts it with args.
+func (c *Cluster) launch(index int, args NodeArgs) (*Node, error) {
 	port, err := allocatePort()
 	if err != nil {
 		return nil, fmt.Errorf("allocate port for node %d:\n%w", index, err)
@@ -254,33 +293,6 @@ func (c *Cluster) startOneErr(index int, isBootstrap bool, bootstrapAddr, checkp
 	n, err := newNode(index, dir, c.binaryPath, quicAddr)
 	if err != nil {
 		return nil, fmt.Errorf("create node %d:\n%w", index, err)
-	}
-
-	args := NodeArgs{
-		Bootstrap:        isBootstrap,
-		BootstrapAddr:    bootstrapAddr,
-		SystemPod:        c.systemPod,
-		MinValidators:    c.opts.minValidators,
-		SyncBuffer:       c.opts.syncBuffer,
-		EpochLength:      c.opts.epochLength,
-		MaxChurn:         c.opts.maxChurn,
-		GossipFanout:     c.opts.gossipFanout,
-		TransitionGrace:  c.opts.transitionGrace,
-		TransitionBuffer: c.opts.transitionBuffer,
-		InitialMint:      c.opts.initialMint,
-		TrustCheckpoint:  checkpoint,
-
-		// Only the cluster's FOUNDING members start unverified, and only
-		// because there is nothing stable to pin yet: the genesis committee is
-		// refrozen on every committed registration until the strict latch
-		// arms, so a checkpoint read before a founder's snapshot is cut is
-		// routinely stale by the time that snapshot arrives. Production has the
-		// same shape — a founding set is provisioned out of band. Every join
-		// AFTER the cluster is up (Spawn, Restart) pins a real checkpoint and
-		// takes the verified path. The caller states this explicitly through
-		// insecure rather than it being inferred here from an absent
-		// checkpoint.
-		InsecureBootstrap: insecure,
 	}
 
 	if err := n.Start(args); err != nil {
@@ -491,6 +503,38 @@ func (c *Cluster) Spawn() *Node {
 		c.Dump(c.t)
 		c.t.Fatalf("spawned node %d did not sync: %v", idx, err)
 	}
+
+	return n
+}
+
+// SpawnListener starts a brand-new node in listener mode against the cluster,
+// under the same verified join as Spawn, and waits for it to report node.ready:
+// it never registers, so nothing else tells that it is up and answering. It is
+// a node like any other to Alive and to the teardown invariants, which require
+// it to hold the same state as the validators.
+func (c *Cluster) SpawnListener() *Node {
+	c.t.Helper()
+
+	source := c.firstAlive(-1)
+	if source == nil {
+		c.t.Fatalf("spawn listener: no alive node to sync from")
+	}
+
+	args := c.tuning()
+	args.Listener = true
+	args.BootstrapAddr = source.QUICAddr
+	args.TrustCheckpoint = c.trustCheckpointFrom(source)
+
+	n, err := c.launch(len(c.Nodes()), args)
+	if err != nil {
+		c.t.Fatalf("spawn listener: %v", err)
+	}
+
+	c.mu.Lock()
+	c.nodes = append(c.nodes, n)
+	c.mu.Unlock()
+
+	c.waitNodeReady(n)
 
 	return n
 }
