@@ -8,7 +8,7 @@
 
 The figures below are approved as starting values. Simulations will test them with the other constants of the protocol, so each one is named and written in a single place, and no test copies its value.
 
-Not built yet. Everything here waits for network time, whose design is not approved yet. The limit on validators also waits for staked entry and exit, which gives entries and exits their waiting line.
+Not built yet. Everything here waits for network time (object dates design, section 4). The limit on validators also waits for staked entry and exit, which gives entries and exits their waiting line.
 
 ---
 
