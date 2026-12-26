@@ -580,8 +580,14 @@ func (d *DAG) AddVertex(data []byte) bool {
 	return !quarantined
 }
 
-// SubmitTx adds a transaction to be included in the next vertex.
+// SubmitTx adds a transaction to be included in the next vertex. A listener keeps
+// none: only production takes them out, so they would pile up for as long as it
+// runs.
 func (d *DAG) SubmitTx(tx []byte) {
+	if d.listenerMode {
+		return
+	}
+
 	d.roundMu.Lock()
 	d.pendingTxs = append(d.pendingTxs, tx)
 	d.roundMu.Unlock()
