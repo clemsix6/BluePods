@@ -415,6 +415,10 @@ func (d *DAG) applyPendingRemovals() []Hash {
 		)
 	}
 
+	if len(removed) > 0 {
+		d.refreshPendingShares()
+	}
+
 	return removed
 }
 

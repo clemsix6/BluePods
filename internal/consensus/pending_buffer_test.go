@@ -35,10 +35,12 @@ func buildOrphan(t *testing.T, v testValidator, round uint64, parentProducer tes
 	return buildTestVertexWithParentLinks(t, v, round, 0, []parentLink{absent})
 }
 
-// pendingRounds returns the rounds the buffer holds for the producer.
+// pendingRounds returns the rounds the buffer holds for the producer once shares are
+// applied.
 func pendingRounds(dag *DAG, producer Hash) map[uint64]bool {
 	dag.pendingMu.Lock()
 	defer dag.pendingMu.Unlock()
+	dag.settlePendingShares()
 
 	rounds := make(map[uint64]bool)
 	for _, entry := range dag.pendingVertices {
@@ -156,7 +158,7 @@ func TestPendingBuffer_ShareIsBoundedInBytes(t *testing.T) {
 		t.Fatalf("held rounds %v, want the three lowest", held)
 	}
 
-	if _, size := dag.pendingShareOf(vals[1].pubKey); size > maxPendingShareBytes {
+	if size := dag.pendingShares.bytes; size > maxPendingShareBytes {
 		t.Fatalf("share holds %d bytes, over its bound", size)
 	}
 }

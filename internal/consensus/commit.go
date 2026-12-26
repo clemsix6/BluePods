@@ -138,14 +138,14 @@ func (d *DAG) setIndexFrontier(round uint64) {
 // passive retry queue) deliver — OR immediately when the gap sits behind a buffered
 // cascade: forward gossip never re-pushes an old vertex, so a grace tick there is pure
 // catch-up latency and only a targeted fetch of the roots below the buffer can unblock
-// the cursor. The request surfaces the whole KNOWN depth of the gap in one pass
-// (missingCausalAncestry walks through the pending buffer), so a node rejoining behind a
-// deep gap backfills in a bounded number of round-trips rather than one frontier layer
-// per tick. It keeps re-requesting each stalled tick thereafter; the fetcher's in-flight
+// the cursor. What the stored ancestry lacks is named under the commit loop's own share of the
+// buffer, which holds the whole KNOWN depth of the gap, so the roots are asked for in one
+// pass and a node rejoining behind a deep gap backfills in a bounded number of
+// round-trips rather than one frontier layer per tick. It keeps re-requesting each stalled tick thereafter; the fetcher's in-flight
 // dedup bounds that to one outstanding request per hash, so it is a retry, not a storm.
 // Runs under commitMu.
 func (d *DAG) onCausalStall(anchor Hash) {
-	missing, behindBacklog := d.missingCausalAncestry(anchor)
+	behindBacklog := d.nameForCommit(d.store.missingAncestors(anchor))
 
 	if d.stallAnchor != anchor {
 		d.stallAnchor = anchor
@@ -155,7 +155,7 @@ func (d *DAG) onCausalStall(anchor Hash) {
 	}
 
 	if d.stallTicks >= 2 || behindBacklog {
-		d.fetchMissing(missing)
+		d.fetchMissing(d.pendingMissingParents())
 	}
 }
 
@@ -214,8 +214,8 @@ func (d *DAG) clearStall() {
 // PENDING buffer (their ancestor was cut mid-broadcast and gossip never re-pushes
 // an old vertex), the walk finds nothing while the node's visible frontier thins
 // below quorum and the cursor wedges. The pending buffer knows exactly which parents
-// it is blocked on, so those are fetched too; any peer that stored the vertex can
-// serve it. Runs under commitMu.
+// it is blocked on, so what the walk finds is named there and both are asked for
+// together; any peer that stored the vertex can serve it. Runs under commitMu.
 func (d *DAG) requestMissingFrontier(round uint64) {
 	if d.vertexFetcher == nil {
 		return
@@ -224,13 +224,8 @@ func (d *DAG) requestMissingFrontier(round uint64) {
 	// TODO: the frontier walk re-runs over the whole forward frontier on every stalled
 	// tick with no backoff (the tracked I6 delivery-gap / BFS-cost follow-up); bound
 	// the re-walk cost once the fetch protocol grows a backoff.
-	missing := d.store.missingFrontierAbove(round)
-	missing = append(missing, d.pendingMissingParents()...)
-	if len(missing) == 0 {
-		return
-	}
-
-	d.vertexFetcher.FetchVertices(missing)
+	d.nameForCommit(d.store.missingFrontierAbove(round))
+	d.fetchMissing(d.pendingMissingParents())
 }
 
 // requestDeepGapRange asks peers for the whole span of vertices between the commit
@@ -256,22 +251,22 @@ func (d *DAG) requestDeepGapRange(cursor uint64) {
 }
 
 // requestMissingAncestors hands the anchor's absent causal ancestry to the vertex
-// fetcher in one pass. It walks the anchor's history through the store AND the pending
-// buffer (missingCausalAncestry), so the whole known depth is requested at once rather
+// fetcher in one pass. It names what the stored history lacks and lets the pending buffer
+// work out the roots of the gap, so the whole known depth is requested at once rather
 // than a single frontier layer, and vertices already buffered are never re-requested.
 // The fetcher is asynchronous, so this returns without blocking the commit loop on
 // network I/O; a fetched root re-enters through AddVertex, its cascade flushes the
 // pending buffer, and the completed batch is picked up on a later tick. Runs under
 // commitMu.
 func (d *DAG) requestMissingAncestors(anchor Hash) {
-	missing, _ := d.missingCausalAncestry(anchor)
-	d.fetchMissing(missing)
+	d.nameForCommit(d.store.missingAncestors(anchor))
+	d.fetchMissing(d.pendingMissingParents())
 }
 
 // fetchMissing hands a set of absent hashes to the vertex fetcher. It is a no-op when
 // no fetcher is wired (nil-safe) or nothing is missing, centralizing both guards for
 // the causal-stall recovery path. Each hash rides its own bounded request message, so
-// the walk's breadth is fetched in parallel with no per-message size limit to chunk.
+// the requests' breadth is fetched in parallel with no per-message size limit to chunk.
 // Runs under commitMu.
 func (d *DAG) fetchMissing(hashes []Hash) {
 	if d.vertexFetcher == nil || len(hashes) == 0 {
@@ -1586,6 +1581,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 	// through an earlier optimistic self-add) not at all — a redundant retry on a
 	// node that already knew the producer is harmless, so no symmetry is required.
 	if isNew {
+		d.refreshPendingShares()
 		go d.processPendingVertices()
 	}
 

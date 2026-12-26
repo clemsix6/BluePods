@@ -91,7 +91,8 @@ type DAG struct {
 
 	// Pending vertices buffer for out-of-order arrival
 	pendingMu       sync.Mutex
-	pendingVertices map[Hash]pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
+	pendingShares   pendingShares          // pendingShares records who names the waiting vertices and bounds what each producer holds
+	pendingVertices map[Hash]*pendingEntry // pendingVertices holds verified vertices waiting for a parent or for their producer to register
 
 	// Mode flags
 	listenerMode   bool   // listenerMode disables vertex production
@@ -418,7 +419,7 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 		privKey:             privKey,
 		pubKey:              pubKey,
 		committed:           make(chan CommittedTx, channelBuffer),
-		pendingVertices:     make(map[Hash]pendingEntry),
+		pendingVertices:     make(map[Hash]*pendingEntry),
 		pendingRemovals:     make(map[Hash]bool),
 		epochFees:           make(map[uint64]uint64),
 		epochRoundsProduced: make(map[uint64]map[Hash]uint64),
@@ -534,6 +535,8 @@ func (d *DAG) AddVertex(data []byte) bool {
 		events.VertexReceived(hash, producer, round)
 	}
 
+	d.forgetStoredVertex(hash, round)
+
 	// A quarantined vertex counts everywhere a vertex counts: it was signed, its
 	// producer is accountable for it, and every node that could not disprove it
 	// holds it as an ordinary vertex. Making the round cursor, the round's
@@ -638,7 +641,9 @@ func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
 // Used for self-registration to allow immediate vertex production.
 // Also triggers transition if this addition reaches minValidators threshold.
 func (d *DAG) AddValidator(pubkey Hash, quicAddr string, blsPubkey [48]byte) {
-	d.validators.Add(pubkey, quicAddr, blsPubkey)
+	if d.validators.Add(pubkey, quicAddr, blsPubkey) {
+		d.refreshPendingShares()
+	}
 
 	// Fire transition when the threshold is reached (same logic as handleRegisterValidator).
 	// For synced nodes, the self-add may be what pushes the count to minValidators.

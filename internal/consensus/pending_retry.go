@@ -32,7 +32,7 @@ func (d *DAG) tryProcessPending() int {
 // retryPending validates one buffered vertex again and stores it when nothing blocks
 // it any more. Its identity and signature are not checked again: they were proven
 // before it was buffered. Returns true if the vertex was stored.
-func (d *DAG) retryPending(entry pendingEntry) bool {
+func (d *DAG) retryPending(entry *pendingEntry) bool {
 	vertex := types.GetRootAsVertex(entry.data, 0)
 
 	err := d.validateSignedVertex(vertex)
@@ -52,14 +52,14 @@ func (d *DAG) retryPending(entry pendingEntry) bool {
 	}
 
 	stored := d.storePending(vertex, entry, quarantined)
-	d.removePendingVertex(entry.hash)
+	d.forgetStoredVertex(entry.hash, entry.round)
 
 	return stored
 }
 
 // storePending adds a validated pending vertex to the store. Returns false if the
 // vertex was already there.
-func (d *DAG) storePending(vertex *types.Vertex, entry pendingEntry, quarantined bool) bool {
+func (d *DAG) storePending(vertex *types.Vertex, entry *pendingEntry, quarantined bool) bool {
 	// Same mark-before-vertex ordering as AddVertex, and for the same reason:
 	// both writes are pebble.NoSync, so the vq/ mark must be durable-ordered
 	// ahead of the vertex, not after it. A WAL truncation here can only leave
@@ -85,9 +85,9 @@ func (d *DAG) storePending(vertex *types.Vertex, entry pendingEntry, quarantined
 
 // snapshotPendingSorted returns a copy of pending vertices sorted by round.
 // Lower rounds are processed first so parents are resolved before children.
-func (d *DAG) snapshotPendingSorted() []pendingEntry {
+func (d *DAG) snapshotPendingSorted() []*pendingEntry {
 	d.pendingMu.Lock()
-	entries := make([]pendingEntry, 0, len(d.pendingVertices))
+	entries := make([]*pendingEntry, 0, len(d.pendingVertices))
 
 	for _, entry := range d.pendingVertices {
 		entries = append(entries, entry)
