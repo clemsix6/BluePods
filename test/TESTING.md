@@ -71,12 +71,14 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioFullDisk` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -151,6 +153,10 @@ Node verbs, used on `c.Node(i)` or through the cluster:
   nothing. This is the node's real recovery path, and what the harness tests.
 - `cluster.Spawn()`: starts a brand-new node that must register and sync,
   returning once it reports `sync.completed`.
+- `cluster.SpawnListener()`: starts a brand-new node with `--listener`, returning
+  once it reports `node.ready`. It joins and resumes like any other node, commits
+  the same log and answers the same requests, but never registers and never
+  produces a vertex. It counts among the nodes the teardown invariants compare.
 
 A node **syncs only when it holds nothing of its own**, and that is the join
 the **verified path** governs. The node binary refuses to sync without a trust
@@ -249,7 +255,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Node(i) *Node` / `Nodes() []*Node` / `Alive() []*Node` | Access started nodes |
 | `(*Cluster) Client(i) *client.Client` | Client connected to node `i`, the same code a real client runs |
 | `(*Cluster) SystemPod() [32]byte` | System pod ID every client in the cluster is configured with |
-| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
+| `(*Cluster) Kill(i)` / `Restart(i)` / `Spawn() *Node` / `SpawnListener() *Node` / `SpawnWithCheckpoint(checkpoint string) *Node` | Node lifecycle |
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
@@ -343,7 +349,13 @@ must be called out in the commit that does it.
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
 `duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
-`delete_has_children`, `malformed_shape`, `malformed_args`, `bls_pop_invalid`.
+`delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
+`bls_pop_invalid`, `stake_rejected`.
+
+`stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
+`undelegate` the protocol refused, for want of funds or of a known validator for
+instance. Moving stake is all such a transaction does, so it fails whole: no
+stake event is emitted, no object version advances, and only the fee is taken.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
@@ -366,11 +378,18 @@ wrapper, so nothing is charged and the hash is not recorded: the same transactio
 can commit later under an honest wrapper, and a journal then holds two
 `tx.committed` events for it.
 
+`delete_not_global` is the verdict on a pod call that declares an object deleted
+while only some nodes would execute it: it names a replicated object as mutable and
+creates none. The deletion stands only if the pod succeeds, and the nodes that do not
+execute could not tell. `tx.executed` therefore precedes the `state.object.deleted`
+of a pod call.
+
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, an operation list past its bound, or references
-that are too many, malformed, repeated, or that give both an ID and a domain name.
-It is reached before any signature is checked. Client
+`created_objects_replication`, an operation list past its bound, references that
+are too many, malformed, repeated, or that give both an ID and a domain name, or a
+sender or sponsor that is a small-order key, under which anyone can forge a
+signature. It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.

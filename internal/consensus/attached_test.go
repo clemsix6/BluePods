@@ -131,9 +131,16 @@ func TestAttachedObjects_BadWrapperRefusedEverywhere(t *testing.T) {
 				}
 				f.requireUntouched(t, rig, holds)
 
+				// A stake operation names its coin alone, so an honest wrapper only gets
+				// the bond as far as that rule.
+				want := FailNone
+				if spec.fn == "bond" {
+					want = FailStake
+				}
+
 				spec.objects, spec.proofs = tc.honest, nil
-				if verdict := rig.commit(t, rig.sign(spec)); !verdict.Success {
-					t.Fatalf("holder=%v: the honest wrapper of the same transaction is refused: %+v", holds, verdict)
+				if verdict := rig.commit(t, rig.sign(spec)); verdict.Reason != want {
+					t.Fatalf("holder=%v: the honest wrapper of the same transaction gets %+v, want %v", holds, verdict, want)
 				}
 			}
 		})

@@ -67,6 +67,7 @@ func newReplayNode(t *testing.T, snapshot []byte) *replayNode {
 	st.SetOnObjectCreated(dag.TrackObject)
 	st.SetStorageFees(params.StorageFee, params.IndexEntryFee, params.StorageRefundBPS, 1)
 	st.SetValidatorCount(validators.Len)
+	st.SetInstructionsPerGas(params.InstructionsPerGas)
 
 	return &replayNode{dag: dag, st: st, pod: pod}
 }
@@ -120,6 +121,7 @@ func (n *replayNode) fund(id, owner [32]byte, balance uint64) {
 	types.ObjectAddVersion(builder, 1)
 	types.ObjectAddOwner(builder, ownerVec)
 	types.ObjectAddContent(builder, contentVec)
+	types.ObjectAddKind(builder, types.ObjectKindCoin)
 	builder.Finish(types.ObjectEnd(builder))
 
 	n.st.SetObject(builder.FinishedBytes())

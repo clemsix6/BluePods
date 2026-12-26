@@ -1,12 +1,13 @@
 use pod_sdk::{
-    borsh::BorshSerialize, Context, ExecuteResult, UpdatedObject, ObjectMeta,
-    ERR_INVALID_ARGS, ERR_MISSING_OBJECT,
+    borsh::BorshSerialize, Context, ExecuteResult, ObjectKind, ObjectMeta, UpdatedObject,
+    ERR_INVALID_ARGS, ERR_MISSING_OBJECT, ERR_WRONG_KIND,
 };
 
 use super::Args;
 use crate::objects::Object;
 
-/// Overwrites the content of a replicated object.
+/// Overwrites the content of a plain object. A coin or a stake position is refused:
+/// its content is value, which no caller gets to write.
 /// Keeps the object metadata (owner, replication) unchanged and only replaces
 /// the stored content bytes. The protocol auto-increments the version when the
 /// updated object is applied.
@@ -33,6 +34,10 @@ pub fn execute(ctx: &Context) -> ExecuteResult {
         Some(m) => m,
         None => return ExecuteResult::err(ERR_MISSING_OBJECT),
     };
+
+    if meta.kind != ObjectKind::Object {
+        return ExecuteResult::err(ERR_WRONG_KIND);
+    }
 
     // Replace the content with the new bytes from the arguments.
     let object = Object {

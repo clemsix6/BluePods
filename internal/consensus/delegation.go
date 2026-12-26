@@ -3,7 +3,6 @@ package consensus
 import (
 	"encoding/binary"
 
-	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/types"
@@ -111,21 +110,13 @@ func sumDelegations(dels []delegatorShare) uint64 {
 // 0: the position is protocol-managed, not version-tracked like a coin.
 func buildDelegationObject(delegator, validator [32]byte, amount uint64) []byte {
 	id := DelegationID(delegator, validator)
-	content := encodeDelegationContent(validator, amount)
 
-	b := flatbuffers.NewBuilder(256)
-	idVec := b.CreateByteVector(id[:])
-	ownerVec := b.CreateByteVector(delegator[:])
-	contentVec := b.CreateByteVector(content)
+	position := types.ObjectT{
+		Id:      id[:],
+		Owner:   delegator[:],
+		Content: encodeDelegationContent(validator, amount),
+		Kind:    types.ObjectKindDelegation,
+	}
 
-	types.ObjectStart(b)
-	types.ObjectAddId(b, idVec)
-	types.ObjectAddVersion(b, 0)
-	types.ObjectAddOwner(b, ownerVec)
-	types.ObjectAddReplication(b, 0)
-	types.ObjectAddContent(b, contentVec)
-	types.ObjectAddFees(b, 0)
-	b.Finish(types.ObjectEnd(b))
-
-	return b.FinishedBytes()
+	return position.Encode()
 }
