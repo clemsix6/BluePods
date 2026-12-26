@@ -570,7 +570,7 @@ func (c Committee) VerifyAttested(a Attested) error
 
 ```
 
-The submitter of `NewClientOver` (task 1.4) gathers with `GetAttested` what it refused until now, and `ErrNeedsAttestations` goes. `daemon.ReplicatedRefs` leaves out an object the node does not find, and the transaction is then sent as it is: here, an object that is not found is an error, given before anything is signed.
+The submitter of `NewClientOver` (task 1.4) gathers with `GetAttested` what it refused until now, and `ErrNeedsAttestations` goes. `daemon.ReplicatedRefs` leaves out an object the node does not find, and the transaction is then sent as it is: here, an object that is not found is an error, given before anything is sent.
 
 Errors: `ErrChanged` when an object no longer has the version the transaction names, `ErrNoQuorum`, `ErrUnknownEpoch` when the committee of that epoch is not verified, after one more question.
 
