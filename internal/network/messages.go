@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 
@@ -912,6 +913,27 @@ func DecodeGetVertexRangeResp(data []byte) (*GetVertexRangeResponse, error) {
 		copy(v, data[off:off+n])
 		resp.Vertices = append(resp.Vertices, v)
 		off += n
+	}
+
+	return resp, nil
+}
+
+// DecodeWholeVertexRangeResp decodes a vertex-range response of at most limit vertices
+// and refuses one that is not exactly what a server encodes. It is for a requester that
+// concludes something from what a peer does not hold: to it, a truncated answer read as a
+// shorter one would be an absence nobody stated.
+func DecodeWholeVertexRangeResp(data []byte, limit int) (*GetVertexRangeResponse, error) {
+	if len(data) >= 5 && uint64(binary.BigEndian.Uint32(data[1:5])) > uint64(limit) {
+		return nil, fmt.Errorf("get-vertex-range response above %d vertices", limit)
+	}
+
+	resp, err := DecodeGetVertexRangeResp(data)
+	if err != nil {
+		return nil, err
+	}
+
+	if !bytes.Equal(EncodeGetVertexRangeResp(resp), data) {
+		return nil, fmt.Errorf("truncated or malformed get-vertex-range response")
 	}
 
 	return resp, nil

@@ -71,6 +71,14 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 func buildRound0Vertex(t *testing.T, priv ed25519.PrivateKey) ([]byte, consensus.Hash) {
 	t.Helper()
 
+	return buildVertexAt(t, priv, 0, 0)
+}
+
+// buildVertexAt builds an empty vertex without parents, signed by priv for the given
+// round and epoch. It returns the serialized bytes and the vertex hash.
+func buildVertexAt(t *testing.T, priv ed25519.PrivateKey, round, epoch uint64) ([]byte, consensus.Hash) {
+	t.Helper()
+
 	var producer [32]byte
 	copy(producer[:], priv.Public().(ed25519.PublicKey))
 
@@ -98,14 +106,14 @@ func buildRound0Vertex(t *testing.T, priv ed25519.PrivateKey) ([]byte, consensus
 		if hash != nil {
 			types.VertexAddHash(b, hashVec)
 		}
-		types.VertexAddRound(b, 0)
+		types.VertexAddRound(b, round)
 		types.VertexAddProducer(b, prodVec)
 		if sig != nil {
 			types.VertexAddSignature(b, sigVec)
 		}
 		types.VertexAddParents(b, parents)
 		types.VertexAddTransactions(b, txs)
-		types.VertexAddEpoch(b, 0)
+		types.VertexAddEpoch(b, epoch)
 		if bodyHash != nil {
 			types.VertexAddBodyHash(b, bodyHashVec)
 		}

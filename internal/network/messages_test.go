@@ -514,3 +514,36 @@ func TestGetIndexAnchorRespTruncatedHeaderStopsCleanly(t *testing.T) {
 		t.Fatalf("truncated decode returned %d headers, want the clean 1-header prefix", len(out.Headers))
 	}
 }
+
+// TestDecodeWholeVertexRangeResp accepts what a server encodes, up to the limit, and
+// refuses every shorter, longer or larger answer the tolerant decoder makes do with.
+func TestDecodeWholeVertexRangeResp(t *testing.T) {
+	encode := func(vertices ...[]byte) []byte {
+		return EncodeGetVertexRangeResp(&GetVertexRangeResponse{Vertices: vertices})
+	}
+	two := encode([]byte("vertex-a"), []byte("vertex-b"))
+
+	for want, data := range map[int][]byte{0: encode(), 2: two} {
+		if got, err := DecodeWholeVertexRangeResp(data, 2); err != nil || len(got.Vertices) != want {
+			t.Errorf("%d vertices: %v, %v", want, got, err)
+		}
+	}
+
+	for size := range two {
+		if _, err := DecodeWholeVertexRangeResp(two[:size], 2); err == nil {
+			t.Errorf("accepted the first %d bytes of %d", size, len(two))
+		}
+	}
+
+	refused := map[string][]byte{
+		"one vertex too many": encode(nil, nil, nil),
+		"bytes left over":     append(bytes.Clone(two), 0),
+		"more announced":      {MsgTagGetVertexRangeResp, 0, 0, 0, 1},
+		"another message":     {MsgTagGetVertexResp, 0, 0, 0, 0},
+	}
+	for name, data := range refused {
+		if _, err := DecodeWholeVertexRangeResp(data, 2); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

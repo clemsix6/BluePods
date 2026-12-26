@@ -86,12 +86,26 @@ func (n *Node) checkFounderKey() error {
 
 // runFound starts a founder that holds nothing from the network file. It registers
 // nothing: the file already made it a validator.
+//
+// The other founders are asked before the engine exists, so until they have answered
+// there is nothing to sign with, nothing to accept into and nothing to write: whatever
+// stops the node before then leaves the directory empty.
 func (n *Node) runFound() error {
-	n.foundConsensus()
+	n.answerHoldingNothing()
 
-	if err := n.enterMesh(); err != nil {
-		return err
+	if err := n.network.Start(); err != nil {
+		return fmt.Errorf("start network:\n%w", err)
 	}
+
+	if err := n.askOtherFounders(foundingLimits); err != nil {
+		return fmt.Errorf("start from the network file:\n%w", err)
+	}
+
+	n.foundConsensus()
+	n.setupMessageHandlers()
+	n.setupRequestHandlers()
+	n.connectToExistingValidators()
+	n.startSnapshots()
 
 	logger.Info("started from the network file", "network", n.cfg.Network.Name, "founders", len(n.cfg.Network.Founders))
 	events.NodeReady(n.dag.LastCommittedRound())
