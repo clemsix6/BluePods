@@ -139,9 +139,11 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 - `validationReason` returns `not_canonical` for a vertex in another form.
 - The verifier of untrusted bytes at the top of `AddVertex` comes from `main` or from its branch; this task runs after it and does not repeat its bounds.
 
-- [ ] **Test:** the padded-vertex reproduction (appended bytes); a gap slipped between two fields; the genuine vertex accepted after its padded copy; a stranger's forgery with a full-size body triggers no rebuild (count calls through a test hook, not time); every kind of transaction the client can send goes through production and is accepted by a second DAG, including empty vectors, absent optional fields and an attested transaction; two valid signatures over one identity are both accepted forms and store one vertex.
-- [ ] **Run, expect FAIL → implement → PASS**, then the full package.
-- [ ] **Commit:** `A vertex is accepted only in the form its producer writes`. Body: `[!]` a relay could swell another validator's vertex to the network's message limit; `[+]` rejection reason `not_canonical`.
+- [x] **Test:** the padded-vertex reproduction (appended bytes); a gap slipped between two fields; the genuine vertex accepted after its padded copy; a stranger's forgery with a full-size body triggers no rebuild (count calls through a test hook, not time); every kind of transaction the client can send goes through production and is accepted by a second DAG, including empty vectors, absent optional fields and an attested transaction; two valid signatures over one identity are both accepted forms and store one vertex.
+- [x] **Run, expect FAIL → implement → PASS**, then the full package.
+- [x] **Commit:** `A vertex is accepted only in the form its producer writes`. Body: `[!]` a relay could swell another validator's vertex to the network's message limit; `[+]` rejection reason `not_canonical`.
+
+**As built:** the reasons come from `classifyRejection`. `signVertex` and `canonicalVertex` share `sealVertex`, so production and the check cannot drift; `buildSignedVertex` is gone and the test fixtures sign through `signVertex`. `validateSignature` takes the received bytes and ends with `validateBody`. This branch was written without the verifier of untrusted bytes: until it is merged, a crafted length inside a signed vertex can still make the body check slow. Nodes with and without this change refuse each other's vertices.
 
 ### Task 1.6: A vertex names a bounded number of parents (§3.6)
 
@@ -153,9 +155,11 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 - `collectParents` returns at most that many, in this order (§3.4): the node's own previous vertex, one vertex per holder of the previous round's committee as the snapshot gives it (never the live set), one per other registered validator, one per unknown producer, then further vertices of producers already cited. The order only matters past the limit; under it, the returned list is the one of today.
 - `validationReason` returns `too_many_parents` for the refusal.
 
-- [ ] **Test:** at the limit stored, one over refused and never buffered; a known producer's flood of double signatures in one round, above the limit: the vertex produced next is under it, is admissible, and cites every holder; strangers' vertices above the limit never push out a holder, nor a registered validator that is not a holder yet; under the limit the list and its order are unchanged. Set the limit through an unexported field or variable if building that many vertices makes the test slow, and keep one test on the real constant.
-- [ ] **Run, expect FAIL → implement → PASS**, then the full package.
-- [ ] **Commit:** `A vertex names a bounded number of parents`. Body: `[!]` one validator could make every node store as many foreign vertices as it cited; `[+]` rejection reason `too_many_parents`.
+- [x] **Test:** at the limit stored, one over refused and never buffered; a known producer's flood of double signatures in one round, above the limit: the vertex produced next is under it, is admissible, and cites every holder; strangers' vertices above the limit never push out a holder, nor a registered validator that is not a holder yet; under the limit the list and its order are unchanged. Set the limit through an unexported field or variable if building that many vertices makes the test slow, and keep one test on the real constant.
+- [x] **Run, expect FAIL → implement → PASS**, then the full package.
+- [x] **Commit:** `A vertex names a bounded number of parents`. Body: `[!]` one validator could make every node store as many foreign vertices as it cited; `[+]` rejection reason `too_many_parents`.
+
+**As built:** the limit is checked before the producer, so an oversized vertex of a stranger is refused too and never waits. `chooseParents` takes the limit as a parameter, which is how the tests lower it; one production test uses the real constant.
 
 ### Task 1.7: A snapshot covers every undecided round (§3.6)
 
@@ -175,9 +179,11 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **Produces:** `func (d *DAG) quorumFrontier(from uint64) uint64`, the first round at or above `from` whose stored producers lack the stake quorum under its weights; an unresolved snapshot counts as lacking. Tasks 2.4, 4.3 and 4.5 reuse it. The range starts at `quorumFrontier(commit cursor)`, that round included, and spans at most the number of rounds one response can carry for the current committee, one round at least. The highest pending round still triggers it, and no longer sizes it. The response size is a constant of the consensus package that `cmd/node/vertexfetch.go` reads, so the two cannot drift.
 
-- [ ] **Test:** through a fake fetcher that answers like the node's (lowest rounds first, at most one chunk): a node 60 rounds behind with a committee whose three undecided rounds fill a chunk catches up while the network advances (record that the base does not); the same with a small committee; an announced round near the top of the range changes no request; a gap that starts inside a partly received round; a late founder that lacks round 0 itself.
-- [ ] **Run, expect FAIL → implement → PASS**, then the full package.
-- [ ] **Commit:** `A lagging node asks for the rounds it lacks`. Body: `[!]` past some committee size a node far behind received the same known vertices at every request.
+- [x] **Test:** through a fake fetcher that answers like the node's (lowest rounds first, at most one chunk): a node 60 rounds behind with a committee whose three undecided rounds fill a chunk catches up while the network advances (record that the base does not); the same with a small committee; an announced round near the top of the range changes no request; a gap that starts inside a partly received round; a late founder that lacks round 0 itself.
+- [x] **Run, expect FAIL → implement → PASS**, then the full package.
+- [x] **Commit:** `A lagging node asks for the rounds it lacks`. Body: `[!]` past some committee size a node far behind received the same known vertices at every request.
+
+**As built:** `quorum_frontier.go` holds `quorumFrontier` and `holdsStakeQuorum`; `deep_gap.go` holds the request and `MaxRangeVertices`, exported for `cmd/node/vertexfetch.go`. No request is made when the frontier is above the highest buffered round. A response is bounded by a number of vertices and not by bytes, so a range of heavy vertices can still exceed the network's message limit; that bound belongs to the session that serves the requests.
 
 ### Task 1.9: Integration — the whole ingress together
 
