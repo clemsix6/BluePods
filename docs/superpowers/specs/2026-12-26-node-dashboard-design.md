@@ -108,12 +108,13 @@ Any page open in the owner's browser can send requests to `127.0.0.1`. This is w
 - **What the network says is hostile.** Names, objects and addresses come from strangers and are shown on a page that can act. They are only ever inserted as text. The page also carries a content policy: scripts, the worker, WebAssembly, images and connections from its own address only, and nothing written inside the page can run.
 - **What is left.** A site can still guess, from the time a refusal takes, that something listens on this port. An extension the owner allowed to act on every page can use this one while it is open. So can another account of the owner's own computer that takes the port there when a tunnel drops, if the owner then reloads the page. And every account of a machine can read the arguments of the programs that run: a link handed to a command that opens it, rather than pasted, can be used by someone else first. The page then says that the code was already used. Section 6 says what that is worth.
 
-**Tried** in Chrome, Firefox, Safari and an iOS 27.0 simulator, with throwaway doors. The last three were also tried on Linux, in Chrome and Firefox:
+**Tried** in Chrome, Firefox, Safari and an iOS 27.0 simulator, with throwaway doors. The three that follow the first were also tried on Linux, in Chrome and Firefox:
 
 - **A hostile page, served from another address.** Without the protections, it learned that a node was there, by an image and by a script, and could frame the page. With them, all eight attempts were refused.
 - **The way in, and signed requests.** They work under a name in `.localhost`, and a signature costs less than 20 ms. Refused: a code used twice, a request without a signature, with another body, path or key, with a number already used, or a minute old. The page's key could not be read back.
 - **A program that takes the port.** It used the page's key and left its worker, in the four browsers. What it had recorded was refused by the node that came back. Under the old name, its worker read the next link. Under the new one, it was never called.
 - **A restart that keeps the port:** four in a row on each system, no request lost, and another program that tried without pause to take the port, tens of thousands of times, never could.
+- **The tunnel,** on Linux with OpenSSH 10.2: with one of the two addresses already taken, a command that names neither goes on with the other, and says nothing when it is `::1` that is taken. The command above stops.
 
 A public website, an extension and Windows were not tried.
 
