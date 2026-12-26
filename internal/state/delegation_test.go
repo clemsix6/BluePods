@@ -101,3 +101,22 @@ func TestDelegationsFor_Empty(t *testing.T) {
 		t.Fatalf("DelegationsFor on no-positions store = %d, want 0", len(entries))
 	}
 }
+
+// TestDelegationsForWhateverTheObjectID stores positions whose IDs begin like
+// the storage keys of other data. An ID is a hash its creator can pick by
+// retrying, and a position left out would lose its share of the rewards.
+func TestDelegationsForWhateverTheObjectID(t *testing.T) {
+	s := New(newTestStorage(t), nil)
+	validator := [32]byte{0xAA}
+
+	prefixes := []string{"v:", "r:", "m:", "t:", "d:", "c:", "o:", "vc/", "vq/", "fault/", "objsig:"}
+	for i, prefix := range prefixes {
+		var id [32]byte
+		copy(id[:], prefix)
+		s.SetObject(buildPositionObject(id, [32]byte{byte(i + 1)}, validator, 10))
+	}
+
+	if entries := s.DelegationsFor(validator); len(entries) != len(prefixes) {
+		t.Errorf("found %d positions, want %d", len(entries), len(prefixes))
+	}
+}

@@ -217,6 +217,7 @@ type DAG struct {
 	// supply invariant.
 	thermostat        thermostatParams // thermostat holds the issuance control loop parameters (zero = off)
 	issuanceRateMicro uint64           // issuanceRateMicro is the current per-epoch issuance rate in millionths
+	startDeferred     bool             // startDeferred leaves the background loops to an explicit Start
 
 	// Lifecycle
 	stop chan struct{}
@@ -290,7 +291,12 @@ func WithVotingCapMille(capMille uint64) Option {
 func WithThermostat(p thermostatParams) Option {
 	return func(d *DAG) {
 		d.thermostat = p
-		d.issuanceRateMicro = p.GenesisRateMicro
+
+		// A restart resumes from the rate persisted with its cursor: the control
+		// loop steps from the previous value, which nothing else can give back.
+		if _, restored := d.store.loadMetaUint64(issuanceRateKey); !restored {
+			d.issuanceRateMicro = p.GenesisRateMicro
+		}
 	}
 }
 
@@ -402,6 +408,17 @@ func WithFeeParams(params *FeeParams) Option {
 	}
 }
 
+// WithDeferredStart leaves the background loops to an explicit Start, for a
+// caller that still has setters to call on the DAG New returns. A node restarting
+// has undecided rounds on disk: loops running before the fee system, the holders
+// and the callbacks are wired would commit those rounds without them, and reach a
+// state no other node holds.
+func WithDeferredStart() Option {
+	return func(d *DAG) {
+		d.startDeferred = true
+	}
+}
+
 // New creates a DAG with the given parameters.
 // Options are applied before starting the background goroutines.
 func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster, systemPod Hash, epoch uint64, privKey ed25519.PrivateKey, executor Executor, opts ...Option) *DAG {
@@ -459,11 +476,20 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 	// below read the index and one of them writes it.
 	d.backfillIndex()
 
+	if !d.startDeferred {
+		d.Start()
+	}
+
+	return d
+}
+
+// Start launches the background loops, the ones that decide rounds and keep the
+// node producing. New already does it unless WithDeferredStart was given; the
+// caller then calls Start once, when nothing is left to wire.
+func (d *DAG) Start() {
 	d.wg.Add(2)
 	go d.commitLoop()
 	go d.livenessLoop()
-
-	return d
 }
 
 // AddVertex validates and adds a vertex received from the network.
@@ -849,7 +875,7 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 	}
 
 	// Under commitMu, like SeedGenesisValidator below and for the same reason:
-	// the commit loop is already running by the time genesis is seeded, and
+	// the commit loop may already be running by the time genesis is seeded, and
 	// TrackObject feeds the index trees — which the loop reads whenever it
 	// records a committed frontier. Every other writer of those trees is the
 	// commit path itself, so this lock is what keeps the genesis seed from
@@ -890,7 +916,7 @@ func (d *DAG) SeedGenesisValidator(is genesis.InitialState) {
 		d.validators.SetRewardCoin(is.Pubkey, is.CoinID)
 	}
 
-	// Under commitMu because the commit loop is already running.
+	// Under commitMu because the commit loop may already be running.
 	d.commitMu.Lock()
 	d.recordCommittedMember(is.Pubkey, d.lastCommitted)
 	d.commitMu.Unlock()
