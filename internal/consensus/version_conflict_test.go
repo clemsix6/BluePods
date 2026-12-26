@@ -65,24 +65,37 @@ func TestVersionConflict_PaysItsFee(t *testing.T) {
 
 // TestVersionConflict_PriceIgnoresTheWrapper wraps one stale transaction in every way
 // a stranger could, on a node that holds the object and on another. The sender signed
-// none of that, so it must not move what they pay.
+// none of that, so it must not move what they pay. A wrapper with more copies than the
+// transaction has references is refused for free, and the genuine one still pays after it.
 func TestVersionConflict_PriceIgnoresTheWrapper(t *testing.T) {
 	key, owner := newAccount(t)
 	f := newAttachedFixture(owner)
 
-	wrappers := map[string][][]byte{
-		"genuine copy":         {f.body},
-		"no copy":              nil,
-		"unnamed object added": {f.body, f.otherBody},
-		"copy sent twice":      {f.body, f.body},
+	wrappers := map[string]struct {
+		objects  [][]byte // objects are the copies attached to the transaction
+		overfull bool     // overfull marks more copies than the transaction has references
+	}{
+		"genuine copy":         {objects: [][]byte{f.body}},
+		"no copy":              {},
+		"another object":       {objects: [][]byte{f.otherBody}},
+		"unnamed object added": {objects: [][]byte{f.body, f.otherBody}, overfull: true},
+		"copy sent twice":      {objects: [][]byte{f.body, f.body}, overfull: true},
 	}
 
-	for name, objects := range wrappers {
+	for name, wrapper := range wrappers {
 		for _, holds := range []bool{true, false} {
 			rig := f.rig(t, holds)
 			rig.dag.TrackObject(f.target, 2, 3, 0, keyRootKind, owner)
 
-			verdict := rig.commit(t, rig.sign(rigTx{key: key, fn: "nothing", gasCoin: f.gas[:], mutable: refAt(f.target, 1), objects: objects}))
+			call := rigTx{key: key, fn: "nothing", gasCoin: f.gas[:], mutable: refAt(f.target, 1), objects: wrapper.objects, terms: genesis.NewTerms(0)}
+			if wrapper.overfull {
+				if verdict := rig.commit(t, rig.sign(call)); verdict.Reason != FailAuth || rigBalance(t, rig, f.gas) != 500_000 {
+					t.Fatalf("%s, holder=%v: want a free refusal, got %+v and %d left", name, holds, verdict, rigBalance(t, rig, f.gas))
+				}
+				call.objects = [][]byte{f.body}
+			}
+
+			verdict := rig.commit(t, rig.sign(call))
 			if verdict.Reason != FailVersion {
 				t.Fatalf("%s, holder=%v: want a version conflict, got %+v", name, holds, verdict)
 			}
