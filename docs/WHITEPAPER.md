@@ -347,6 +347,7 @@ The output is also checked against what the transaction declared, on every node 
 
 - The output must be readable to its end, and its logs no larger than the output itself. The bytes come from the pod, so a malformed output is refused like any other failure.
 - An updated object must be referenced by ID in MutableRefs and appear once. The protocol takes only its content from the pod and carries every other field over from the current object.
+- A created or updated object holds at most 4,096 bytes of content, the size the flat storage fee is priced for.
 - An object never changes kind, and a pod neither creates nor changes a stake position.
 - Only the system pod may create a coin.
 - A created object has exactly the replication the header declared for it, which is what its storage deposit was computed from.
@@ -409,6 +410,8 @@ If you have written Solidity or Move, the model will feel familiar: a function r
 ### Gas metering
 
 Gas metering is implemented through WASM instrumentation: a separate tool (`wasm-gas`) injects calls to the `gas()` host function into the pod's bytecode before deployment. This ensures metering is transparent to the developer and cannot be bypassed.
+
+Every instruction counts for one. An instruction that moves, fills or allocates memory does as much work as it is asked to, so it counts for one more per 32 bytes, and so do the host functions that copy the input into the pod and the output out of it. The rest is bounded rather than priced: a pod holds at most 16 MB of memory and returns at most 1 MB, and going past either fails the call.
 
 One unit of gas buys `instructions_per_gas` WASM instructions, and a transaction declares its budget in `max_gas`. That budget is what the sender pays for and all the pod can consume: past it, execution is immediately aborted and the transaction reverts like any other failed call. The declaration itself is bounded, by `min_gas` below and `max_gas_cap` above, for the fee-exempt validator registrations too. A transaction declaring anything else is refused before execution. Both the unit and the bounds are protocol parameters (Section 9), because every node has to stop a pod at the same instruction. Fees are deducted regardless of the outcome. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
 

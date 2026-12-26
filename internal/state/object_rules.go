@@ -7,6 +7,38 @@ import (
 	"BluePods/internal/types"
 )
 
+// validateContentSizes checks that no object a pod creates or changes holds more than
+// an object may. The deposit is the same for every size, so a larger one would be
+// stored by its holders without being paid for.
+func validateContentSizes(output *types.PodExecuteOutput) error {
+	if err := checkContentSizes(output.CreatedObjectsLength(), output.CreatedObjects); err != nil {
+		return fmt.Errorf("created object:\n%w", err)
+	}
+
+	if err := checkContentSizes(output.UpdatedObjectsLength(), output.UpdatedObjects); err != nil {
+		return fmt.Errorf("updated object:\n%w", err)
+	}
+
+	return nil
+}
+
+// checkContentSizes checks the content of every object in one of a pod output's
+// vectors.
+func checkContentSizes(count int, at func(obj *types.Object, i int) bool) error {
+	var obj types.Object
+	for i := 0; i < count; i++ {
+		if !at(&obj, i) {
+			continue
+		}
+
+		if size := obj.ContentLength(); size > types.MaxObjectContent {
+			return fmt.Errorf("object %d holds %d bytes, at most %d allowed", i, size, types.MaxObjectContent)
+		}
+	}
+
+	return nil
+}
+
 // validateCreatedKinds checks what a pod creates. Each object is replicated as the
 // transaction declared, because that is what its deposit was paid for. A plain
 // object is anyone's to create, a coin only the system pod's, and a delegation
