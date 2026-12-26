@@ -52,7 +52,6 @@ func TestCommitWedge_SilentHoldersUnblockThinBlameSplit(t *testing.T) {
 	t.Cleanup(func() { dag.Close() })
 
 	// Equal stake: capped weight 25 each, capped total 250, quorum needs 7 of 10.
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
 	const wedge = 2 // the cursor round the scan must eventually pass
@@ -267,7 +266,6 @@ func TestCommitWedge_BufferedCascadeFetchesWithheldParent(t *testing.T) {
 	t.Cleanup(func() { dag.Close() })
 
 	// Equal stake: capped weight 20 percent each, quorum needs 4 of 5.
-	setEqualStake(dag, vals, 25)
 
 	fetcher := &recordingFetcher{}
 	dag.SetVertexFetcher(fetcher)
@@ -367,7 +365,6 @@ func TestCommitWedge_LateCertifiedAnchorUnblocksUndecidedRun(t *testing.T) {
 
 	// Equal stake (quorum = 3 of 4) and a frozen genesis holder set; minValidators 0
 	// keeps the strict BFT regime from round 1, so blame is reachable in principle.
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
 	// Production races ahead of the commit cursor, as in the wedged runs.

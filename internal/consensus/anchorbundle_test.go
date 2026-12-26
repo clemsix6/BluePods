@@ -26,7 +26,6 @@ func newBundleDAG(t *testing.T) ([]testValidator, *DAG, Hash) {
 
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithIndexer(presetIndexer{mgr}))
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	root, ok := mgr.RootAt(receiverFrontier)
 	if !ok {

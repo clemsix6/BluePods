@@ -18,6 +18,9 @@ const (
 	// go live on state no stake quorum attested.
 	EvNodeStopping = "node.stopping"
 
+	// EvGenesisSeeded marks the starting state of a network written by a founder.
+	EvGenesisSeeded = "genesis.seeded"
+
 	// EvIngressTxReceived marks a submission accepted into the mempool path.
 	EvIngressTxReceived = "ingress.tx.received"
 	// EvIngressTxRejected marks a submission rejected before consensus.
@@ -132,6 +135,8 @@ var Names = []string{
 	EvNodeReady,
 	EvNodeResumed,
 	EvNodeStopping,
+
+	EvGenesisSeeded,
 
 	EvIngressTxReceived,
 	EvIngressTxRejected,

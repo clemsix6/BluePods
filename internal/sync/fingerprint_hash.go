@@ -8,8 +8,21 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/logger"
 	"BluePods/internal/state"
+	"BluePods/internal/storage"
 )
+
+// hashCommittedTxs folds in the transactions the node remembers having processed:
+// two nodes that differ here agree today and fork on the next replay.
+func hashCommittedTxs(hasher *blake3.Hasher, snap *storage.Snapshot) {
+	hashes, err := consensus.CommittedTxs(snap)
+	if err != nil {
+		logger.Error("fingerprint: read committed transactions", "error", err)
+	}
+
+	_, _ = hasher.Write(hashes)
+}
 
 // hashTrackerEntries writes the tracker entries sorted by object ID (id,
 // version, replication, fees, parent kind, parent, child count) and returns

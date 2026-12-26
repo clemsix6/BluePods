@@ -168,7 +168,7 @@ func TestRegisterValidator_SecondRegistrationNeedsTheKeyToo(t *testing.T) {
 	keyless := buildRegisterATX(t, val.pubKey, testSystemPod, "quic://val:9090", nil, nil)
 	tx := types.GetRootAsAttestedTransaction(keyless, 0).Transaction(nil)
 
-	if got := dag.handleRegisterValidator(tx, 2); got != reasonBLSPoPInvalid {
+	if got := dag.handleRegisterValidator(tx); got != reasonBLSPoPInvalid {
 		t.Fatalf("a second registration without a key: reason %q, want %q", got, reasonBLSPoPInvalid)
 	}
 

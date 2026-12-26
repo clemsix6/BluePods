@@ -25,11 +25,17 @@ import (
 //     does not come from the source being verified — standard weak
 //     subjectivity, stated rather than assumed.
 //
+//     Without that pair, the network file stands in for it: it came out of band
+//     too, and it names the committee of epoch 0 in full. It can only judge a
+//     snapshot of an epoch the founders still reach (see lastFounderEpoch).
+//
 //  2. IMPORT. The snapshot carries state (tracker, domains), the regime (the
 //     frozen holder snapshots per epoch) and vertex history. All of it is the
 //     source's claim, none of it is evidence yet.
 //
-//  3. JUDGE AUTHENTICATION (trustedJudge). The joiner rebuilds the checkpointed
+//  3. JUDGE AUTHENTICATION (trustedJudge). The founders of the file need none:
+//     they judge as the file gives them, whatever committee the snapshot claims
+//     for any epoch. With a checkpoint, the joiner rebuilds the checkpointed
 //     epoch's validator tree from the holder snapshot it just imported and
 //     requires its root to equal the checkpoint's. The leaf hashes pubkey,
 //     capped stake, BLS key and jail status, so equality means the imported
@@ -108,17 +114,23 @@ const (
 	// this gate: the node had state but no proof, and refused to serve it.
 	reasonSyncUnverified = "sync_unverified"
 
+	// lastFounderEpoch is the last epoch a snapshot may be cut in for the founders to
+	// judge it. A node holds the committee of the epoch before its own, so the network
+	// still holds epoch 0 until then. Past it the founders may all have left, and keys
+	// that no longer have anything at stake can sign any history.
+	lastFounderEpoch = 1
+
 	// checkpointSeparator splits the --trust-checkpoint value into its epoch
 	// and its hex root.
 	checkpointSeparator = ":"
 )
 
 var (
-	// errNoTrustAnchor rejects a non-genesis join that pinned nothing. The
-	// default cannot be "trust the snapshot's own validator set": that lets one
-	// source supply both the state and the judge, which is the lie this whole
-	// gate exists to catch.
-	errNoTrustAnchor = errors.New("a non-genesis join requires --trust-checkpoint <epoch>:<validator-root hex> (or --insecure-bootstrap to join unverified)")
+	// errNoTrustAnchor rejects a join that pinned nothing, on a snapshot the founders
+	// of the network file can no longer judge. The default cannot be "trust the
+	// snapshot's own validator set": that lets one source supply both the state and
+	// the judge, which is the lie this whole gate exists to catch.
+	errNoTrustAnchor = errors.New("the network has left the epochs its founders can vouch for: pass --trust-checkpoint <epoch>:<validator-root hex>, read from a node you trust")
 
 	// errCheckpointFormat rejects a malformed --trust-checkpoint value.
 	errCheckpointFormat = errors.New("malformed --trust-checkpoint")
@@ -173,27 +185,11 @@ func parseTrustCheckpoint(value string) (trustCheckpoint, error) {
 
 // verifySyncedState is the gate performSync closes a join on: it verifies the
 // chain above and, on any failure, records the refusal as node.stopping with
-// the "sync_unverified" reason before handing the error back. minFrontier is
-// the committed frontier the rebuilt state describes.
-//
-// THE ONE RULE, enforced at all three sites that know both flags
-// (parseFlags' validateTrustAnchor, the harness's buildArgs, and here): the
-// checkpoint wins whenever both are set. parseFlags refuses the combination
-// outright (an operator who typed both gets an immediate error, not a silent
-// pick); the other two sites cannot refuse — a Config built in-process
-// bypasses parseFlags entirely, and the harness only ever emits one of the
-// two flags to begin with — so both take the checkpoint path rather than the
-// hatch when a caller (by omission or otherwise) leaves InsecureBootstrap set
-// alongside a non-empty TrustCheckpoint.
-func (n *Node) verifySyncedState(minFrontier uint64) error {
-	if n.cfg.TrustCheckpoint == "" && n.cfg.InsecureBootstrap {
-		logger.Warn("INSECURE BOOTSTRAP: joining WITHOUT a trusted checkpoint",
-			"consequence", "the bootstrap supplies both this node's state and the validator set that judges it; nothing here proves the state is the network's")
-
-		return nil
-	}
-
-	if err := n.verifyJoin(minFrontier, anchorQuorumTimeout); err != nil {
+// the "sync_unverified" reason before handing the error back. epoch is the one the
+// snapshot was cut in, and minFrontier the committed frontier the rebuilt state
+// describes.
+func (n *Node) verifySyncedState(epoch, minFrontier uint64) error {
+	if err := n.verifyJoin(epoch, minFrontier, anchorQuorumTimeout); err != nil {
 		logger.Error("refusing to go live on unverified state", "error", err)
 		events.NodeStopping(reasonSyncUnverified)
 
@@ -203,26 +199,41 @@ func (n *Node) verifySyncedState(minFrontier uint64) error {
 	return nil
 }
 
-// verifyJoin runs links 3 and 5 of the chain: authenticate the judge against
-// the pinned checkpoint, then require that judge's stake quorum to attest this
-// node's own recomputed root at a frontier at or above minFrontier. It is
-// separated from verifySyncedState so tests drive it with their own bound.
-func (n *Node) verifyJoin(minFrontier uint64, timeout time.Duration) error {
-	if n.cfg.TrustCheckpoint == "" {
-		return errNoTrustAnchor
-	}
-
-	cp, err := parseTrustCheckpoint(n.cfg.TrustCheckpoint)
-	if err != nil {
-		return err
-	}
-
-	judge, err := n.trustedJudge(cp)
+// verifyJoin runs links 3 and 5 of the chain: settle who judges the join, then
+// require that judge's stake quorum to attest this node's own recomputed root at a
+// frontier at or above minFrontier. It is separated from verifySyncedState so tests
+// drive it with their own bound.
+func (n *Node) verifyJoin(epoch, minFrontier uint64, timeout time.Duration) error {
+	judge, err := n.joinJudge(epoch)
 	if err != nil {
 		return err
 	}
 
 	return n.awaitAnchorQuorum(judge, minFrontier, timeout)
+}
+
+// joinJudge returns the validators whose stake quorum must attest the joined state:
+// the committee the checkpoint pins, or the founders when no checkpoint was given.
+//
+// snapshotEpoch is the epoch the snapshot was cut in, never the one the node is in: the
+// replay may have crossed a boundary since, on a join that was allowed when it began.
+// The founders come from the file for the same reason, since the node may already have
+// let the committee of epoch 0 go.
+func (n *Node) joinJudge(snapshotEpoch uint64) (*consensus.ValidatorSet, error) {
+	if n.cfg.TrustCheckpoint != "" {
+		cp, err := parseTrustCheckpoint(n.cfg.TrustCheckpoint)
+		if err != nil {
+			return nil, err
+		}
+
+		return n.trustedJudge(cp)
+	}
+
+	if snapshotEpoch > lastFounderEpoch {
+		return nil, fmt.Errorf("snapshot of epoch %d:\n%w", snapshotEpoch, errNoTrustAnchor)
+	}
+
+	return n.cfg.Network.Validators(), nil
 }
 
 // trustedJudge returns the validator set the checkpoint authenticates: the
@@ -275,7 +286,7 @@ func (n *Node) awaitAnchorQuorum(judge *consensus.ValidatorSet, minFrontier uint
 		if time.Now().After(deadline) {
 			frontier, root := n.idxManager.CommittedFrontier()
 
-			return fmt.Errorf("%w: rebuilt state at frontier %d roots at %x, no quorum of the %d checkpointed validators matched it at or above frontier %d within %s",
+			return fmt.Errorf("%w: rebuilt state at frontier %d roots at %x, no quorum of the %d validators trusted to judge the join matched it at or above frontier %d within %s",
 				errAnchorQuorum, frontier, root[:8], judge.Len(), minFrontier, timeout)
 		}
 

@@ -24,6 +24,7 @@ func buildRegisterTxWithGasCoin(t *testing.T, sender Hash, gasCoin Hash) *types.
 	senderVec := builder.CreateByteVector(sender[:])
 	podVec := builder.CreateByteVector(testSystemPod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 	argsVec := builder.CreateByteVector(args)
 	gasCoinVec := builder.CreateByteVector(gasCoin[:])
 
@@ -32,6 +33,7 @@ func buildRegisterTxWithGasCoin(t *testing.T, sender Hash, gasCoin Hash) *types.
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
 	types.TransactionAddGasCoin(builder, gasCoinVec)
 	txOff := types.TransactionEnd(builder)
@@ -66,7 +68,7 @@ func applyRegistrationRewardCoin(t *testing.T, sender Hash, gasCoin Hash, store 
 	defer dag.Close()
 
 	tx := buildRegisterTxWithGasCoin(t, sender, gasCoin)
-	dag.handleRegisterValidator(tx, 5)
+	dag.handleRegisterValidator(tx)
 
 	info := dag.validators.Get(sender)
 	if info == nil {

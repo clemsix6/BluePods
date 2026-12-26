@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"bytes"
 	"encoding/binary"
 	"os"
 	"strings"
@@ -19,250 +18,61 @@ func keysOf(vals []testValidator) []Hash {
 	return keys
 }
 
-// TestRelaxedVoteDeterminedCandidate_I1 is the I1 regression: during a relaxed
-// bootstrap round two honest nodes separated by a one-vertex delivery gap decide the
-// round identically. The candidate is the designated producer's vertex, selected by
-// citations (verdictFromTally), NOT the lowest hash among locally-arrived vertices —
-// which is view-dependent and forked two honest nodes in the reverted first attempt.
-func TestRelaxedVoteDeterminedCandidate_I1(t *testing.T) {
+// TestVoteDeterminedCandidate_I1 is the I1 regression: two honest nodes separated by a
+// one-vertex delivery gap decide the round identically. The candidate is the designated
+// producer's vertex, selected by citations (verdictFromTally), NOT the lowest hash among
+// locally-arrived vertices, which is view-dependent and forked two honest nodes.
+func TestVoteDeterminedCandidate_I1(t *testing.T) {
 	vals, _ := newTestValidatorSet(4)
-	pubkeys := keysOf(vals)
 
 	build := func() *DAG {
-		dag := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil, WithMinValidators(4))
+		dag := New(newTestStorage(t), stakedSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil)
 		t.Cleanup(func() { dag.Close() })
-		setEqualStake(dag, vals, 25) // freezes the genesis committee, unlatched => relaxed
 		return dag
 	}
 
 	const round = 3
-	ref := build()
-	if !ref.roundIsRelaxed(round) {
-		t.Fatal("round must be relaxed (unlatched bootstrap)")
-	}
+	dagA, dagB := build(), build()
 
-	producer := designatedProducer(t, ref, vals, round)
-	vData, v := buildRoundVertex(t, producer, round, nil) // the honest producer's single vertex
+	producer := designatedProducer(t, dagA, vals, round)
+	place := placer(t)
+	both := []*DAG{dagA, dagB}
 
-	// A decoy round-N vertex from a DIFFERENT producer: a lowest-arrived-hash rule
+	v := place(both, producer, round, nil) // the honest producer's single vertex
+
+	// A round-N vertex from a DIFFERENT producer, on A only: a lowest-arrived-hash rule
 	// might latch onto it, but it is never the designated producer's candidate.
-	decoyProducer := others(vals, producer)[0]
-	wData, w := buildRoundVertex(t, decoyProducer, round, []Hash{{0x09}})
+	place([]*DAG{dagA}, others(vals, producer)[0], round, []Hash{{0x09}})
 
-	// A single committee member cites the producer's vertex at round N+1 (relaxed
-	// certificate: one supporter certifies). Identical bytes on both nodes.
-	citer := others(vals, producer)[1]
-	cData, c := buildRoundVertex(t, citer, round+1, []Hash{v})
-
-	dagA := build()
-	dagA.store.add(vData, v, round, producer.pubKey)
-	dagA.store.add(wData, w, round, decoyProducer.pubKey) // A holds the decoy
-	dagA.store.add(cData, c, round+1, citer.pubKey)
-
-	dagB := build()
-	dagB.store.add(vData, v, round, producer.pubKey)
-	dagB.store.add(cData, c, round+1, citer.pubKey) // B is missing the decoy (one-vertex gap)
+	for _, citer := range others(vals, producer) { // three of four certify
+		place(both, citer, round+1, []Hash{v})
+	}
 
 	decA := dagA.anchorStatus(round)
 	decB := dagB.anchorStatus(round)
 
 	if decA.kind != anchorCommit || decA.anchor != v {
-		t.Fatalf("node A: expected relaxed commit of the producer's vertex, got kind=%d anchor=%x", decA.kind, decA.anchor[:4])
+		t.Fatalf("node A: expected commit of the producer's vertex, got kind=%d anchor=%x", decA.kind, decA.anchor[:4])
 	}
 	if decA != decB {
 		t.Fatalf("a one-vertex delivery gap forked the decision: A=%+v B=%+v", decA, decB)
 	}
 }
 
-// TestStrictLatchFromCommittedHistory_I8 is the I8/I7 regression: the strict latch is
-// a pure function of committed registrations. Two nodes fed the identical committed
-// membership latch to the same strict-start round even when one carries an extra
-// optimistic self-add in its live set — the self-add never enters the frozen genesis
-// snapshot nor shifts the latch — and the crossing round itself stays relaxed.
-func TestStrictLatchFromCommittedHistory_I8(t *testing.T) {
-	const minV = 3
-	members := make([]testValidator, minV+1) // three committed + one self-add
-	for i := range members {
-		members[i] = newTestValidator()
-	}
-
-	build := func(withSelfAdd bool) *DAG {
-		dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, members[0].privKey, nil,
-			WithMinValidators(minV), WithTransitionGrace(2), WithTransitionBuffer(1))
-		t.Cleanup(func() { dag.Close() })
-
-		for i := 0; i < minV; i++ {
-			dag.validators.AddWithStake(members[i].pubKey, "", [48]byte{}, 10, 0, false)
-		}
-		if withSelfAdd {
-			dag.validators.AddWithStake(members[minV].pubKey, "", [48]byte{}, 10, 0, false)
-		}
-		return dag
-	}
-
-	crossRounds := []uint64{2, 3, 5} // committed rounds the three members register at
-
-	record := func(dag *DAG) {
-		dag.commitMu.Lock()
-		defer dag.commitMu.Unlock()
-		for i := 0; i < minV; i++ {
-			dag.recordCommittedMember(members[i].pubKey, crossRounds[i])
-		}
-	}
-
-	dagA := build(false)
-	dagB := build(true) // B additionally holds an uncommitted self-add in its live set
-	record(dagA)
-	record(dagB)
-
-	// The latch fires when the third committed member is recorded (round 5), plus the
-	// grace (2) and buffer (1) windows: strictStartRound = 5 + 2 + 1 = 8.
-	if !dagA.strictLatched || dagA.strictStartRound != 8 {
-		t.Fatalf("A: latched=%v start=%d, want latched=true start=8", dagA.strictLatched, dagA.strictStartRound)
-	}
-	if dagB.strictLatched != dagA.strictLatched || dagB.strictStartRound != dagA.strictStartRound {
-		t.Fatalf("uncommitted self-add shifted the latch: A start=%d B start=%d", dagA.strictStartRound, dagB.strictStartRound)
-	}
-
-	// I7: the frozen genesis snapshot holds exactly the committed members on both.
-	if dagA.epochHolders.Len() != minV || dagB.epochHolders.Len() != minV {
-		t.Fatalf("genesis snapshot size A=%d B=%d, want %d (self-add excluded)", dagA.epochHolders.Len(), dagB.epochHolders.Len(), minV)
-	}
-
-	// I8 clamp: the crossing round stays relaxed; the strict regime begins strictly
-	// after it (never retroactively reclassifying an already-relaxed-decided round).
-	if !dagA.roundIsRelaxed(5) {
-		t.Fatal("the crossing round must remain relaxed")
-	}
-	if dagA.roundIsRelaxed(8) {
-		t.Fatal("strictStartRound must be strict")
-	}
-}
-
-// TestStrictLatchWaitsForCommittedStake is the R14 regression: the strict latch arms
-// on committed STAKE, not on mere registration. minValidators members that have
-// committed (registered) but hold no committed self-stake keep the regime relaxed —
-// arming strict before the members bond would freeze a stakeless genesis snapshot
-// whose 2/3 capped-stake quorum is unreachable, wedging the chain. The latch fires
-// only once every committed member holds a committed non-zero self-stake, at that
-// round plus the default grace and buffer, never at the registration crossing.
-func TestStrictLatchWaitsForCommittedStake(t *testing.T) {
-	const minV = 3
-	members := make([]testValidator, minV)
-	for i := range members {
-		members[i] = newTestValidator()
-	}
-
-	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, members[0].privKey, nil,
-		WithMinValidators(minV), WithTransitionGrace(2), WithTransitionBuffer(1))
-	t.Cleanup(func() { dag.Close() })
-
-	// Register (commit) every member with ZERO self-stake — bonded nothing yet.
-	regRounds := []uint64{2, 3, 4}
-	dag.commitMu.Lock()
-	for i, m := range members {
-		dag.validators.Add(m.pubKey, "", [48]byte{}) // registered, self-stake 0
-		dag.recordCommittedMember(m.pubKey, regRounds[i])
-	}
-	dag.commitMu.Unlock()
-
-	// Registration alone (member count == minValidators) must NOT arm the latch: the
-	// members hold no committed stake, so the strict quorum is not yet reachable.
-	if dag.strictLatched {
-		t.Fatalf("latch armed on registration alone (start=%d): it must wait for committed stake", dag.strictStartRound)
-	}
-
-	// Bond every member (commit a non-zero self-stake) and refresh the genesis regime
-	// at the completing round, exactly as the commit path does after a committed bond.
-	const bondRound = 6
-	dag.commitMu.Lock()
-	for _, m := range members {
-		dag.validators.SetSelfStake(m.pubKey, 10)
-	}
-	dag.refreezeGenesisRegime(bondRound)
-	dag.commitMu.Unlock()
-
-	// Now every committed member holds committed stake: the latch fires at the
-	// completing round plus the DEFAULT grace (2) and buffer (1) — 6 + 2 + 1 = 9 — not
-	// at the registration crossing (round 4).
-	if !dag.strictLatched {
-		t.Fatal("latch must arm once every committed member holds committed stake")
-	}
-	if want := uint64(bondRound + 2 + 1); dag.strictStartRound != want {
-		t.Fatalf("strictStartRound = %d, want %d (completing-stake round + grace + buffer)", dag.strictStartRound, want)
-	}
-
-	// The frozen genesis snapshot carries the bonded stakes, so the strict quorum it
-	// serves from strictStartRound on is reachable.
-	if dag.epochHolders == nil || dag.epochHolders.Len() != minV {
-		t.Fatalf("genesis snapshot did not freeze the bonded committee: %v", dag.epochHolders)
-	}
-}
-
-// TestStrictLatchArmsPastGenesisEpoch: a slow bootstrap whose bonds commit after the
-// first epoch boundary must still arm the strict latch (issue #8's forever-relaxed
-// limb). The bootstrap-complete signal — every committed member holding a committed
-// non-zero self-stake — is a pure function of the committed log, identical on every
-// node in any epoch, so arming late is network-uniform. Only the genesis holder
-// SNAPSHOT rebuild is epoch-0 scoped, never the latch.
-func TestStrictLatchArmsPastGenesisEpoch(t *testing.T) {
-	const minV = 3
-	members := make([]testValidator, minV)
-	for i := range members {
-		members[i] = newTestValidator()
-	}
-
-	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, members[0].privKey, nil,
-		WithMinValidators(minV), WithTransitionGrace(2), WithTransitionBuffer(1))
-	t.Cleanup(func() { dag.Close() })
-
-	// Register every member during epoch 0, stakeless: the latch must not arm.
-	dag.commitMu.Lock()
-	for i, m := range members {
-		dag.validators.Add(m.pubKey, "", [48]byte{})
-		dag.recordCommittedMember(m.pubKey, uint64(2+i))
-	}
-	dag.commitMu.Unlock()
-
-	if dag.strictLatched {
-		t.Fatal("latch armed before any committed stake")
-	}
-
-	// The bootstrap outlives epoch 0: boundaries pass before the bonds commit.
-	dag.commitMu.Lock()
-	dag.setCurrentEpoch(2)
-
-	// The bonds complete in epoch 2, exactly as the commit path reports them.
-	const bondRound = 120
-	for _, m := range members {
-		dag.validators.SetSelfStake(m.pubKey, 10)
-	}
-	dag.refreezeGenesisRegime(bondRound)
-	dag.commitMu.Unlock()
-
-	if !dag.strictLatched {
-		t.Fatal("latch must arm when the committee completes its committed stake past epoch 0")
-	}
-	if want := uint64(bondRound + 2 + 1); dag.strictStartRound != want {
-		t.Fatalf("strictStartRound = %d, want %d", dag.strictStartRound, want)
-	}
-}
-
-// TestGenesisFreezeExcludesUncommittedSelfAdd_I7 is the I7 boundary regression: two
+// TestGenesisFreezeExcludesUncommitted_I7 is the I7 boundary regression: two
 // epoch-0-tail nodes with different in-flight (uncommitted) registration states decide
 // the boundary round identically, because the anchor decision reads the committed-only
-// frozen genesis snapshot, never the live set that a self-add mutates.
-func TestGenesisFreezeExcludesUncommittedSelfAdd_I7(t *testing.T) {
+// frozen genesis snapshot, never the live set.
+func TestGenesisFreezeExcludesUncommitted_I7(t *testing.T) {
 	vals, _ := newTestValidatorSet(4)
 	pubkeys := keysOf(vals)
 
-	build := func(withSelfAdd bool) *DAG {
-		dag := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
+	build := func(withExtra bool) *DAG {
+		dag := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
 		t.Cleanup(func() { dag.Close() })
-		setEqualStake(dag, vals, 25) // strict regime (minValidators 0), genesis frozen
-		if withSelfAdd {
+		if withExtra {
 			extra := newTestValidator()
-			dag.validators.AddWithStake(extra.pubKey, "", [48]byte{}, 25, 0, false) // in-flight self-add
+			dag.validators.AddWithStake(extra.pubKey, "", [48]byte{}, 25, 0, false) // registered on this node only
 		}
 		return dag
 	}
@@ -283,8 +93,8 @@ func TestGenesisFreezeExcludesUncommittedSelfAdd_I7(t *testing.T) {
 		citers = append(citers, built{cd, ch, c.pubKey})
 	}
 
-	decide := func(withSelfAdd bool) anchorDecision {
-		dag := build(withSelfAdd)
+	decide := func(withExtra bool) anchorDecision {
+		dag := build(withExtra)
 		dag.store.add(vData, v, boundary, producer.pubKey)
 		for _, ct := range citers {
 			dag.store.add(ct.data, ct.hash, boundary+1, ct.pk)
@@ -304,28 +114,26 @@ func TestGenesisFreezeExcludesUncommittedSelfAdd_I7(t *testing.T) {
 }
 
 // TestSyncCarriesRegimeStatePastBoundary_C2 is the C2 regression: a node that syncs
-// AFTER the first epoch boundary imports the latch and epoch state and commits past
+// AFTER the first epoch boundary imports the epoch state and commits past
 // the boundary, whereas a node landing there with zero epoch state cannot resolve the
 // epoch and WAITs forever.
 func TestSyncCarriesRegimeStatePastBoundary_C2(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
 	pubkeys := keysOf(vals)
 
-	// A source node already past the first epoch boundary (epoch 1, latched).
+	// A source node past the epochs the founders alone resolve.
 	src := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
 	t.Cleanup(func() { src.Close() })
-	setEqualStake(src, vals, 25)
 	src.commitMu.Lock()
-	src.setCurrentEpoch(1)
+	src.setCurrentEpoch(2)
 	src.epochHolders = snapshotOf(src.validators)
 	src.prevEpochHolders = snapshotOf(src.validators)
-	src.strictLatched = true
-	src.strictStartRound = 2
+	src.publishEpochMirror()
 	src.commitMu.Unlock()
 
 	_, blob := src.ExportRegimeState()
 
-	const round = 6 // an epoch-1 round to decide
+	const round = 10 // an epoch-2 round to decide
 	producer := designatedProducer(t, src, vals, round)
 	vData, v := buildRoundVertex(t, producer, round, nil)
 
@@ -348,19 +156,19 @@ func TestSyncCarriesRegimeStatePastBoundary_C2(t *testing.T) {
 	}
 
 	// Joiner WITH the synced regime state commits past the boundary.
-	joiner := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
+	joiner := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(4), WithSyncedRegimeState(blob), WithLastCommittedRound(round-1))
 	t.Cleanup(func() { joiner.Close() })
-	if joiner.currentEpoch != 1 || !joiner.strictLatched {
-		t.Fatalf("regime state not imported: epoch=%d latched=%v", joiner.currentEpoch, joiner.strictLatched)
+	if joiner.currentEpoch != 2 {
+		t.Fatalf("regime state not imported: epoch=%d", joiner.currentEpoch)
 	}
 	addFrontier(joiner)
 	if dec := joiner.anchorStatus(round); dec.kind != anchorCommit || dec.anchor != v {
 		t.Fatalf("joiner with synced regime state did not commit past the boundary: kind=%d", dec.kind)
 	}
 
-	// Negative control: a joiner with ZERO epoch state cannot resolve epoch 1 and WAITs.
-	bare := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
+	// Negative control: a joiner with ZERO epoch state cannot resolve epoch 2 and WAITs.
+	bare := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(4), WithLastCommittedRound(round-1))
 	t.Cleanup(func() { bare.Close() })
 	addFrontier(bare)
@@ -376,18 +184,17 @@ func TestSyncCarriesRegimeStatePastBoundary_C2(t *testing.T) {
 // wedge the chain.
 func TestStrictQuorumReachableUnderStakeConcentration(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
+	vs.SetSelfStake(vals[0].pubKey, 1000) // whale
+	for i := 1; i < 4; i++ {
+		vs.SetSelfStake(vals[i].pubKey, 10) // minnows
+	}
+
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
 
-	dag.validators.SetSelfStake(vals[0].pubKey, 1000) // whale
-	for i := 1; i < 4; i++ {
-		dag.validators.SetSelfStake(vals[i].pubKey, 10) // minnows
-	}
-	freezeGenesis(dag)
-
 	set, ok := dag.HoldersForEpoch(0)
 	if !ok {
-		t.Fatal("genesis snapshot not frozen")
+		t.Fatal("epoch 0 unresolved")
 	}
 
 	all := map[Hash]bool{}
@@ -415,29 +222,24 @@ func TestStrictQuorumReachableUnderStakeConcentration(t *testing.T) {
 	}
 }
 
-// TestAnchorPathNeverReadsLiveSet asserts the anchor path never falls back to the
-// live validator set: with no frozen genesis snapshot epoch 0 is unresolved and the
-// caller WAITs, and the anchor-path source files carry no live-set fallback.
+// TestAnchorPathNeverReadsLiveSet asserts the anchor path never falls back to the live
+// validator set: with no founders to resolve epoch 0, the round WAITs even though the
+// live set holds a whole staked committee that certified it.
 func TestAnchorPathNeverReadsLiveSet(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
-	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
+	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, vals[0].privKey, nil,
+		WithSyncedValidators(vs.All()), WithListenerMode())
 	t.Cleanup(func() { dag.Close() })
-	for _, v := range vals {
-		dag.validators.SetSelfStake(v.pubKey, 25)
-	}
-	// Deliberately do NOT freeze the genesis snapshot.
 
-	if _, ok := dag.HoldersForEpoch(0); ok {
-		t.Fatal("HoldersForEpoch(0) must be false with no frozen snapshot (no live-set fallback)")
-	}
 	if _, ok := dag.anchorProducerFor(3); ok {
-		t.Fatal("anchorProducerFor must be false with no genesis snapshot")
+		t.Fatal("anchorProducerFor must be false with no committee")
 	}
 
-	data, h := buildRoundVertex(t, vals[0], 3, nil)
-	dag.store.add(data, h, 3, vals[0].pubKey)
+	parents := connectedRound(t, dag, vals, 3, nil)
+	connectedRound(t, dag, vals, 4, parents)
+
 	if dec := dag.anchorStatus(3); dec.kind != anchorWait {
-		t.Fatalf("expected WAIT with no genesis snapshot, got kind=%d", dec.kind)
+		t.Fatalf("expected WAIT with no committee, got kind=%d", dec.kind)
 	}
 }
 
@@ -477,7 +279,6 @@ func TestExportRegimeStateAtomicCursorEpoch_I3(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(epochLen))
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	// consistent reports whether a carried (rawCursor, blob) pair reconstructs one
 	// committed frontier. On import WithLastCommittedRound(lastDecidedRound(rawCursor))
@@ -539,7 +340,6 @@ func TestExportConsistentCutValidatorsAtCursor(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	const regRound = 7
 	joiner := Hash{0x77, 0x01}
@@ -586,41 +386,4 @@ func containsValidator(infos []*ValidatorInfo, pubkey Hash) bool {
 	}
 
 	return false
-}
-
-// TestFreezeGenesisHoldersCanonicalEncoding is the Finding 2 regression: freezing the
-// genesis holder set must iterate committed members in ascending pubkey order, so the
-// frozen set's All() order — and therefore its encoded blob bytes — is canonical on
-// every node rather than following Go's randomized map order. Byte-identical across two
-// builds that admit the members in opposite orders, and the frozen order is sorted.
-func TestFreezeGenesisHoldersCanonicalEncoding(t *testing.T) {
-	vals, _ := newTestValidatorSet(4)
-	pubkeys := keysOf(vals)
-
-	freeze := func(order []int) *ValidatorSet {
-		dag := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
-		t.Cleanup(func() { dag.Close() })
-		setEqualStake(dag, vals, 25)
-
-		dag.committedMembers = make(map[Hash]bool)
-		for _, i := range order {
-			dag.committedMembers[vals[i].pubKey] = true
-		}
-
-		return dag.freezeGenesisHolders()
-	}
-
-	forward := freeze([]int{0, 1, 2, 3})
-	reverse := freeze([]int{3, 2, 1, 0})
-
-	if !bytes.Equal(encodeHolderSnapshot(forward), encodeHolderSnapshot(reverse)) {
-		t.Fatal("frozen holder encoding is order-dependent across nodes")
-	}
-
-	members := forward.All()
-	for i := 1; i < len(members); i++ {
-		if bytes.Compare(members[i-1].Pubkey[:], members[i].Pubkey[:]) >= 0 {
-			t.Fatalf("frozen holders are not in ascending pubkey order at index %d", i)
-		}
-	}
 }

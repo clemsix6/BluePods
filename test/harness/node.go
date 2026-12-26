@@ -22,37 +22,24 @@ const stopTimeout = 15 * time.Second
 // ulimitBlock is the unit POSIX gives the shell's file size limit, in bytes.
 const ulimitBlock = 512
 
-// NodeArgs configures a node process launch. Bootstrap and BootstrapAddr are
-// mutually exclusive: Bootstrap starts a fresh genesis validator with no
-// upstream; a non-empty BootstrapAddr starts a validator that syncs from and
-// registers against that address. The remaining fields are cluster-wide
-// tuning, unchanged across a node's restarts.
-// A syncing node must also pin a trust anchor, since the node binary refuses
-// to sync without one: TrustCheckpoint for the verified path, or
-// InsecureBootstrap for the escape hatch.
+// NodeArgs configures a node process launch, unchanged across a node's restarts. A
+// founder needs no BootstrapAddr: it starts from the network file. Any other node syncs
+// from that address, verifying its join against TrustCheckpoint, or against the founders
+// without one.
 type NodeArgs struct {
-	Bootstrap         bool   // Bootstrap starts this node as the genesis validator
-	BootstrapAddr     string // BootstrapAddr is the alive node this validator syncs from and registers against
-	SystemPod         string // SystemPod is the path to the system pod WASM
-	MinValidators     int    // MinValidators is the consensus threshold (0 = node default)
-	SyncBuffer        int    // SyncBuffer is the sync buffer in seconds (0 = node default)
-	EpochLength       uint64 // EpochLength is rounds per epoch (0 = node default)
-	MaxChurn          int    // MaxChurn is the max validator changes per epoch (0 = unlimited)
-	GossipFanout      int    // GossipFanout is peers per vertex gossip (0 = node default)
-	TransitionGrace   int    // TransitionGrace is grace rounds after minValidators is reached (0 = node default)
-	TransitionBuffer  int    // TransitionBuffer is buffer rounds after the grace period (0 = node default)
-	InitialMint       uint64 // InitialMint is the bootstrap mint amount (0 = node default)
-	TrustCheckpoint   string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against
-	InsecureBootstrap bool   // InsecureBootstrap joins without verification, for a founding committee that has no stable set to pin yet
-	Listener          bool   // Listener starts a node that follows the network without registering or producing
+	Network         string // Network is the path of the network file every node of the cluster is given
+	SystemPod       string // SystemPod is the path to the system pod WASM
+	BootstrapAddr   string // BootstrapAddr is the alive node this one syncs from and registers against (empty = none)
+	TrustCheckpoint string // TrustCheckpoint is the <epoch>:<validator-root hex> pair this node verifies its join against (empty = the founders judge)
+	Listener        bool   // Listener starts a node that follows the network without registering or producing
 }
 
-// Node is one managed node process: its identity (data directory, key, QUIC
-// address) is fixed at construction and survives Stop/Kill/Restart, so a
-// restarted node resumes the same identity over the same data.
+// Node is one managed node process: its identity (key, QUIC address) is fixed at
+// construction and survives Stop/Kill/Restart, and so does its data directory, unless the
+// cluster has it lose its disk.
 type Node struct {
 	Index    int    // Index is the node's position in the cluster
-	Dir      string // Dir is the node's data directory
+	Dir      string // Dir is the node's data directory, which its logs go to as well
 	KeyPath  string // KeyPath is the Ed25519 key file
 	QUICAddr string // QUICAddr is the node's listen address
 
@@ -60,8 +47,7 @@ type Node struct {
 
 	mu        sync.Mutex    // mu guards every field below
 	fileLimit int           // fileLimit caps the size of the files the next process writes, in bytes (0 = none)
-	args      NodeArgs      // args is the last NodeArgs passed to Start, reused (role-adjusted) by Restart
-	bootstrap bool          // bootstrap records whether THIS node is the cluster's bootstrap identity
+	args      NodeArgs      // args is the last NodeArgs passed to Start, reused by Restart
 	cmd       *exec.Cmd     // cmd is the current live process, nil before the first Start
 	alive     bool          // alive is true between a successful Start and the process exiting
 	exitErr   error         // exitErr is the last process exit error, if any
@@ -90,12 +76,10 @@ func newNode(index int, dir, binaryPath, quicAddr string) (*Node, error) {
 }
 
 // Start spawns the node process with args and wires the stdout pump into the
-// journal. It stores args (role-adjusted by future Restart calls) and
-// records whether this is the cluster's bootstrap identity.
+// journal. It stores args for the restarts to come.
 func (n *Node) Start(args NodeArgs) error {
 	n.mu.Lock()
 	n.args = args
-	n.bootstrap = args.Bootstrap
 	prevStdout, prevStderr := n.stdoutLog, n.stderrLog
 	n.mu.Unlock()
 
@@ -186,79 +170,40 @@ func (n *Node) command(args NodeArgs) *exec.Cmd {
 }
 
 // buildArgs constructs the node's command-line arguments. The harness always
-// runs nodes with --log-format=json and --test-hooks: the journal requires
-// the former, and the invariant checker and partition scenarios require the
-// latter.
+// runs nodes with --log-format=json, --test-hooks and --faucet: the journal
+// requires the first, the invariant checker and partition scenarios the second,
+// and every scenario funds its wallets through the last.
 func (n *Node) buildArgs(args NodeArgs) []string {
 	out := []string{
+		"--network", args.Network,
 		"--data", n.Dir,
 		"--quic", n.QUICAddr,
 		"--key", n.KeyPath,
 		"--system-pod", args.SystemPod,
 		"--log-format", "json",
 		"--test-hooks",
+		"--faucet",
 	}
 
-	if args.MinValidators > 0 {
-		out = append(out, "--min-validators", strconv.Itoa(args.MinValidators))
+	if args.BootstrapAddr != "" {
+		out = append(out, "--bootstrap-addr", args.BootstrapAddr)
 	}
-	if args.SyncBuffer > 0 {
-		out = append(out, "--sync-buffer", strconv.Itoa(args.SyncBuffer))
+	if args.TrustCheckpoint != "" {
+		out = append(out, "--trust-checkpoint", args.TrustCheckpoint)
 	}
-	if args.EpochLength > 0 {
-		out = append(out, "--epoch-length", strconv.FormatUint(args.EpochLength, 10))
-	}
-	if args.MaxChurn > 0 {
-		out = append(out, "--max-churn", strconv.Itoa(args.MaxChurn))
-	}
-	if args.GossipFanout > 0 {
-		out = append(out, "--gossip-fanout", strconv.Itoa(args.GossipFanout))
-	}
-	if args.TransitionGrace > 0 {
-		out = append(out, "--transition-grace", strconv.Itoa(args.TransitionGrace))
-	}
-	if args.TransitionBuffer > 0 {
-		out = append(out, "--transition-buffer", strconv.Itoa(args.TransitionBuffer))
-	}
-	if args.InitialMint > 0 {
-		out = append(out, "--initial-mint", strconv.FormatUint(args.InitialMint, 10))
-	}
-
-	if args.Bootstrap {
-		return append(out, "--bootstrap")
-	}
-
-	out = append(out, "--bootstrap-addr", args.BootstrapAddr)
-
 	if args.Listener {
 		out = append(out, "--listener")
-	}
-
-	// A syncing node pins its trust anchor. The checkpoint wins when both are
-	// set, so a cluster that learns a real one never falls back to the hatch.
-	if args.TrustCheckpoint != "" {
-		return append(out, "--trust-checkpoint", args.TrustCheckpoint)
-	}
-
-	if args.InsecureBootstrap {
-		return append(out, "--insecure-bootstrap")
 	}
 
 	return out
 }
 
-// SetTrustCheckpoint pins the checkpoint this node's NEXT start verifies its
-// join against, replacing whatever it started with. The cluster sets it before
-// restarting any node handed an upstream, because the node binary requires an
-// anchor from one and only decides on its own data directory whether it will
-// need it: a restart over adopted state resumes and leaves it unused, while a
-// directory holding nothing joins and is judged against it. A node restarting
-// as the bootstrap ignores it: it has no upstream.
-func (n *Node) SetTrustCheckpoint(checkpoint string) {
+// setArgs replaces the arguments of this node's next start.
+func (n *Node) setArgs(args NodeArgs) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	n.args.TrustCheckpoint = checkpoint
+	n.args = args
 }
 
 // pumpStdout reads complete lines from the process's stdout, appending every
@@ -372,45 +317,20 @@ func (n *Node) WaitExit(ctx context.Context) (int, error) {
 	}
 }
 
-// Restart starts the same node again: same key, data directory and port,
-// opening a new journal segment first. The bootstrap node restarts with
-// --bootstrap and NO --bootstrap-addr; every other node restarts with
-// --bootstrap-addr=syncFrom (an alive node, not necessarily its original
-// bootstrap) and no --bootstrap.
-func (n *Node) Restart(syncFrom string) error {
+// Restart starts the same node again, with the same key, port and arguments, opening a
+// new journal segment first. The node must be stopped.
+func (n *Node) Restart() error {
 	n.mu.Lock()
 	args := n.args
-	bootstrap := n.bootstrap
 	n.mu.Unlock()
-
-	if bootstrap {
-		args.Bootstrap = true
-		args.BootstrapAddr = ""
-	} else {
-		args.Bootstrap = false
-		args.BootstrapAddr = syncFrom
-	}
 
 	n.journal.NewSegment()
 
 	return n.Start(args)
 }
 
-// isBootstrap reports whether this node is the cluster's bootstrap identity,
-// which restarts with --bootstrap and no upstream: it syncs from nobody, so
-// there is nothing for it to verify a join against.
-func (n *Node) isBootstrap() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	return n.bootstrap
-}
-
-// trustCheckpointArg returns the checkpoint value this node last started (or
-// restarted) with, guarded by n.mu like every other read of args: the pump
-// and awaitExit goroutines never touch args, but SetTrustCheckpoint and
-// Restart do, from the test goroutine, so an unguarded read races them under
-// -race.
+// trustCheckpointArg returns the checkpoint value this node last started with, guarded
+// by n.mu like every other read of args.
 func (n *Node) trustCheckpointArg() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()

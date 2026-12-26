@@ -30,10 +30,6 @@ const (
 // event; the per-node supply identity checked across a boundary; and
 // validator deregistration deferred to the boundary, witnessed by the
 // epoch.transitioned removed list and the shrinking validator count.
-//
-// The supply-identity step holds on every node across the boundary, because
-// the nine non-founder registrations each stamp a zero deposit rather than an
-// unpaid one.
 func TestScenarioEpochs(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")

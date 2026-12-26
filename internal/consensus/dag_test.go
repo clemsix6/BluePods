@@ -61,7 +61,23 @@ var testSystemPod = Hash{0x01, 0x02, 0x03}
 // small-order key, which the shape gate refuses.
 var testSender = Hash{0xA0}
 
-// newTestValidatorSet creates n test validators and returns their set.
+// testStake is the self-stake of every validator of a test committee, equal so that
+// a quorum is a count of validators wherever a test does not say otherwise.
+const testStake = 25
+
+// stakedSet returns a validator set of the given keys, each holding testStake. A
+// committee without stake reaches no quorum, and would let a test pass because
+// nothing can commit.
+func stakedSet(pubkeys []Hash) *ValidatorSet {
+	vs := NewValidatorSet(pubkeys)
+	for _, pubkey := range pubkeys {
+		vs.SetSelfStake(pubkey, testStake)
+	}
+
+	return vs
+}
+
+// newTestValidatorSet creates n test validators and returns their set, equally staked.
 func newTestValidatorSet(n int) ([]testValidator, *ValidatorSet) {
 	validators := make([]testValidator, n)
 	pubkeys := make([]Hash, n)
@@ -71,33 +87,16 @@ func newTestValidatorSet(n int) ([]testValidator, *ValidatorSet) {
 		pubkeys[i] = validators[i].pubKey
 	}
 
-	return validators, NewValidatorSet(pubkeys)
+	return validators, stakedSet(pubkeys)
 }
 
-// freezeGenesis freezes the epoch-0 genesis holder snapshot from the current
-// validator set, treating every current validator as a committed member. It is the
-// test stand-in for the committed-registration freeze the production commit path
-// performs (SeedGenesis + handleRegisterValidator): a unit test constructs the DAG
-// with its whole committee up front, so all of them are "committed" here and no
-// optimistic self-add exists to exclude. Call it after stakes are set so the frozen
-// snapshot carries the intended weights.
-func freezeGenesis(dag *DAG) {
-	dag.commitMu.Lock()
-	defer dag.commitMu.Unlock()
+// newUnstakedValidatorSet creates n test validators holding no bond, for the tests of
+// membership and bonding that never need a quorum. A validator without a bond leaves
+// without a reward coin to refund.
+func newUnstakedValidatorSet(n int) ([]testValidator, *ValidatorSet) {
+	validators, _ := newTestValidatorSet(n)
 
-	dag.committedMembers = make(map[Hash]bool)
-	for _, v := range dag.validators.All() {
-		dag.committedMembers[v.Pubkey] = true
-	}
-
-	dag.epochHolders = dag.freezeGenesisHolders()
-
-	// Mirror what refreezeGenesisRegime publishes in production: EpochHolders
-	// and HoldersForEpoch resolve through the atomic mirror, not this field
-	// directly, so a fixture that skipped this would stay unresolved to
-	// every reader — including the anchor-designation path this helper
-	// exists to unblock.
-	dag.publishEpochMirror()
+	return validators, NewValidatorSet(keysOf(validators))
 }
 
 func TestNewDAG(t *testing.T) {
@@ -273,10 +272,13 @@ func TestRoundProgression(t *testing.T) {
 		}
 	}
 
-	// With quorum from round 0, DAG can produce round 1 vertex
-	// So round should have advanced
-	if dag.Round() < 1 {
-		t.Errorf("expected round >= 1, got %d", dag.Round())
+	// Three of four founders are a quorum of round 0, so the production tick moves on.
+	deadline := time.Now().Add(5 * time.Second)
+	for dag.Round() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("round %d: a quorum of round 0 did not advance production", dag.Round())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -290,11 +292,11 @@ func TestHasQuorumFromRound_StakeWeighted(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(2)
 
+	vs.SetSelfStake(validators[0].pubKey, 90) // big
+	vs.SetSelfStake(validators[1].pubKey, 10) // small
+
 	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithVotingCapMille(900))
 	defer dag.Close()
-
-	dag.validators.SetSelfStake(validators[0].pubKey, 90) // big
-	dag.validators.SetSelfStake(validators[1].pubKey, 10) // small
 
 	// Only the SMALL (10%) producer at the round → minority stake, no quorum.
 	const r1 = 4

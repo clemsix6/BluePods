@@ -313,10 +313,10 @@ func (d *DAG) advanceCommitCursor(round uint64) {
 		return
 	}
 
-	// A committed registration this round may have refrozen the genesis snapshot or
-	// fired the strict latch, and a member's FIRST committed vertex grows the live
-	// produced set. Persist either change atomically WITH the cursor so a restart
-	// restores a consistent (cursor, regime, produced) triple: a stale produced set
+	// A committed registration this round grew the committed members, and a member's
+	// FIRST committed vertex grows the live produced set. Persist either change
+	// atomically WITH the cursor so a restart restores a consistent (cursor,
+	// committed, produced) triple: a stale produced set
 	// would make the next freeze derive a different eligible set than the rest of
 	// the network.
 	if d.regimeDirty || d.producedDirty {
@@ -368,8 +368,7 @@ func (d *DAG) anchorProducer(hash Hash) Hash {
 // certified DIRECTLY by a round-N+1 stake quorum. Gating on the strict regime is
 // the deliberate seam: a relaxed round certifies on a single supporter, which is
 // not a BFT quorum, so latching the production posture on it would end convergence
-// early. The strict regime beginning (round >= strictStartRound) is now what makes
-// this fire — the first strict direct certification. It remains the sole caller of
+// early. It is the sole caller of
 // markFullQuorumAchieved: without it fullQuorumAchieved never latches, production
 // quorum stays relaxed, and validateVertex keeps skipping validateParents, so a
 // vertex citing a fabricated parent could enter certified causal history.
@@ -805,7 +804,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// transaction here, before any state is touched: joining the validator set is
 	// the only thing the transaction does. The verdict comes from committed bytes
 	// alone, so every node reaches it identically.
-	if refusal := d.handleRegisterValidator(tx, commitRound); refusal != "" {
+	if refusal := d.handleRegisterValidator(tx); refusal != "" {
 		logger.Warn("registration rejected", "func", funcName, "reason", refusal)
 		d.emitTransaction(tx, false, FailAuth)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
@@ -814,7 +813,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	// A refused stake operation fails the whole transaction: moving stake is all it
 	// does, so reporting it applied would tell its sender their tokens moved.
-	if !d.handleStakeOperation(tx, commitRound) {
+	if !d.handleStakeOperation(tx) {
 		logger.Debug("stake operation rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailStake)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "stake_rejected")
@@ -1524,13 +1523,14 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 //
 // It returns the reason the whole transaction must be failed for: args that are
 // not a registration's, or an address that is empty or too long (a validator
-// nobody can reach would still be elected to hold objects), or no BLS public key
-// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// nobody can reach would still be elected to hold objects), or declared creations
+// the pod fails on (createsOneSingleton), or no BLS public key the sender proves
+// possession of (verifiedRegistrationBLSKey). Only the length of
 // the address is judged: how an address parses depends on the version of the
 // library, and every node must reach the same verdict. Every other outcome,
 // including "this is not a registration at all", returns an empty reason and leaves
 // the transaction's fate to the rest of the commit path.
-func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
+func (d *DAG) handleRegisterValidator(tx *types.Transaction) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
 	}
@@ -1545,7 +1545,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
 	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength || !createsOneSingleton(tx) {
 		return reasonMalformedArgs
 	}
 
@@ -1554,53 +1554,28 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 		return reasonBLSPoPInvalid
 	}
 
-	// Read committed membership BEFORE recordCommittedMember below admits pubkey
-	// to it. A node that optimistically self-added its own registration to the
-	// LIVE validator set (cmd/node/registration.go selfAddToValidatorSet, called
-	// before the registration it just submitted ever commits) sees isNew=false
-	// from validators.Add below for THIS SAME committed transaction, while every
-	// other node sees isNew=true — an asymmetric epochAdditions bookkeeping
-	// (the fingerprint hashes epochAdditions verbatim, so
-	// this alone forks the checksum from the moment a second validator joins).
-	// committedMembers is admitted ONLY through this committed-only path, never
-	// through an optimistic self-add (recordCommittedMember's own guarantee), so
-	// "was already a committed member" is identical on every node and is the
-	// correct gate for epochAdditions instead of the live-set isNew.
+	// Read before recordCommittedMember below admits pubkey. A validator that registers
+	// again is no addition of the epoch, and the fingerprint covers the additions.
 	wasCommittedMember := d.committedMembers[pubkey]
 
 	isNew := d.validators.Add(pubkey, quicAddr, blsPubkey)
 	events.ValidatorRegistered(pubkey, quicAddr)
 
-	// Admit the validator to the committed member set and refresh the genesis regime.
-	// This is the committed-only path (never an optimistic self-add), so the frozen
-	// genesis snapshot and the strict latch derive identically on every node (I7).
-	d.recordCommittedMember(pubkey, commitRound)
+	// Every node admits the same members, so every node freezes the same committee at
+	// the next boundary; the committee of the epoch in progress does not move.
+	d.recordCommittedMember(pubkey)
 
 	d.setRewardCoinFromArgs(tx, pubkey)
 
-	// Track mid-epoch additions for churn limiting. Gated on committed membership
-	// (wasCommittedMember, captured above), not the live-set isNew: every node
-	// agrees on which registrations were already committed, regardless of any
-	// node's own optimistic self-add.
+	// Track mid-epoch additions for churn limiting.
 	if !wasCommittedMember && d.epochLength > 0 {
 		d.epochAdditions = append(d.epochAdditions, pubkey)
 	}
 
 	// Retry pending vertices — some may be from this newly registered producer.
-	// Run async to avoid blocking the commit path. isNew (the live-set add) is the
-	// right gate here: it fires whenever THIS node's local set actually gained the
-	// producer just now, whether via this commit or (having already gained it
-	// through an earlier optimistic self-add) not at all — a redundant retry on a
-	// node that already knew the producer is harmless, so no symmetry is required.
+	// Run async to avoid blocking the commit path.
 	if isNew {
 		go d.processPendingVertices()
-	}
-
-	// Enter transition immediately when minValidators is reached.
-	// This prevents producing vertices with cross-references before transition
-	// parent filtering kicks in.
-	if d.minValidators > 0 && d.validators.Len() >= d.minValidators {
-		d.enterTransition(commitRound)
 	}
 
 	return ""
@@ -1668,7 +1643,7 @@ func (d *DAG) handleDeregisterValidator(tx *types.Transaction, commitRound uint6
 // stake functions and reports whether it may stand. Any other transaction passes
 // untouched. A stake operation carries its coin and nothing else: anything more
 // could still make the pod fail once the stake has moved.
-func (d *DAG) handleStakeOperation(tx *types.Transaction, commitRound uint64) bool {
+func (d *DAG) handleStakeOperation(tx *types.Transaction) bool {
 	isStakeOp := d.isBondTx(tx) || d.isUnbondTx(tx) || d.isDelegateTx(tx) || d.isUndelegateTx(tx)
 	if !isStakeOp || d.coinStore == nil {
 		return true
@@ -1678,17 +1653,7 @@ func (d *DAG) handleStakeOperation(tx *types.Transaction, commitRound uint64) bo
 		return false
 	}
 
-	if d.handleBond(tx) {
-		// A committed bond may complete the bootstrap stake — the last committed member
-		// gaining a non-zero self-stake — so refresh the genesis regime to re-freeze the
-		// snapshot with the new stake and arm the strict latch. The registration path
-		// refreshes on membership; this refreshes on stake, so the latch observes bonds
-		// that land after every member is already registered.
-		d.refreezeGenesisRegime(commitRound)
-		return true
-	}
-
-	return d.handleUnbond(tx) || d.handleDelegate(tx) || d.handleUndelegate(tx)
+	return d.handleBond(tx) || d.handleUnbond(tx) || d.handleDelegate(tx) || d.handleUndelegate(tx)
 }
 
 // carriesOnlyItsCoin reports whether a transaction references one object by ID, the

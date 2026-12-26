@@ -14,9 +14,10 @@ const (
 	// two sizes go together: once one founder is dead, the founders' weight alone is
 	// short of a quorum, and stays short if a single joiner votes, while everyone
 	// alive carries one.
-	joinerStakeFounders = 2
+	joinerStakeFounders = 3
 
-	// joinerStakeJoiners is how many validators join and bond as much as a founder.
+	// joinerStakeJoiners is how many validators join and bond as much as a founder. They
+	// are fewer than the founders, whose stake is all the faucet's reserve could match.
 	joinerStakeJoiners = 2
 
 	// joinerStakeEpochLength makes boundaries land often enough that the scenario

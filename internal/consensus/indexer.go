@@ -77,12 +77,9 @@ type indexer interface {
 // option has been applied and BEFORE the commit and production goroutines
 // start, which is what makes this call itself safe with no lock: it is the
 // index's only writer at a point where no other goroutine exists yet to race
-// it. It is not the trees' only out-of-loop writer overall, though: on a
-// fresh chain, SeedGenesisLedger (dag.go) feeds the reserve coin's edge into
-// the same trees after New has returned. It holds d.commitMu for that write, the
-// lock the commit loop's own writes serialize under, so it is safe whether or not
-// that loop has started (see Manager's field comment in manager.go for both
-// out-of-loop writers).
+// it. The genesis seed is the other writer outside the loop: it feeds the
+// starting coins' edges before Start, under d.commitMu like the loop's own
+// writes (see Manager's field comment in manager.go).
 //
 // It covers all three boot paths uniformly, because each one installs its
 // committed state through options that ran above: a restart resumes the
@@ -106,10 +103,9 @@ func (d *DAG) backfillIndex() {
 		return
 	}
 
-	// The tree rebuild needs SOME holder set even before anything is frozen
-	// (HoldersForEpoch(currentEpoch) fails during the unresolved genesis
-	// window), so it falls back to the live set like every other index-tree
-	// reader. The frozen-event publish below does NOT share that fallback.
+	// The current epoch's committee is frozen by now, the founders' in epoch 0.
+	// Should an adopted epoch state carry none, the trees fall back to the live
+	// set like every other index-tree reader. The frozen-event publish below does NOT share that fallback.
 	holders, frozen := d.HoldersForEpoch(d.currentEpoch)
 	if !frozen {
 		holders = d.EpochHolders()

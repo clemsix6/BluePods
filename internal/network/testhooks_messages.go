@@ -17,9 +17,10 @@ const (
 
 // FingerprintResponse carries a node's convergence fingerprint: the last
 // committed round, the BLAKE3 checksum over canonically sorted globally
-// replicated state, and the locally evaluable supply terms. Err is non-empty
-// when the node refuses the request (most commonly because --test-hooks is
-// disabled), in which case every other field is zero.
+// replicated state, the locally evaluable supply terms, and what the node
+// itself stores. Err is non-empty when the node refuses the request (most
+// commonly because --test-hooks is disabled), in which case every other field
+// is zero.
 type FingerprintResponse struct {
 	Round        uint64   // Round is the last committed round at the cut
 	Checksum     [32]byte // Checksum is the BLAKE3 digest of globally replicated state
@@ -28,7 +29,19 @@ type FingerprintResponse struct {
 	TotalBonded  uint64   // TotalBonded is the sum of effective stake over the active set
 	Deposits     uint64   // Deposits is the sum of locked storage deposits from the tracker
 	FeesInFlight uint64   // FeesInFlight is the epoch's accumulated, undistributed consumed fees
-	Err          string   // Err is a non-empty refusal message on failure
+
+	CoinsHeld uint64       // CoinsHeld is the sum of the balances stored in the node's coin objects
+	Objects   []HeldObject // Objects describes every object body the node currently holds
+	Err       string       // Err is a non-empty refusal message on failure
+}
+
+// HeldObject confronts one object body a node holds with its own tracker.
+type HeldObject struct {
+	ID             [32]byte // ID is the object identifier
+	Version        uint64   // Version is the version written in the held body
+	TrackedVersion uint64   // TrackedVersion is the version the node's tracker holds
+	OwnerTracked   bool     // OwnerTracked reports whether the body's owner is the tracker's parent reference
+	Digest         [32]byte // Digest is BLAKE3 over the held body
 }
 
 // EncodeStateFingerprint encodes a state-fingerprint request.
@@ -39,14 +52,20 @@ func EncodeStateFingerprint() []byte {
 
 // fingerprintRespFixedLen is the length of the fixed-size fields following the
 // tag byte: round(8) + checksum(32) + totalSupply(8) + coinsTotal(8) +
-// totalBonded(8) + deposits(8) + feesInFlight(8).
-const fingerprintRespFixedLen = 8 + 32 + 8 + 8 + 8 + 8 + 8
+// totalBonded(8) + deposits(8) + feesInFlight(8) + coinsHeld(8) +
+// objectCount(4).
+const fingerprintRespFixedLen = 8 + 32 + 8 + 8 + 8 + 8 + 8 + 8 + 4
+
+// heldObjectLen is the encoded length of one HeldObject: id(32) + version(8) +
+// trackedVersion(8) + ownerTracked(1) + digest(32).
+const heldObjectLen = 32 + 8 + 8 + 1 + 32
 
 // EncodeStateFingerprintResp encodes a state-fingerprint response.
 // Format: [1B tag] [8B round] [32B checksum] [8B totalSupply] [8B coinsTotal]
-// [8B totalBonded] [8B deposits] [8B feesInFlight] [errString].
+// [8B totalBonded] [8B deposits] [8B feesInFlight] [8B coinsHeld]
+// [4B objectCount] [81B heldObject]*objectCount [errString].
 func EncodeStateFingerprintResp(resp *FingerprintResponse) []byte {
-	buf := make([]byte, 1+fingerprintRespFixedLen+len(resp.Err))
+	buf := make([]byte, 1+fingerprintRespFixedLen, 1+fingerprintRespFixedLen+heldObjectLen*len(resp.Objects)+len(resp.Err))
 	buf[0] = MsgTagStateFingerprintResp
 
 	off := 1
@@ -64,9 +83,41 @@ func EncodeStateFingerprintResp(resp *FingerprintResponse) []byte {
 	off += 8
 	binary.BigEndian.PutUint64(buf[off:], resp.FeesInFlight)
 	off += 8
-	copy(buf[off:], resp.Err)
+	binary.BigEndian.PutUint64(buf[off:], resp.CoinsHeld)
+	off += 8
+	binary.BigEndian.PutUint32(buf[off:], uint32(len(resp.Objects)))
 
-	return buf
+	for _, o := range resp.Objects {
+		buf = appendHeldObject(buf, o)
+	}
+
+	return append(buf, resp.Err...)
+}
+
+// appendHeldObject appends one encoded HeldObject (heldObjectLen bytes).
+func appendHeldObject(buf []byte, o HeldObject) []byte {
+	buf = append(buf, o.ID[:]...)
+	buf = binary.BigEndian.AppendUint64(buf, o.Version)
+	buf = binary.BigEndian.AppendUint64(buf, o.TrackedVersion)
+
+	var owner byte
+	if o.OwnerTracked {
+		owner = 1
+	}
+	buf = append(buf, owner)
+
+	return append(buf, o.Digest[:]...)
+}
+
+// decodeHeldObject decodes one HeldObject from exactly heldObjectLen bytes.
+func decodeHeldObject(data []byte) HeldObject {
+	return HeldObject{
+		ID:             [32]byte(data[:32]),
+		Version:        binary.BigEndian.Uint64(data[32:]),
+		TrackedVersion: binary.BigEndian.Uint64(data[40:]),
+		OwnerTracked:   data[48] == 1,
+		Digest:         [32]byte(data[49:heldObjectLen]),
+	}
 }
 
 // DecodeStateFingerprintResp decodes a state-fingerprint response.
@@ -92,6 +143,20 @@ func DecodeStateFingerprintResp(data []byte) (*FingerprintResponse, error) {
 	off += 8
 	resp.FeesInFlight = binary.BigEndian.Uint64(data[off:])
 	off += 8
+	resp.CoinsHeld = binary.BigEndian.Uint64(data[off:])
+	off += 8
+	count := int(binary.BigEndian.Uint32(data[off:]))
+	off += 4
+
+	if len(data)-off < count*heldObjectLen {
+		return nil, fmt.Errorf("state-fingerprint response truncated: %d objects announced", count)
+	}
+
+	for i := 0; i < count; i++ {
+		resp.Objects = append(resp.Objects, decodeHeldObject(data[off:off+heldObjectLen]))
+		off += heldObjectLen
+	}
+
 	resp.Err = string(data[off:])
 
 	return resp, nil

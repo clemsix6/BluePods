@@ -22,19 +22,15 @@ const (
 	epochSweepInterval = 500 * time.Millisecond
 )
 
-// TestScenarioEpochCrash hard-kills two non-founder validators right after
+// TestScenarioEpochCrash hard-kills two validators right after
 // an epoch boundary lands on node 0, restarts both, and confirms every node
-// converges on the epoch counter. Killing two NON-founders (never the
-// founder) keeps the surviving stake share above two thirds for ANY bond
-// amount at this cluster size, so liveness afterward is guaranteed by
-// arithmetic, not tuning.
+// converges on the epoch counter. Every validator holds the same stake, so
+// losing two at this cluster size leaves the survivors well above two thirds:
+// liveness afterward is guaranteed by arithmetic, not tuning.
 //
-// Teardown is still red on the per-node supply identity: the
-// register_validator traffic the default stake setup generates stamps a
-// storage deposit no coin pays (+1000 per registration), inflating the
-// supply term. Epoch-counter agreement and zero rollback are asserted
+// Epoch-counter agreement and zero rollback are asserted
 // in-scenario (requireEpochConvergence, requireZeroRollback), independent of
-// that teardown chain.
+// the teardown chain.
 func TestScenarioEpochCrash(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")

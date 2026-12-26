@@ -28,11 +28,6 @@ const (
 // signed twice commits twice, a transaction sent again once its last epoch is over is
 // refused by nodes that no longer remember it, and a last epoch already past or too
 // far ahead costs nothing to anyone.
-//
-// Teardown is still red on the per-node supply identity: the default stake
-// setup's non-founder registrations each stamp a storage deposit no coin
-// pays (+1000 per registration), inflating the supply term — the same
-// circumstance as every other 5-node functional scenario in this corpus.
 func TestScenarioSponsored(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")

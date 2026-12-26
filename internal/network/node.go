@@ -565,6 +565,14 @@ func (n *Node) callOnConnect(p *Peer) {
 	}
 }
 
+// hearsMessages reports whether something handles the messages this node receives.
+func (n *Node) hearsMessages() bool {
+	n.handlersMu.RLock()
+	defer n.handlersMu.RUnlock()
+
+	return n.onMessage != nil
+}
+
 // callOnMessage calls the onMessage handler if set.
 func (n *Node) callOnMessage(p *Peer, data []byte) {
 	n.handlersMu.RLock()

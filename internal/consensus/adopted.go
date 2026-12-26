@@ -1,40 +1,13 @@
 package consensus
 
-import (
-	"encoding/binary"
-	"fmt"
+import "BluePods/internal/storage"
 
-	"BluePods/internal/storage"
-)
-
-// stateAdoptedKey marks a data directory whose committed state the node owning
-// it has adopted as its OWN: it either originated that state (a genesis
-// bootstrap) or proved it before going live on it (a verified join). The
-// marker is what separates a restart from a join, and it is deliberately a
-// durable local fact rather than anything derivable from the state itself —
-// see HasAdoptedState.
-var stateAdoptedKey = metaKey("stateAdopted")
-
-// stateAdoptedMark is the marker's value. Only its presence carries meaning.
-var stateAdoptedMark = []byte{1}
-
-// MarkStateAdopted records that the committed state in this data directory is
-// the node's own, so a later start resumes from it instead of re-adopting
-// state from a peer.
-//
-// It is for a node that originates its state: cmd/node's runBootstrap, gated on
-// cfg.Bootstrap so only a genuine genesis start marks. That function is also
-// Run's general fallthrough for any node with no upstream — neither --bootstrap
-// nor --bootstrap-addr — and no resumable local state, and marking on that
-// branch too would launder a refused join's residue into adopted state. A node
-// that joined goes through AdoptState.
-func MarkStateAdopted(db *storage.Storage) error {
-	if err := db.Set(stateAdoptedKey, stateAdoptedMark); err != nil {
-		return fmt.Errorf("persist adopted-state marker:\n%w", err)
-	}
-
-	return nil
-}
+// adoptedNetworkKey holds the fingerprint of the network whose state the node owning
+// this data directory has adopted as its OWN: it either wrote that state at genesis or
+// proved it before going live on it. It is what separates a restart from a join, and
+// it is deliberately a durable local fact rather than anything derivable from the
+// state itself (see AdoptedNetwork).
+var adoptedNetworkKey = metaKey("adoptedNetwork")
 
 // AdoptState makes the state this DAG was given the node's own, once the join has
 // proved it (the snapshot has been attested by a stake quorum of the checkpointed
@@ -42,38 +15,39 @@ func MarkStateAdopted(db *storage.Storage) error {
 // the unverified snapshot such a join leaves on disk from being resumed as if it
 // were the node's own.
 //
-// The mark lands together with the cursor, the epoch and the validators, which a
-// joined node otherwise holds only in memory until it commits a round. Everything
-// else the join wrote is already ahead of it in the log, so a directory that
-// carries the mark is complete, whatever moment the node dies at.
-func (d *DAG) AdoptState() {
+// Everything else the join wrote is already ahead of the record in the log, so a
+// directory that carries the fingerprint is complete, whatever moment the node dies at.
+func (d *DAG) AdoptState(network [32]byte) {
 	d.commitMu.Lock()
 	defer d.commitMu.Unlock()
 
-	mark := storage.KeyValue{Key: stateAdoptedKey, Value: stateAdoptedMark}
-	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV(), mark))
+	d.recordAdoption(network)
 }
 
-// HasAdoptedState reports whether this data directory holds committed state the
-// node may resume from: the marker above, plus the committed state it vouches
-// for (a commit cursor past genesis and the live validator set persisted with
-// it, both written in the same batch by advanceCommitCursor).
+// recordAdoption writes, together, the fingerprint of the network and all a restart
+// reads beside it: the commit cursor, the epoch state and the live validators, which a
+// node that has committed no round yet otherwise holds only in memory. The caller must
+// hold commitMu.
+func (d *DAG) recordAdoption(network [32]byte) {
+	fingerprint := storage.KeyValue{Key: adoptedNetworkKey, Value: network[:]}
+	d.store.saveCommitCursorBatch(d.lastCommitted, append(d.epochStateKVs(), d.liveValidatorsKV(), fingerprint))
+}
+
+// AdoptedNetwork returns the fingerprint of the network whose state this data
+// directory holds as the node's own. ok is false when it holds none.
 //
-// The marker is required, and the committed state alone is NOT enough, because
-// a join refused by the verification gate leaves exactly that state behind: the
-// sync path applies the source's snapshot to local storage and runs the commit
-// loop over it BEFORE the gate decides, so a refused join's directory holds a
-// cursor and a validator set that came off the wire. Resuming on those would
+// The record is complete whenever the fingerprint is there, so nothing else is
+// checked: a commit cursor at zero is a genesis whose first round is still to be
+// decided. The reverse does not hold. A join refused by the verification gate leaves
+// a cursor and a validator set that came off the wire, and resuming on those would
 // let a supervisor's restart loop walk around the gate one crash at a time.
-func HasAdoptedState(db *storage.Storage) bool {
-	if mark, err := db.Get(stateAdoptedKey); err != nil || len(mark) == 0 {
-		return false
+func AdoptedNetwork(db *storage.Storage) (id [32]byte, ok bool) {
+	value, err := db.Get(adoptedNetworkKey)
+	if err != nil || len(value) != len(id) {
+		return id, false
 	}
 
-	cursor, err := db.Get(commitCursorKey)
-	if err != nil || len(cursor) < 8 || binary.BigEndian.Uint64(cursor) == 0 {
-		return false
-	}
+	copy(id[:], value)
 
-	return len(LoadLiveValidators(db)) > 0
+	return id, true
 }

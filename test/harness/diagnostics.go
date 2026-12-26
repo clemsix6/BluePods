@@ -17,10 +17,6 @@ func (c *Cluster) Dump(t *testing.T) {
 	t.Helper()
 
 	for _, n := range c.Nodes() {
-		if n == nil {
-			continue
-		}
-
 		c.dumpNode(t, n)
 	}
 }
@@ -74,7 +70,6 @@ func (c *Cluster) dumpStatus(t *testing.T, n *Node) {
 		return
 	}
 
-	t.Logf("node %d status: round=%d epoch=%d lastCommitted=%d validators=%d strictStart=%d latched=%v",
-		n.Index, status.Round, status.Epoch, status.LastCommitted, status.Validators,
-		status.StrictStart, status.StrictLatched)
+	t.Logf("node %d status: round=%d epoch=%d lastCommitted=%d validators=%d",
+		n.Index, status.Round, status.Epoch, status.LastCommitted, status.Validators)
 }

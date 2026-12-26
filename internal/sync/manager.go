@@ -156,6 +156,13 @@ func (m *SnapshotManager) createSnapshot() {
 	// raw cursor would skip a round on join (I4).
 	cut := m.provider.ExportConsistentCut(vertexHistoryRounds)
 	defer cut.DBSnapshot.Close()
+
+	// A snapshot names its last decided round and has no value for "none": a node
+	// joining on one cut now would take round 0 for decided, and skip it.
+	if cut.Cursor == 0 {
+		return
+	}
+
 	commitRound := lastDecidedRound(cut.Cursor)
 	currentRound := cut.Round
 

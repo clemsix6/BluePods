@@ -17,20 +17,6 @@ func verdictLine(t *testing.T, tx, vertex, reason string) []byte {
 	})
 }
 
-// nodeWithEvents fabricates a node whose journal holds the given event lines.
-func nodeWithEvents(t *testing.T, index int, lines ...[]byte) *Node {
-	t.Helper()
-
-	n := fabricatedNode(t, index)
-	for _, line := range lines {
-		if err := n.Journal().Append(line); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-	}
-
-	return n
-}
-
 // TestCheckSameVerdicts covers what nodes may legitimately publish differently, and
 // the two ways a transaction ends up applied at another place in the order.
 func TestCheckSameVerdicts(t *testing.T) {

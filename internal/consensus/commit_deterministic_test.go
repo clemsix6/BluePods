@@ -148,7 +148,6 @@ func newSpineDAG(t *testing.T, vals []testValidator, vs *ValidatorSet, topRound 
 
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 	dag.round.Store(topRound + 2)
 
@@ -314,7 +313,7 @@ func reuseSet(vals []testValidator) ([]testValidator, *ValidatorSet) {
 	for i, v := range vals {
 		pubkeys[i] = v.pubKey
 	}
-	return vals, NewValidatorSet(pubkeys)
+	return vals, stakedSet(pubkeys)
 }
 
 // connectedRound adds one empty-transaction vertex per validator at round, each
@@ -340,7 +339,6 @@ func TestCheckCommits_SkipAdvancesStragglersRideNext(t *testing.T) {
 	_, vs := reuseSet(vals)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	r0 := connectedRound(t, dag, vals, 0, nil)
 	r1 := connectedRound(t, dag, vals, 1, r0)
@@ -388,38 +386,6 @@ func TestCheckCommits_SkipAdvancesStragglersRideNext(t *testing.T) {
 	}
 }
 
-// TestCheckCommits_FullQuorumLatchesAfterDirectCertification is the C3 regression:
-// the anchor commit loop is the sole caller of markFullQuorumAchieved. After the
-// transition+buffer window, the first round certified DIRECTLY by a strict round-N+1
-// quorum must latch fullQuorumAchieved — otherwise production quorum stays relaxed
-// and validateVertex keeps skipping parent validation forever.
-func TestCheckCommits_FullQuorumLatchesAfterDirectCertification(t *testing.T) {
-	vals, _ := newTestValidatorSet(4)
-	_, vs := reuseSet(vals)
-	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
-	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
-	disableTxAuth(dag)
-
-	// Enter the transition, then move the production round well past the
-	// transition+buffer window so full quorum is allowed to latch on commit.
-	dag.enterTransition(0)
-	dag.round.Store(10000)
-
-	if dag.FullQuorumAchieved() {
-		t.Fatal("full quorum latched before any strict certification")
-	}
-
-	spine := buildTaggedSpine(t, vals, 3) // rounds 0-2 commit via direct certification
-	ingest(dag, spine, forwardOrder(len(spine)))
-
-	dag.checkCommits()
-
-	if !dag.FullQuorumAchieved() {
-		t.Fatal("full quorum did not latch after a strict direct certification")
-	}
-}
-
 // TestCheckCommits_PersistsCommitCursorAcrossRestart verifies ONLY that the commit
 // cursor survives a restart: a node re-opened over the same storage loads the
 // persisted cursor instead of resetting to zero and re-deriving decided rounds. It
@@ -437,7 +403,6 @@ func TestCheckCommits_PersistsCommitCursorAcrossRestart(t *testing.T) {
 	_, vs := reuseSet(vals)
 
 	dag := New(db, vs, nil, testSystemPod, 0, vals[0].privKey, nil)
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
 	spine := buildTaggedSpine(t, vals, 3)
@@ -477,7 +442,6 @@ func TestCheckCommits_ResumesDecidingWithinEpochZeroAfterRestart(t *testing.T) {
 	_, vs := reuseSet(vals)
 
 	dag := New(db, vs, nil, testSystemPod, 0, vals[0].privKey, nil)
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
 	// Deliver only rounds 0..2 before the crash: the node commits through its cursor
@@ -498,7 +462,6 @@ func TestCheckCommits_ResumesDecidingWithinEpochZeroAfterRestart(t *testing.T) {
 	_, vs2 := reuseSet(vals)
 	dag2 := New(db, vs2, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag2.Close() })
-	setEqualStake(dag2, vals, 25)
 	disableTxAuth(dag2)
 
 	ingest(dag2, spine[cut:], forwardOrder(len(spine)-cut))
@@ -529,7 +492,6 @@ func TestCheckCommits_DecidedEpochTailNotReDerivedAfterChurn(t *testing.T) {
 	_, vs := reuseSet(vals)
 
 	dag := New(db, vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
-	setEqualStake(dag, vals, 25)
 
 	// Simulate the state after the first epoch transition: epoch-1 holders frozen and
 	// a one-epoch-ahead proxy frozen, so round-9 producers (epoch 2) can be weighed.

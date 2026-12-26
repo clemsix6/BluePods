@@ -26,7 +26,13 @@ func newStraddleDAG(t *testing.T, vals []testValidator) (*DAG, *mockCoinStore) {
 	store := newMockCoinStore()
 	store.SetTotalSupply(1_000_000_000)
 
-	dag := New(newTestStorage(t), NewValidatorSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil,
+	founders := NewValidatorSet(keysOf(vals))
+	founders.SetSelfStake(vals[0].pubKey, 100)
+	for i, v := range vals {
+		founders.SetRewardCoin(v.pubKey, straddleRewardCoin(i))
+	}
+
+	dag := New(newTestStorage(t), founders, nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(10),
 		WithThermostat(testThermostatParams()),
 		WithListenerMode(),
@@ -37,13 +43,8 @@ func newStraddleDAG(t *testing.T, vals []testValidator) (*DAG, *mockCoinStore) {
 	dag.SetFeeSystem(store, &params, nil)
 
 	for i, v := range vals {
-		coin := straddleRewardCoin(i)
-		store.SetObject(buildTestCoinObject(coin, 0, v.pubKey, 0))
-		dag.validators.SetRewardCoin(v.pubKey, coin)
+		store.SetObject(buildTestCoinObject(straddleRewardCoin(i), 0, v.pubKey, 0))
 	}
-
-	dag.validators.SetSelfStake(vals[0].pubKey, 100)
-	freezeGenesis(dag)
 
 	return dag, store
 }

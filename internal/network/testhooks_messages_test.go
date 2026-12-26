@@ -1,6 +1,9 @@
 package network
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 // TestStateFingerprintRoundTrip verifies the state-fingerprint request/response
 // codec round-trips every field.
@@ -20,6 +23,11 @@ func TestStateFingerprintRoundTrip(t *testing.T) {
 		TotalBonded:  250,
 		Deposits:     40,
 		FeesInFlight: 10,
+		CoinsHeld:    700,
+		Objects: []HeldObject{
+			{ID: [32]byte{0x01}, Version: 3, TrackedVersion: 4, Digest: [32]byte{0xEE}},
+			{ID: [32]byte{0x02}, Version: 7, TrackedVersion: 7, OwnerTracked: true, Digest: [32]byte{31: 0xFF}},
+		},
 	}
 
 	enc := EncodeStateFingerprintResp(want)
@@ -28,8 +36,13 @@ func TestStateFingerprintRoundTrip(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if *got != *want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", got, want)
+	}
+
+	// A response cut inside its object list must error, never read past the end.
+	if _, err := DecodeStateFingerprintResp(enc[:len(enc)-1]); err == nil {
+		t.Fatal("expected error decoding a truncated object list")
 	}
 }
 

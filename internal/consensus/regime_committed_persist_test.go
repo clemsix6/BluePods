@@ -27,30 +27,12 @@ func sortedSetKeys(set *ValidatorSet) []Hash {
 	return keys
 }
 
-// restoreLiveSet rebuilds a live validator set from durably persisted infos, the
-// test stand-in for the node's restart rebuild (every field including the reward
-// coin), so a restarted DAG starts from the same live set the node would.
-func restoreLiveSet(infos []*ValidatorInfo) *ValidatorSet {
-	if len(infos) == 0 {
-		return nil
-	}
-
-	vs := NewValidatorSet(nil)
-	for _, v := range infos {
-		vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-		vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-	}
-
-	return vs
-}
-
 // TestRestartRefreezesFullCommitteePastBoundary asserts that a node restarted in an
 // epoch past the genesis epoch refreezes the SAME committee at the next boundary as
 // it held before the restart. The committed member set drives the freeze, so it must
-// survive a restart: without durable persistence it comes back empty, the bootstrap
-// path re-seeds only the founder, and the next boundary freezes a founder-only
-// committee — a durable fork of the execution shard, routed reads, and BLS quorum
-// resolution.
+// survive a restart: without durable persistence it comes back as the founders alone,
+// and the next boundary freezes a committee without whoever registered since: a durable
+// fork of the execution shard, routed reads, and BLS quorum resolution.
 func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	vals, vs := seededValidatorSet(4)
 	const epochLen = 4
@@ -81,31 +63,24 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	db1.Close()
 
 	// Phase 2: restart over the same data dir. The live set is rebuilt from durable
-	// state exactly as the node does (LoadLiveValidators); NO test helper re-seeds the
-	// committed set, so committedMembers comes only from restore plus the bootstrap
-	// founder re-seed below.
+	// state exactly as the node does. A single founder is given, so
+	// the other members can only come from the restored set.
 	db2, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("reopen storage: %v", err)
 	}
 	t.Cleanup(func() { db2.Close() })
 
-	restored := restoreLiveSet(LoadLiveValidators(db2))
-	if restored == nil || restored.Len() != len(vals) {
-		t.Fatalf("live validator set not restored from durable state: %+v", restored)
-	}
-
-	dag2 := New(db2, restored, nil, testSystemPod, 0, vals[0].privKey, nil,
+	dag2 := New(db2, stakedSet(keysOf(vals[:1])), nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithEpochLength(epochLen), WithListenerMode())
 	defer dag2.Close() // before db2, which its loops read
 
-	// The bootstrap path re-seeds ONLY the founder into the committed set on every
-	// start (SeedGenesisValidator). Mimic that so committedMembers reflects what a
-	// real restart holds after boot.
-	dag2.commitMu.Lock()
-	dag2.recordCommittedMember(vals[0].pubKey, dag2.lastCommitted)
+	if restored := dag2.validators.Len(); restored != len(vals) {
+		t.Fatalf("live set restored with %d validators, want %d", restored, len(vals))
+	}
 
 	// Cross the next boundary and read the frozen committee under the same lock.
+	dag2.commitMu.Lock()
 	dag2.transitionEpoch(2 * epochLen)
 	committeeAfter := sortedSetKeys(dag2.epochHolders)
 	dag2.commitMu.Unlock()
@@ -126,38 +101,31 @@ func TestSyncAdoptsFullCommitteePastBoundary(t *testing.T) {
 	vals, vs := seededValidatorSet(4)
 	const epochLen = 4
 
-	// A source already past the first boundary (epoch 1, latched) with the full
+	// A source already past the first boundary (epoch 1) with the full
 	// four-member committee committed.
 	src := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(epochLen))
 	t.Cleanup(func() { src.Close() })
-	setEqualStake(src, vals, 25) // freezes genesis: committedMembers = all four
 
 	src.commitMu.Lock()
 	src.setCurrentEpoch(1)
 	src.epochHolders = snapshotOf(src.validators)
 	src.prevEpochHolders = snapshotOf(src.validators)
-	src.strictLatched = true
-	src.strictStartRound = 2
 	committeeSource := sortedSetKeys(src.epochHolders)
 	src.commitMu.Unlock()
 
 	_, blob := src.ExportRegimeState()
 
 	// A joiner boots fresh and installs the sync-carried regime state.
-	joiner := New(newTestStorage(t), NewValidatorSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil,
-		WithEpochLength(epochLen), WithSyncedRegimeState(blob), WithLastCommittedRound(5))
+	joiner := New(newTestStorage(t), stakedSet(keysOf(vals[:1])), nil, testSystemPod, 0, vals[0].privKey, nil,
+		WithEpochLength(epochLen), WithSyncedRegimeState(blob), WithLastCommittedRound(5),
+		WithSyncedValidators(vs.All()))
 	t.Cleanup(func() { joiner.Close() })
-
-	// Give the joiner the live set a real synced node rebuilds from the snapshot.
-	for _, v := range vals {
-		joiner.validators.SetSelfStake(v.pubKey, 25)
-	}
 
 	joiner.commitMu.Lock()
 	// A synced node past the genesis epoch rebuilt its committed set from the first
 	// committed registration it observed, holding a partial set. Mimic that single
 	// observation so the boundary freeze reflects what such a node would hold.
-	joiner.recordCommittedMember(vals[1].pubKey, joiner.lastCommitted)
+	joiner.recordCommittedMember(vals[1].pubKey)
 
 	// Cross the next boundary and read the frozen committee under the same lock.
 	joiner.transitionEpoch(2 * epochLen)

@@ -1,20 +1,24 @@
 package consensus
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 
+	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 )
 
 // The regime state a sync snapshot must carry so a joiner landing AFTER the first
 // epoch boundary is not left with zero epoch state (which would make HoldersForEpoch
 // return false forever and wedge the commit loop — C2). It is the current epoch, the
-// three holder snapshots, and the strict latch, read as ONE consistent cut and
-// installed at construction, overriding any stale local epoch state (I3).
+// three holder snapshots, the member sets and the settlement accumulators, read as
+// ONE consistent cut and installed at construction, overriding any stale local epoch
+// state (I3). The committee it claims for epoch 0 is never used: that one belongs to
+// the founders (see freezeFounders).
 
 // ExportRegimeState reads the commit cursor together with the encoded regime state
-// (current epoch, the three holder snapshots, the strict latch) as ONE consistent cut
-// under commitMu, for a sync snapshot to carry. Pairing the cursor with the epoch state
+// as ONE consistent cut under commitMu, for a sync snapshot to carry. Pairing the cursor with the epoch state
 // in a single hold is load-bearing: the commit loop advances lastCommitted and
 // transitions the epoch under the same commitMu, so a boundary that would otherwise land
 // between two separate reads cannot pair a pre-boundary cursor with post-boundary epoch
@@ -28,13 +32,11 @@ func (d *DAG) ExportRegimeState() (cursor uint64, blob []byte) {
 }
 
 // encodeRegimeState serializes the regime state a sync snapshot carries: the epoch
-// counter, the strict latch, the three holder snapshots, the eligibility sets, and
-// the epoch settlement accumulators. The caller must hold commitMu so the encoded
+// counter, the three holder snapshots, the eligibility sets, the committed members,
+// and the epoch settlement accumulators. The caller must hold commitMu so the encoded
 // bytes pair with a consistent commit cursor.
 func (d *DAG) encodeRegimeState() []byte {
 	buf := binary.BigEndian.AppendUint64(nil, d.currentEpoch)
-	buf = append(buf, boolByte(d.strictLatched))
-	buf = binary.BigEndian.AppendUint64(buf, d.strictStartRound)
 	buf = appendHolderBlob(buf, d.epochHolders)
 	buf = appendHolderBlob(buf, d.prevEpochHolders)
 	buf = appendHolderBlob(buf, d.nextEpochHolders)
@@ -55,7 +57,7 @@ func (d *DAG) encodeRegimeState() []byte {
 
 	// Epoch settlement accumulators: a joiner landing mid-epoch must reach the
 	// boundary with the same fees and liveness as the source, or the reward mint
-	// forks (C-2). Length-prefixed, so the tail is append-only safe.
+	// forks (C-2).
 	buf = d.appendEpochAccumulators(buf)
 
 	return buf
@@ -76,7 +78,7 @@ func (d *DAG) encodeRegimeState() []byte {
 type ConsistentCut struct {
 	Cursor         uint64               // Cursor is the raw next-to-decide commit cursor
 	Round          uint64               // Round is the current (latest) round at the cut, the vertex window's upper bound
-	Regime         []byte               // Regime is the encoded epoch/latch/accumulator state
+	Regime         []byte               // Regime is the encoded epoch/membership/accumulator state
 	Vertices       []VertexEntry        // Vertices are the exported vertices with committed flags
 	TrackerEntries []ObjectTrackerEntry // TrackerEntries are the object versions/replication/fees
 	Validators     []*ValidatorInfo     // Validators is the validator set at the cut (deep copies)
@@ -122,7 +124,9 @@ func (d *DAG) ExportConsistentCut(historyRounds uint64) ConsistentCut {
 // WithSyncedRegimeState installs sync-carried regime state at construction. It runs
 // in the options loop, AFTER restoreEpochState, so it overrides any stale local
 // epoch keys left in the joiner's data dir: syncing must never leave stale local
-// holders beside an imported cursor. An empty blob is ignored (no regime carried).
+// holders beside an imported cursor. An empty blob is ignored (no regime carried),
+// and so is one CheckRegimeState refuses, which the caller must not adopt a snapshot
+// with.
 func WithSyncedRegimeState(blob []byte) Option {
 	return func(d *DAG) {
 		if len(blob) == 0 {
@@ -133,20 +137,55 @@ func WithSyncedRegimeState(blob []byte) Option {
 	}
 }
 
-// applyRegimeState decodes and installs the epoch and latch state, replacing whatever
-// restoreEpochState loaded. It adopts the source's committed member set from the blob
-// at any epoch, so a node synced past the genesis epoch refreezes the same committee
-// as the network instead of rebuilding a partial set locally.
+// CheckRegimeState refuses regime state that is not exactly what encodeRegimeState
+// writes. The blob comes from a peer, and a truncated one or one of another layout
+// would otherwise decode into another epoch or another committee without a word.
+// Encoding the decoded state again covers every field at once.
+func CheckRegimeState(blob []byte) error {
+	probe := &DAG{}
+	probe.readRegimeState(blob)
+
+	if !bytes.Equal(probe.encodeRegimeState(), blob) {
+		return errors.New("regime state is truncated or malformed")
+	}
+
+	return nil
+}
+
+// applyRegimeState installs the epoch state a snapshot carries, replacing whatever
+// restoreEpochState loaded. A refused blob changes nothing.
 func (d *DAG) applyRegimeState(blob []byte) {
-	if len(blob) < 17 {
+	if err := CheckRegimeState(blob); err != nil {
+		logger.Error("synced regime state refused", "error", err)
 		return
 	}
 
-	d.setCurrentEpoch(binary.BigEndian.Uint64(blob[0:8]))
-	d.strictLatched = blob[8] != 0
-	d.strictStartRound = binary.BigEndian.Uint64(blob[9:17])
+	d.clearAccumulators()
+	d.readRegimeState(blob)
 
-	rest := blob[17:]
+	// None of this is on this node's disk yet, and an ordinary round only rewrites
+	// what it changes: the first round committed here must take the whole state with
+	// its cursor, or a restart would resume the cursor in the genesis epoch.
+	d.regimeDirty = true
+
+	// Publish the synced quad. This runs at construction, in the options loop
+	// (see WithSyncedRegimeState), strictly before the commit loop or any
+	// other goroutine starts, so there is nothing to race.
+	d.publishEpochMirror()
+}
+
+// readRegimeState decodes a blob into d, field by field. It adopts the source's
+// committed member set at any epoch, so the joiner freezes the same committee as the
+// network instead of rebuilding a partial set locally. A blob too short to hold the
+// epoch counter leaves d untouched.
+func (d *DAG) readRegimeState(blob []byte) {
+	if len(blob) < 8 {
+		return
+	}
+
+	d.setCurrentEpoch(binary.BigEndian.Uint64(blob))
+
+	rest := blob[8:]
 	d.epochHolders, rest = readHolderBlob(rest)
 	d.prevEpochHolders, rest = readHolderBlob(rest)
 	d.nextEpochHolders, rest = readHolderBlob(rest)
@@ -162,19 +201,8 @@ func (d *DAG) applyRegimeState(blob []byte) {
 	d.committedMembers, rest = readMemberBlob(rest)
 
 	// Install the carried settlement accumulators so the joiner mints identically at
-	// the next boundary. An older, shorter blob leaves rest empty and keeps the zero
-	// accumulators.
+	// the next boundary.
 	d.readEpochAccumulators(rest)
-
-	// None of this is on this node's disk yet, and an ordinary round only rewrites
-	// what it changes: the first round committed here must take the whole state with
-	// its cursor, or a restart would resume the cursor in the genesis epoch.
-	d.regimeDirty = true
-
-	// Publish the synced quad. This runs at construction, in the options loop
-	// (see WithSyncedRegimeState), strictly before the commit loop or any
-	// other goroutine starts, so there is nothing to race.
-	d.publishEpochMirror()
 }
 
 // appendHolderBlob appends a length-prefixed encoded holder snapshot to buf. A nil

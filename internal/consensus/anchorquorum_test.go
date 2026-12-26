@@ -47,7 +47,6 @@ func newJoinerDAG(t *testing.T, mgr *index.Manager) ([]testValidator, *DAG) {
 
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	return vals, dag
 }

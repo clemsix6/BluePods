@@ -74,13 +74,7 @@ func (d *DAG) transitionEpoch(round uint64) {
 	// Retain the outgoing epoch's snapshot for the grace window so an ATX
 	// collected late in the previous epoch still verifies shortly after the
 	// boundary. snapshotEpochHolders overwrites d.epochHolders, so capture first.
-	// The genesis epoch holds no frozen snapshot (it tracks the live set), so
-	// freeze the current validators as its retained snapshot at this first boundary.
-	if d.epochHolders != nil {
-		d.prevEpochHolders = d.epochHolders
-	} else {
-		d.prevEpochHolders = snapshotOf(d.validators)
-	}
+	d.prevEpochHolders = d.epochHolders
 
 	d.snapshotEpochHolders()
 
@@ -101,15 +95,10 @@ func (d *DAG) transitionEpoch(round uint64) {
 	// Mirror the three holder moves for designation eligibility: retain the outgoing
 	// eligible set for the grace slot, freeze the new one from the produced set at
 	// this boundary (a member with no committed vertex here stays ineligible for the
-	// WHOLE incoming epoch), and reuse it as the forward proxy. The genesis fallback
-	// mirrors snapshotOf: an epoch-0 tail that never froze eligibility retains the
-	// produced set as observed now.
-	if d.eligibleHolders != nil {
-		d.prevEligibleHolders = d.eligibleHolders
-	} else {
-		d.prevEligibleHolders = d.snapshotProduced()
-	}
-
+	// WHOLE incoming epoch), and reuse it as the forward proxy. An absent set is
+	// retained as absent: epoch 0 designates every founder, before its boundary and
+	// after it.
+	d.prevEligibleHolders = d.eligibleHolders
 	d.eligibleHolders = d.snapshotProduced()
 	d.nextEligibleHolders = d.eligibleHolders
 
@@ -515,15 +504,11 @@ func sortedMemberKeys(set map[Hash]bool) []Hash {
 // genesis, committed bonds, and epoch rewards move stake). Respects maxChurnPerEpoch
 // for additions: excess additions are excluded.
 //
-// The membership filter matters because the live set is NOT network-uniform at every
-// instant: a joining node optimistically self-adds its own registration to the live
-// set before that registration commits (cmd/node/registration.go selfAddToValidatorSet
-// -> AddValidator). That phantom sits in the live set on the self-adding node ONLY, is
-// absent from committedMembers, and — never having committed — is absent from
-// epochAdditions too, so the addition filter alone would admit it and fork the frozen
-// snapshot on that one node. Because the frozen snapshot then drives Rendezvous
-// sharding, routed reads, and BLS quorum resolution, that fork is durable. Freezing
-// from committed membership excludes the phantom on every node alike.
+// The membership filter guards the frozen snapshot against a validator that one node
+// alone holds in its live set. Such a validator is absent from epochAdditions, so the
+// addition filter would admit it and fork the snapshot on that node. Because the
+// snapshot drives Rendezvous sharding, routed reads, and BLS quorum resolution, the
+// fork would be durable.
 func (d *DAG) snapshotEpochHolders() {
 	validators := d.validators.All()
 	d.epochHolders = NewValidatorSet(nil)
@@ -539,15 +524,9 @@ func (d *DAG) snapshotEpochHolders() {
 		additionSet[a] = true
 	}
 
-	// An empty committedMembers means a unit test built the whole committee up front
-	// with no self-add to exclude (see freezeGenesis); treat every live validator as
-	// committed then. In production committedMembers always carries the genesis
-	// founder, so the filter is active from the first boundary on.
-	tracked := len(d.committedMembers) > 0
-
 	for _, v := range validators {
-		// Never freeze an uncommitted optimistic self-add into the epoch committee.
-		if tracked && !d.committedMembers[v.Pubkey] {
+		// Never freeze a validator no committed registration admitted.
+		if !d.committedMembers[v.Pubkey] {
 			continue
 		}
 
@@ -605,19 +584,6 @@ func sortedAdditions(additions []Hash, limit int) []Hash {
 func (d *DAG) clearEpochState() {
 	d.epochAdditions = nil
 }
-
-// InitEpochHolders is a no-op: the genesis epoch's holder snapshot is not taken
-// here.
-//
-// The epoch-0 holder set is the frozen GENESIS snapshot, built from committed
-// registrations only (genesis seeding plus committed register_validator
-// transactions) and refrozen as that committed set grows, then fixed at the strict
-// latch until the first epoch boundary. Freezing it here from the live validator
-// set would capture a partial, per-node-divergent set (an optimistic self-add is
-// not yet committed), so the freeze is driven by the commit path instead. Until it
-// is frozen, HoldersForEpoch reports epoch 0 unresolved and the commit loop waits;
-// it never reads the live, mutating set on the anchor path.
-func (d *DAG) InitEpochHolders() {}
 
 // setCurrentEpoch moves the live epoch and its lock-free mirror together. EVERY
 // write to currentEpoch goes through it: productionEpoch reads the mirror without
@@ -687,10 +653,8 @@ func (d *DAG) CommitEpochForRound(round uint64) uint64 {
 // HoldersForEpoch returns the holder snapshot for the given epoch, selecting the
 // current snapshot for currentEpoch and the retained previous snapshot for
 // currentEpoch-1. It NEVER falls back to the live, mutating validator set on the
-// anchor path: a missing snapshot returns false so the commit loop WAITs. During
-// the genesis epoch the current snapshot is the frozen genesis holder set (frozen
-// from committed registrations at the strict latch, refrozen as the committed set
-// grows before it); until it is frozen, epoch 0 is unresolved and the loop waits.
+// anchor path: a missing snapshot returns false so the commit loop WAITs. Epoch 0
+// always resolves to the founders given at construction (see freezeFounders).
 //
 // It reads the atomic epochMirror rather than currentEpoch/epochHolders/
 // prevEpochHolders/nextEpochHolders directly: the commit path is not its only
@@ -717,10 +681,9 @@ func (d *DAG) HoldersForEpoch(epoch uint64) (*validators.ValidatorSet, bool) {
 	}
 
 	// One epoch ahead: resolve to the frozen forward proxy so the anchor rule can
-	// cross an epoch tail. The proxy is frozen at the first transition; during the
-	// genesis epoch (currentEpoch 0, no proxy yet) the round-N+1 citers of the epoch-0
-	// tail fall in epoch 1, so resolve them to the frozen GENESIS committee (not the
-	// live set). Without this the first epoch boundary is undecidable and the commit
+	// cross an epoch tail. The proxy is frozen at the first transition; during epoch 0
+	// (no proxy yet) the round-N+1 citers of its tail fall in epoch 1, so resolve them
+	// to the founders (not the live set). Without this the first epoch boundary is undecidable and the commit
 	// loop wedges on it before any transition can freeze a proxy.
 	if epoch == snap.epoch+1 {
 		if snap.next != nil {

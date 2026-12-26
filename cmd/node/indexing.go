@@ -23,14 +23,14 @@ import (
 // All three construction paths pass these options, and each has installed the
 // state they name by the time it calls New:
 //
-//   - fresh chain: nothing to rebuild — the genesis object arrives moments
-//     later through seedGenesisState's own tracker feed, and the founder's
-//     stake through the committed-member refreeze;
+//   - fresh chain: nothing to rebuild — the starting coins arrive moments
+//     later through the genesis write's own tracker feed, and the validator
+//     tree is built from the founders New froze;
 //   - restart: the persisted tracker, domain registry, live validator set and
 //     epoch holders all come back from the data directory inside New;
 //   - sync: WithImportData carries the snapshot's tracker, ImportDomains wrote
 //     its domains before initState reopened the handle passed here, and
-//     buildValidatorSetFromSnapshot rebuilt its validator set.
+//     WithSyncedValidators rebuilds its validator set.
 //
 // Either way the index is correct BEFORE this node produces or verifies a
 // single vertex. A node that skipped this anchors an empty index's roots —

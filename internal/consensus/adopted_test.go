@@ -35,58 +35,49 @@ func persistCommittedState(t *testing.T, db *storage.Storage, round uint64) {
 	s.saveCommitCursorBatch(round, []storage.KeyValue{{Key: liveValidatorsKey, Value: encodeLiveValidators(set)}})
 }
 
-// TestHasAdoptedState_FreshDirectory is the joiner's own shape: a node starting
+// TestAdoptedNetwork_FreshDirectory is the joiner's own shape: a node starting
 // on an empty data directory owns no state, so it must take the sync path and
 // its verification gate.
-func TestHasAdoptedState_FreshDirectory(t *testing.T) {
+func TestAdoptedNetwork_FreshDirectory(t *testing.T) {
 	db := adoptedTestStore(t)
 
-	if HasAdoptedState(db) {
+	if _, ok := AdoptedNetwork(db); ok {
 		t.Fatal("an empty data directory reported adopted state: a joiner would skip the verification gate")
 	}
 }
 
-// TestHasAdoptedState_UnverifiedSyncResidue is the security case. A join
+// TestAdoptedNetwork_UnverifiedSyncResidue is the security case. A join
 // refused by the checkpoint gate has ALREADY written the source's snapshot into
 // this directory and let the commit loop persist a cursor and a live validator
 // set from it. None of that is this node's own state, so the next start must
 // still take the sync path and face the gate again.
-func TestHasAdoptedState_UnverifiedSyncResidue(t *testing.T) {
+func TestAdoptedNetwork_UnverifiedSyncResidue(t *testing.T) {
 	db := adoptedTestStore(t)
 
 	persistCommittedState(t, db, 41)
 
-	if HasAdoptedState(db) {
+	if _, ok := AdoptedNetwork(db); ok {
 		t.Fatal("committed state alone reported as adopted: a refused join would be resumed as its own on the next start, walking around the gate")
 	}
 }
 
-// TestHasAdoptedState_MarkedWithoutState covers the reverse residue: a marker
-// with no committed state behind it (a node marked at genesis that never
-// committed a round) is nothing to resume from.
-func TestHasAdoptedState_MarkedWithoutState(t *testing.T) {
+// TestAdoptedNetwork_OnlyAWholeFingerprint checks that a value which cannot be a
+// fingerprint names no network, and that a whole one is read back as written.
+func TestAdoptedNetwork_OnlyAWholeFingerprint(t *testing.T) {
 	db := adoptedTestStore(t)
+	want := [32]byte{1, 31: 2}
 
-	if err := MarkStateAdopted(db); err != nil {
-		t.Fatalf("mark state adopted: %v", err)
-	}
-
-	if HasAdoptedState(db) {
-		t.Fatal("a marker with no commit cursor reported adopted state: there is nothing to resume from")
-	}
-}
-
-// TestHasAdoptedState_AdoptedAndCommitted is the resume shape: a node that
-// marked this directory as its own and committed rounds into it boots from it.
-func TestHasAdoptedState_AdoptedAndCommitted(t *testing.T) {
-	db := adoptedTestStore(t)
-
-	persistCommittedState(t, db, 77)
-	if err := MarkStateAdopted(db); err != nil {
-		t.Fatalf("mark state adopted: %v", err)
-	}
-
-	if !HasAdoptedState(db) {
-		t.Fatal("a node's own committed state reported as foreign: it would re-sync and re-verify state it produced itself")
+	for name, tc := range map[string]struct {
+		value []byte // value is what the storage holds under the key
+		ok    bool   // ok is whether it names a network
+	}{
+		"empty": {[]byte{}, false}, "short": {want[:31], false}, "long": {append(want[:], 0), false}, "whole": {want[:], true},
+	} {
+		if err := db.Set(adoptedNetworkKey, tc.value); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := AdoptedNetwork(db); ok != tc.ok || (ok && id != want) {
+			t.Errorf("%s value: network %x, ok %v, want ok %v", name, id, ok, tc.ok)
+		}
 	}
 }

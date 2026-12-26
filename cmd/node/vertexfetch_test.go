@@ -48,10 +48,9 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 
 	n = &Node{
 		cfg: &Config{
-			PrivateKey:    priv,
-			QUICAddress:   "127.0.0.1:0",
-			InitialMint:   1_000_000,
-			MinValidators: 2,
+			PrivateKey:  priv,
+			QUICAddress: "127.0.0.1:0",
+			Network:     loneNetwork(t, priv),
 		},
 		storage: db,
 		network: netNode,
@@ -70,6 +69,14 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 // transactions) so a listener DAG holding its producer accepts it through AddVertex.
 // It returns the serialized bytes and the vertex hash.
 func buildRound0Vertex(t *testing.T, priv ed25519.PrivateKey) ([]byte, consensus.Hash) {
+	t.Helper()
+
+	return buildVertexAt(t, priv, 0, 0)
+}
+
+// buildVertexAt builds an empty vertex without parents, signed by priv for the given
+// round and epoch. It returns the serialized bytes and the vertex hash.
+func buildVertexAt(t *testing.T, priv ed25519.PrivateKey, round, epoch uint64) ([]byte, consensus.Hash) {
 	t.Helper()
 
 	var producer [32]byte
@@ -99,14 +106,14 @@ func buildRound0Vertex(t *testing.T, priv ed25519.PrivateKey) ([]byte, consensus
 		if hash != nil {
 			types.VertexAddHash(b, hashVec)
 		}
-		types.VertexAddRound(b, 0)
+		types.VertexAddRound(b, round)
 		types.VertexAddProducer(b, prodVec)
 		if sig != nil {
 			types.VertexAddSignature(b, sigVec)
 		}
 		types.VertexAddParents(b, parents)
 		types.VertexAddTransactions(b, txs)
-		types.VertexAddEpoch(b, 0)
+		types.VertexAddEpoch(b, epoch)
 		if bodyHash != nil {
 			types.VertexAddBodyHash(b, bodyHashVec)
 		}
@@ -139,6 +146,7 @@ func startServingNode(t *testing.T, producer ed25519.PrivateKey, vertex []byte) 
 	copy(prod[:], producer.Public().(ed25519.PublicKey))
 
 	vs := consensus.NewValidatorSet([]consensus.Hash{prod})
+	vs.SetSelfStake(prod, 25)
 	n.dag = consensus.New(n.storage, vs, nil, n.systemPod, 0, n.cfg.PrivateKey, n.state)
 	t.Cleanup(func() { n.dag.Close() })
 
@@ -166,9 +174,11 @@ func newListenerClient(t *testing.T, producer ed25519.PrivateKey) *Node {
 	var prod consensus.Hash
 	copy(prod[:], producer.Public().(ed25519.PublicKey))
 
-	result := &snapshotResult{
-		validators: []*consensus.ValidatorInfo{{Pubkey: prod}},
-	}
+	founders := consensus.NewValidatorSet(nil)
+	founders.AddWithStake(prod, "", [48]byte{}, 25, 0, false)
+	n.cfg.Network = networkOf(founders)
+
+	result := &snapshotResult{validators: founders.All()}
 
 	if err := n.initSyncedConsensus(result); err != nil {
 		t.Fatalf("listener init: %v", err)
@@ -197,18 +207,15 @@ func waitForVertex(n *Node, hash consensus.Hash) bool {
 
 // TestVertexFetcherWiredOnEveryConstructionPath is the anti-regression guard for the
 // bug this task fixes: the recovery was shipped with SetVertexFetcher never called, so
-// every joiner stalled. Each real DAG construction path — bootstrap, synced validator,
+// every joiner stalled. Each real DAG construction path — founder, synced validator,
 // synced listener — must leave a fetcher wired.
 func TestVertexFetcherWiredOnEveryConstructionPath(t *testing.T) {
-	bootstrap := newFetchTestNode(t)
-	bootstrap.cfg.Bootstrap = true
-	if err := bootstrap.initConsensus(); err != nil {
-		t.Fatalf("bootstrap init: %v", err)
+	founder := newFetchTestNode(t)
+	openConsensus(t, founder)
+	if !founder.dag.VertexFetcherWired() {
+		t.Fatal("founder construction path did not wire the vertex fetcher")
 	}
-	if !bootstrap.dag.VertexFetcherWired() {
-		t.Fatal("bootstrap construction path did not wire the vertex fetcher")
-	}
-	bootstrap.dag.Close()
+	founder.dag.Close()
 
 	validator := newFetchTestNode(t)
 	if err := validator.initSyncedConsensus(&snapshotResult{}); err != nil {
