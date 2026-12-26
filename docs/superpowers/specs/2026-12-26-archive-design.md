@@ -81,11 +81,11 @@ It would be a failure, even if everything else worked, that:
 | Transactions per second | A day | 50 GB hold |
 |---|---|---|
 | 1 | about 0.1 GB | more than a year |
-| 10 | 0.7 GB | 70 days |
-| 100 | 6.7 GB | 7 days |
-| 1,000 | 67 GB | 18 hours |
+| 10 | 0.7 GB | 2 months |
+| 100 | 7 GB | a week |
+| 1,000 | 70 GB | 17 hours |
 
-This comes from 779 bytes per transaction, measured on a million of them with their content, two objects and three keys each. A larger content adds its own size. Rounds come on top: about 40 MB a day at rest and 0.4 GB at full pace, by calculation.
+This comes from about 800 bytes per transaction, with its content, two objects and three keys. A first measure gave 779, and a draft closer to the real entries 896. The real figure comes with the code. A larger content adds its own size. Rounds come on top: about 40 MB a day at rest and 0.4 GB at full pace, by calculation.
 
 **Hours and days outlast the rest.** The counts of each hour, and what each validator did and earned each day, live in a small database apart and stay when transactions leave. By calculation, they weigh 3 MB a year with ten validators and 25 MB with a thousand.
 
@@ -96,8 +96,8 @@ This comes from 779 bytes per transaction, measured on a million of them with th
 | What | Filed by | Holds |
 |---|---|---|
 | Round | number | date, decision, counts, share of the stake that signed, and one bit per validator for who did. The arrival times leave with the window |
-| Transaction | place in the order, and hash | the signed transaction, outcome, reason, fee, and the balance of each coin it touched |
-| Object version | object, then version | transaction, date, kind, and the amount of a coin or a delegation |
+| Transaction | place in the order, and hash | the signed transaction, outcome, reason, fee. The balance of each coin it touched is under the coin, at the same place |
+| Object change | object, then place in the order | transaction, version, date, kind, and the amount of a coin or a delegation before and after. A reward changes a coin without a new version, and is there too |
 | Name | name, then place | what happened to it, object, owner, end of lease |
 | Key | key, then place | whether it signed, paid or received, and what this did to its balance |
 | Hour | hour | the counts of the curves |
@@ -138,7 +138,7 @@ An archive is a list of ranges, each without a gap. A hole appears when the node
 
 | New request | Maximum per answer | Largest answer (calculated) |
 |---|---|---|
-| `ListVersions(object, before version)` | 100 | 10 KB |
+| `ListVersions(object, before position)` | 100 | 10 KB |
 | `ListNameEvents(name, before position)` | 100 | 25 KB |
 | `ListHours(from, to)` | 200 | 60 KB |
 | `ListEpochs(validator or network, by epoch or by day, before)` | 200 | 20 KB |
