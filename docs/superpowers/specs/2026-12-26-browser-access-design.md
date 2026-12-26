@@ -262,7 +262,7 @@ interface Start {
 - **`live()`** is the feed. It resumes by itself after a cut or a change of node, and acknowledges what the caller has handled.
 - **Identifiers are hexadecimal strings, amounts are `bigint`.**
 
-**Errors** carry a code, since browsers give nothing usable: `unreachable`, with what was tried on each node; `entry_expired`, when the fingerprints of a node have run out, which the library sees by their date; `other_network`; `other_version`; `busy`; `too_large`; `changed`; `refused`, with the reason of the node. The library puts its own deadline on every wait, because a browser may never end one.
+**Errors** carry a code, since browsers give nothing usable: `unreachable`, with what was tried on each node; `entry_expired`, when the fingerprints of a node have run out, which the library sees by their date; `other_network`; `other_version`; `busy`; `too_large`; `unsupported`, for what the browser or this delivery cannot do; `changed`; `refused`, with the reason of the node. The library puts its own deadline on every wait, because a browser may never end one.
 
 **Serving it.** Compressed with Brotli, the WebAssembly file goes from 5.3 to 1.1 MB. A site with a strict content policy must allow WebAssembly.
 
@@ -301,7 +301,7 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 | Provable state (#58) | The second delivery only |
 | Object dates | The second delivery only: the network time in the proven state, which tells an old state from a recent one. The rest of that delivery works without it |
 
-**Two deliveries.** The first reads, pays, creates objects and follows the network, and serves an explorer. The second adds the proofs, the words they change in sections 6 and 7, and every call that names an object only some validators keep, since the form of its transaction changes with the hash. A site where people hold something of value should wait for the second: a balance is only the word of a node until then.
+**Two deliveries.** The first reads, pays, creates objects and follows the network, and serves an explorer. The second adds the proofs, the words they change in sections 6 and 7, the general `call`, and every write that names an object only some validators keep, since the form of these transactions changes with the hash. Until then the library refuses them before any signature, with the code `unsupported`. A site where people hold something of value should wait for the second: a balance is only the word of a node until then.
 
 ## 14. What stays open
 
@@ -344,6 +344,7 @@ Decided by the supervisor:
 - History is separate work.
 - The wallet is an app, on phones and computers, never a web page. The key of a page stays in Ed25519, and is limited (2026-12-26, after the first approval).
 - Every object has the hash of its content in the state, so no page gathers signatures of holders (2026-12-26, with the design of that hash).
+- Two deliveries: first reading, paying, creating objects and following the network, then calling pods from a page, once a transaction carries that hash (2026-12-27).
 
 Calls of this design:
 
