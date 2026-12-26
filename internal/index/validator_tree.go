@@ -34,7 +34,7 @@ type ValidatorLeaf struct {
 // either way, and is what makes a rebuild from a snapshot deterministic
 // regardless of the snapshot's iteration order.
 type ValidatorTree struct {
-	smt *SMT
+	smt SMT // smt is the underlying tree
 
 	// values retains the encoded leaf of every entry the last Rebuild took, in
 	// no meaningful order. The SMT itself cannot be enumerated, and a quorum
@@ -47,7 +47,7 @@ type ValidatorTree struct {
 
 // NewValidatorTree returns an empty validator tree.
 func NewValidatorTree() *ValidatorTree {
-	return &ValidatorTree{smt: New()}
+	return &ValidatorTree{}
 }
 
 // Rebuild replaces the tree's contents wholesale with entries: any leaf from
@@ -55,7 +55,7 @@ func NewValidatorTree() *ValidatorTree {
 // on the entries set, never on its order — the same guarantee the underlying
 // SMT already provides for Insert order.
 func (t *ValidatorTree) Rebuild(entries []ValidatorLeaf) {
-	fresh := New()
+	var fresh SMT
 	values := make([][]byte, 0, len(entries))
 
 	for _, e := range entries {

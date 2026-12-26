@@ -17,12 +17,12 @@ type DomainLeaf struct {
 // DomainTree is a flat SMT keyed by blake3(name), answering domain resolution
 // with one inclusion or absence proof per name.
 type DomainTree struct {
-	smt *SMT // smt is the underlying tree; the type never reaches outside this file
+	smt SMT // smt is the underlying tree; the type never reaches outside this file
 }
 
 // NewDomainTree returns an empty domain tree.
 func NewDomainTree() *DomainTree {
-	return &DomainTree{smt: New()}
+	return &DomainTree{}
 }
 
 // Set inserts or overwrites the leaf for leaf.Name.
