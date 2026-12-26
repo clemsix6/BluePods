@@ -130,7 +130,7 @@ func writeCoinBalance(data []byte, newBalance uint64) []byte {
 // other field (ID, replication, content, fees). A reparent rewrites the
 // stored body's owner to mirror the tracker's new parent reference, restoring
 // the invariant that body owner bytes equal the current parent bytes; the
-// version is stamped from the caller (the tracker's post-checkAndUpdate
+// version is stamped from the caller (the tracker's already-advanced
 // version) so the held copy GetObject serves never falls behind the
 // version-conflict check a follow-up mutation is validated against.
 func writeObjectOwner(data []byte, newOwner Hash, newParentKind byte, newVersion uint64) []byte {
