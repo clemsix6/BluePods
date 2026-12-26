@@ -215,10 +215,10 @@ func TestPendingBuffer_RegistrationMovesEntriesToTheirOwnShare(t *testing.T) {
 	}
 }
 
-// TestPendingBuffer_UnknownRoundNeverSizesTheRange buffers a stranger's vertex at the
-// far end of the round space. The wait-stall recovery must ask peers for the span up
-// to the frontier known producers built, and for no span at all when there is none.
-func TestPendingBuffer_UnknownRoundNeverSizesTheRange(t *testing.T) {
+// TestPendingBuffer_UnknownRoundNeverTriggersTheRange buffers a stranger's vertex at the
+// far end of the round space. The wait-stall recovery must ask peers for no span at all
+// until a known producer's vertex shows how far the network has come.
+func TestPendingBuffer_UnknownRoundNeverTriggersTheRange(t *testing.T) {
 	vals, dag := newPendingDAG(t)
 	server := &rangeServer{}
 	dag.vertexFetcher = server
@@ -232,14 +232,13 @@ func TestPendingBuffer_UnknownRoundNeverSizesTheRange(t *testing.T) {
 	dag.AddVertex(buildOrphan(t, newTestValidator(), math.MaxUint64-1, vals[0]))
 	stall()
 	if server.reqRange != nil {
-		t.Fatalf("a stranger's round sized the range request: %v", *server.reqRange)
+		t.Fatalf("a stranger's round triggered a range request: %v", *server.reqRange)
 	}
 
-	const frontier = deepGapRangeThreshold * 5
-	dag.AddVertex(buildOrphan(t, vals[1], frontier, vals[0]))
+	dag.AddVertex(buildOrphan(t, vals[1], deepGapRangeThreshold*5, vals[0]))
 	stall()
-	if server.reqRange == nil || *server.reqRange != [2]uint64{1, frontier} {
-		t.Fatalf("range request = %v, want the span up to the known frontier %d", server.reqRange, frontier)
+	if server.reqRange == nil || server.reqRange[0] != 1 {
+		t.Fatalf("range request = %v, want a span from the first round lacking", server.reqRange)
 	}
 }
 

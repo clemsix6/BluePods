@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"slices"
 	"sync"
 	"testing"
 
@@ -59,11 +60,11 @@ type windowNetwork struct {
 	rounds [][]builtVertex // rounds holds the vertices of each round
 }
 
-// newWindowNetwork builds the history up to the last round.
-func newWindowNetwork(t *testing.T, last uint64) *windowNetwork {
+// newWindowNetwork builds the history of a committee up to the last round.
+func newWindowNetwork(t *testing.T, members int, last uint64) *windowNetwork {
 	t.Helper()
 
-	vals, _ := newTestValidatorSet(4)
+	vals, _ := newTestValidatorSet(members)
 	net := &windowNetwork{vals: vals}
 
 	var links []parentLink
@@ -97,18 +98,23 @@ func (n *windowNetwork) node(t *testing.T, opts ...Option) *DAG {
 	return dag
 }
 
-// fill stores the rounds from..to on a node, except the withheld vertex.
-func (n *windowNetwork) fill(dag *DAG, from, to uint64, withheld Hash) {
+// fill stores the rounds from..to on a node, except the withheld vertices, and commits
+// what they decide.
+func (n *windowNetwork) fill(dag *DAG, from, to uint64, withheld ...Hash) {
+	n.store(dag, from, to, withheld...)
+	dag.updateRound(to)
+	dag.checkCommits()
+}
+
+// store stores the rounds from..to on a node, except the withheld vertices.
+func (n *windowNetwork) store(dag *DAG, from, to uint64, withheld ...Hash) {
 	for r := from; r <= to; r++ {
 		for _, b := range n.rounds[r] {
-			if b.hash != withheld {
+			if !slices.Contains(withheld, b.hash) {
 				dag.store.add(b.data, b.hash, r, b.producer)
 			}
 		}
 	}
-
-	dag.updateRound(to)
-	dag.checkCommits()
 }
 
 // neverApplied counts the vertices of the rounds the source committed that the source
@@ -137,7 +143,7 @@ func TestSnapshot_JoinerAppliesWhatItsSourceApplies(t *testing.T) {
 		last    = 190 // last is the final round of the history
 	)
 
-	net := newWindowNetwork(t, last)
+	net := newWindowNetwork(t, 4, last)
 
 	for name, lateAt := range map[string]uint64{
 		"source trails by more than the window": 20,
@@ -153,7 +159,7 @@ func TestSnapshot_JoinerAppliesWhatItsSourceApplies(t *testing.T) {
 			defer snapshot.DBSnapshot.Close()
 
 			joiner := net.node(t, WithLastCommittedRound(lastDecidedRound(snapshot.Cursor)), WithImportData(snapshot.Vertices, nil))
-			net.fill(source, lateAt, last, Hash{})
+			net.fill(source, lateAt, last)
 			net.catchUp(joiner, source, cut)
 
 			if got, want := joiner.LastCommittedRound(), source.LastCommittedRound(); got != want {
@@ -193,7 +199,7 @@ func (n *windowNetwork) catchUp(joiner, source *DAG, cut uint64) {
 func TestSnapshot_WindowStart(t *testing.T) {
 	const top = 30
 
-	net := newWindowNetwork(t, top)
+	net := newWindowNetwork(t, 4, top)
 
 	for name, c := range map[string]struct {
 		lateAt  uint64 // lateAt is the round of the vertex the source's commits stop on

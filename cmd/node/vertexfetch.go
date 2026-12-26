@@ -11,15 +11,8 @@ import (
 	"BluePods/internal/types"
 )
 
-const (
-	// vertexFetchTimeout bounds one mesh vertex-fetch round-trip.
-	vertexFetchTimeout = 5 * time.Second
-
-	// vertexRangeChunk caps how many vertices a range response carries. A vertex is
-	// small, so a few hundred stay well under the network message-size limit while
-	// still closing a deep gap in a few round-trips.
-	vertexRangeChunk = 256
-)
+// vertexFetchTimeout bounds one mesh vertex-fetch round-trip.
+const vertexFetchTimeout = 5 * time.Second
 
 // meshVertexFetcher recovers a stalled commit cursor by requesting absent vertices
 // from mesh peers, either by hash (a decided anchor's missing ancestry) or by round
@@ -262,9 +255,9 @@ func (n *Node) handleGetVertex(data []byte) ([]byte, error) {
 }
 
 // handleGetVertexRange serves a mesh peer the vertices this node holds in the requested
-// round span, ascending and bounded to one chunk (vertexRangeChunk) so the response
-// stays within the message-size limit. It enumerates only the asked-for span; a
-// far-behind peer marches up a deep gap over successive requests as its cursor advances.
+// round span, ascending and bounded to one chunk so the response stays within the
+// message-size limit. It enumerates only the asked-for span; a far-behind peer marches up
+// a deep gap over successive requests as its rounds fill.
 func (n *Node) handleGetVertexRange(data []byte) ([]byte, error) {
 	req, err := network.DecodeGetVertexRange(data)
 	if err != nil {
@@ -275,7 +268,7 @@ func (n *Node) handleGetVertexRange(data []byte) ([]byte, error) {
 		return network.EncodeGetVertexRangeResp(&network.GetVertexRangeResponse{}), nil
 	}
 
-	vertices := n.dag.VertexRange(req.From, req.To, vertexRangeChunk)
+	vertices := n.dag.VertexRange(req.From, req.To, consensus.MaxRangeVertices)
 
 	return network.EncodeGetVertexRangeResp(&network.GetVertexRangeResponse{Vertices: vertices}), nil
 }
