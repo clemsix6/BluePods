@@ -36,7 +36,8 @@ func reparentTo(id, owner Hash) genesis.DeclaredOp {
 // checks its owner can still use the object it named, reading the version where
 // every client reads it: in the object. A transaction every node rejects leaves
 // the version alone, so it cannot even invalidate a transaction the owner has
-// already signed; one that fails in the pod consumes a version.
+// already signed; one that fails in the pod consumes a version. Whatever the
+// failure, the fee paid ends in the reward pool, deposit included.
 func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 	victimKey, victim := newAccount(t)
 	attackerKey, attacker := newAccount(t)
@@ -66,7 +67,7 @@ func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 		{"registration naming a foreign object", rigTx{key: attackerKey, fn: "register_validator", args: make([]byte, 12), reps: []uint16{0},
 			mutable: refAt(target, funded)}, FailOwner, funded},
 		{"registration without proof of possession", rigTx{key: victimKey, fn: "register_validator", args: badPoP, reps: []uint16{0},
-			mutable: refAt(target, funded)}, FailAuth, funded},
+			gasCoin: victimGas[:], mutable: refAt(target, funded)}, FailAuth, funded},
 		{"transfer of a foreign object", rigTx{key: attackerKey, gasCoin: attackerGas[:], mutable: refAt(target, funded),
 			ops: []genesis.DeclaredOp{reparentTo(target, attacker)}}, FailOps, funded},
 		{"valid transfer naming a foreign object", rigTx{key: attackerKey, gasCoin: attackerGas[:],
@@ -74,8 +75,8 @@ func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 			ops:     []genesis.DeclaredOp{reparentTo(own, attacker)}}, FailOps, funded},
 		{"domain operation naming a foreign object", rigTx{key: attackerKey, gasCoin: attackerGas[:], mutable: refAt(target, funded),
 			ops: []genesis.DeclaredOp{{Kind: domainRegisterOp, Name: "name", ObjectID: own[:], TermEpochs: 1}}}, FailOps, funded},
-		{"deletion of a parent", rigTx{key: victimKey, fn: "merge", gasCoin: victimGas[:], mutable: refAt(target, funded),
-			deleted: target[:]}, FailOps, funded},
+		{"deletion of a parent", rigTx{key: victimKey, fn: "merge", reps: []uint16{0}, gasCoin: victimGas[:],
+			mutable: refAt(target, funded), deleted: target[:]}, FailOps, funded},
 		{"pod error", rigTx{key: victimKey, fn: "split", args: splitArgs(1<<60, victim), reps: []uint16{0},
 			gasCoin: victimGas[:], mutable: refAt(target, funded)}, FailRevert, funded + 1},
 		{"unknown pod function", rigTx{key: victimKey, fn: "nothing", gasCoin: victimGas[:],
@@ -103,6 +104,7 @@ func TestRejectedTx_ObjectStaysUsable(t *testing.T) {
 			}
 			rig.requireInStep(t, target, tc.after)
 			rig.requireInStep(t, own, funded)
+			rig.requireConserved(t, 2_000_000, target, victimGas, own, attackerGas)
 
 			gasLeft := rigBalance(t, rig, victimGas)
 			rig.dag.executeTx(types.GetRootAsAttestedTransaction(doomed, 0), 1, Hash{}, nil, Hash{})
@@ -134,6 +136,21 @@ func rigBalance(t *testing.T, rig *commitRig, id Hash) uint64 {
 	}
 
 	return balance
+}
+
+// requireConserved fails unless what the coins no longer hold went to the reward
+// pool: a transaction that created nothing has no deposit to lock.
+func (r *commitRig) requireConserved(t *testing.T, funded uint64, coins ...Hash) {
+	t.Helper()
+
+	held := r.pooled
+	for _, id := range coins {
+		held += rigBalance(t, r, id)
+	}
+
+	if held != funded {
+		t.Fatalf("%d funded, %d left between the coins and the reward pool", funded, held)
+	}
 }
 
 // TestFailedExecution_HolderAndNonHolderAgree runs a failing pod call on a
