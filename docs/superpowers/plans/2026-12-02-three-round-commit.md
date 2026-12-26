@@ -35,7 +35,7 @@
 | 1 | What a node accepts, admissible vertices | 3.1, 3.2, 3.6 | 9 | `review`, complex (opus) | the atomic round write |
 | 2 | Three-round decision rule | 4 | 5 | `review`, complex (opus) | |
 | 3 | Proof by delivery order | 4.7, 8 | 3 | complex (opus) | |
-| 4 | No bootstrap regime, strict production | 3.3-3.5, 3.7, 4.9, 4.10 | 7 | `review`, complex (opus) | the founding committee |
+| 4 | No bootstrap regime, strict production | 3.3-3.5, 3.7, 4.9, 4.10 | 8 | `review`, complex (opus) | the founding committee |
 | 5 | Paced production and vertex size | 5 | 5 | complex (opus) | |
 | 6 | Vertex format | 3.8 | 3 | complex (opus) | the object-kind change, the network identity |
 | 7 | Round-denominated parameters and scenarios | 5.6, 8 | 3 | | |
@@ -83,14 +83,14 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **Produces:**
 - One share per known producer, holding its waiting vertices and every waiting vertex those name, at any depth. One entry is stored once and counted in each share that holds it. One common allotment for the vertices no known producer's history names.
-- Naming is recorded on the parent's hash when the child is set aside, survives the child's eviction, and is dropped with the share that made it. A bound on these records follows from the parent limit and the share's entries; state it where the constant is.
+- Naming is recorded on the parent's hash when the child is set aside, survives the child's eviction, and is dropped with the share that made it. Names outlive the vertices that made them, so each share has its own cap on them, and keeps those of the lowest rounds.
 - A hash the commit loop asks for (`requestMissingAncestors`, `requestMissingFrontier`) counts as named, under the producer of the vertex being decided.
 - A full share drops its highest round, newcomer included. An entry leaves the buffer when no share holds it.
 - A registration starts naming for the producer's waiting vertices at once. A producer that leaves the known set loses its share, and what other shares hold stays.
-- Each share asks for a bounded number of missing parents per stalled tick, lowest rounds first.
+- Each share asks for a bounded number of missing parents per stalled tick, lowest rounds first. The shares take turns, one hash each, starting from another share at each tick, because the fetcher ignores what exceeds its requests in flight.
 - `isNamed(hash Hash) bool`, which Task 1.3 reads.
 
-- [ ] **Test:** a known producer fills its own share with low-round noise, and its genuine vertex, which an honest vertex names, still completes (record that Task 1.1's rule never stores it); a chain longer than a share, and a round wider than one, both complete; an entry held by two shares survives eviction from one; a child evicted while its parent is in flight, then the parent arrives; a stored vertex whose missing parent comes from a removed producer; strangers' noise against a short strangers' chain; registration and removal; a hundred invented parents do not delay the request of a real one.
+- [ ] **Test:** a known producer fills its own share with low-round noise, and its genuine vertex, which an honest vertex names, still completes (record that Task 1.1's rule never stores it); a chain longer than a share, and a round wider than one, both complete; an entry held by two shares survives eviction from one; a child evicted while its parent is in flight, then the parent arrives; a stored vertex whose missing parent comes from a removed producer; strangers' noise against a short strangers' chain; registration and removal; two faulty producers with hundreds of parents invented at round 0, against a fetcher that accepts a bounded number of requests at once, do not keep an honest share's missing parent from being requested; a producer whose vertices are evicted at once does not grow the names past their cap.
 - [ ] **Run, expect FAIL → implement → PASS**, then the full package.
 - [ ] **Commit:** `A pending share holds the history its producer names`. Body: `[!]` a validator that filled its own share kept its genuine vertex, cited by others, from ever being stored.
 
@@ -100,11 +100,12 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **Produces:**
 - `validateParentLink`: an absent parent always returns the missing-parent error, whatever its producer and whatever the store's commit floor. The parent-round check is unchanged.
+- A vertex at or below the store's commit floor is set aside only when it is named; otherwise it is dropped, without a rejection event of its own kind.
 - `validateVertex` runs `validateParents` for every vertex: the convergence window no longer skips it. The one-known-parent refusal is gone, with its reason `parent_quorum`.
 - An unknown producer's vertex is stored when it is named: `isNamed`, or listed as a parent by a stored vertex of a known producer. Setting a known producer's vertex aside triggers a pass over the buffer, so a vertex that was waiting for a name is stored without waiting for another arrival.
 - `validateFeeSummary` and its reason `fee_summary` are removed, with the tests that only pin the check. The field leaves the format in batch 6; until then `buildFeeSummary` is unchanged.
 
-- [ ] **Test, reproductions:** a fabricated parent with an unknown, a known and a removed producer named in the link; a removed validator's late vertex, at the boundary that removes it and at the following one; two overlapping joiners (the given reproduction relies on a node adding itself to its own set before its registration commits: build the fixture without it); a snapshot joiner, one validator signing a vertex at the edge of the window over an invented parent with a private chain up to the frontier: the joiner never stores nor cites the chain, and the others keep deciding.
+- [ ] **Test, reproductions:** a fabricated parent with an unknown, a known and a removed producer named in the link; a removed validator's late vertex, at the boundary that removes it and at the following one; two overlapping joiners (the given reproduction relies on a node adding itself to its own set before its registration commits: build the fixture without it); a snapshot joiner, one validator signing a vertex at the edge of the window over an invented parent with a private chain up to the frontier: the joiner never stores nor cites the chain, and the others keep deciding; a validator back after more than a window announces its old last vertex: a joiner drops it and requests nothing.
 - [ ] **Test, neighbours:** a transaction on a replicated object, the producer and the receiver holding different validator counts (record that the base refuses the vertex before changing anything); an unknown producer's vertex nobody names is never stored; a chain of two unknown-producer vertices named only at its tip is stored; nodes on both sides of each case end with the same decided rounds and the same stored set.
 - [ ] **Run, expect FAIL → implement → PASS**, then the full package.
 - [ ] **Commit:** `Any vertex an honest node cites can be stored by every other`. Body: `[!]` one validator could halt the chain with a parent that does not exist; `[!]` a node froze on a vertex of a validator it had removed or not registered yet; `[!]` a node froze on a vertex whose fee summary it computed differently; `[-]` rejection reasons `parent_quorum` and `fee_summary` (breaking for a consumer of the event attribute).
@@ -166,9 +167,9 @@ Deleted: `regime.go` and what is left of the two-round rule in `anchor_decision.
 
 **Files:** Modify `internal/consensus/commit.go` (`requestDeepGapRange`); Create `internal/consensus/deep_gap_test.go`.
 
-**Produces:** the range starts at the first round above the commit cursor whose stored vertices lack the stake quorum, and spans at most the number of rounds one response can carry for the current committee, one round at least. The highest pending round still triggers it, and no longer sizes it. The response size is a constant of the consensus package that `cmd/node/vertexfetch.go` reads, so the two cannot drift.
+**Produces:** `func (d *DAG) quorumFrontier(from uint64) uint64`, the first round at or above `from` whose stored producers lack the stake quorum under its weights; an unresolved snapshot counts as lacking. Tasks 2.4, 4.3 and 4.5 reuse it. The range starts at `quorumFrontier(commit cursor)`, that round included, and spans at most the number of rounds one response can carry for the current committee, one round at least. The highest pending round still triggers it, and no longer sizes it. The response size is a constant of the consensus package that `cmd/node/vertexfetch.go` reads, so the two cannot drift.
 
-- [ ] **Test:** through a fake fetcher that answers like the node's (lowest rounds first, at most one chunk): a node 60 rounds behind with a committee whose three undecided rounds fill a chunk catches up while the network advances (record that the base does not); the same with a small committee; an announced round near the top of the range changes no request; a gap that starts inside a partly received round.
+- [ ] **Test:** through a fake fetcher that answers like the node's (lowest rounds first, at most one chunk): a node 60 rounds behind with a committee whose three undecided rounds fill a chunk catches up while the network advances (record that the base does not); the same with a small committee; an announced round near the top of the range changes no request; a gap that starts inside a partly received round; a late founder that lacks round 0 itself.
 - [ ] **Run, expect FAIL → implement → PASS**, then the full package.
 - [ ] **Commit:** `A lagging node asks for the rounds it lacks`. Body: `[!]` past some committee size a node far behind received the same known vertices at every request.
 
@@ -230,8 +231,7 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 **Files:** Create `internal/consensus/indirect_decision.go` (+ test), `internal/consensus/partial_view_test.go`; Modify `anchor_decision.go` (`anchorStatus` dispatch), `commit.go` (`commitNextRound` creates one `decisionPass` per call; indirect-walk stall requests M's ancestry via `requestMissingAncestors`), and the strict-regime cases of `anchor_decision_test.go`, `commit_wedge_test.go`, `anchor_silence_sim_test.go`, `commit_deterministic_test.go`, `commit_test.go`, `divergence_test.go` that assert two-round semantics.
 
 **Produces:**
-- `func (p *decisionPass) quorumFrontier(from uint64) uint64`: first round at or above `from` whose stored producers lack the quorum under its weights (§3.5).
-- `func (p *decisionPass) roundStatus(round uint64) roundDecision`, memoized: direct verdict; if undecided, the first round r in [N+3, quorumFrontier-2] with `roundStatus(r).kind != anchorSkip`; wait if none or if that status is undecided/wait; on commit of M, walk M's causal history down to round N+2 (`store` helper bounded by round; incomplete, or holding any `notYetAdmissible` candidate, voter or certificate → wait and record M for the ancestry fetch, never a skip) and commit the lowest-hash admissible candidate holding an admissible certificate in that history, else skip.
+- `func (p *decisionPass) roundStatus(round uint64) roundDecision`, memoized: direct verdict; if undecided, the first round r in [N+3, quorumFrontier(N) - 2] (Task 1.8) with `roundStatus(r).kind != anchorSkip`; wait if none or if that status is undecided/wait; on commit of M, walk M's causal history down to round N+2 (`store` helper bounded by round; incomplete, or holding any `notYetAdmissible` candidate, voter or certificate → wait and record M for the ancestry fetch, never a skip) and commit the lowest-hash admissible candidate holding an admissible certificate in that history, else skip.
 - `anchorStatus(round)`: a DAG configured with `minValidators` takes the existing function, untouched; any other takes `roundStatus(round)`. This single `if` is the whole coexistence.
 - Test migration: every strict-regime test that asserts a two-round verdict moves to a DAG without `minValidators` and gets the round-(N+2) certificate layer, keeping the case it pins: C1 fork, abstain never blames, sub-quorum blame, indirect commit and skip, epoch tail, wedge classes. Tests of the relaxed regime stay as they are until batch 4.
 - `partial_view_test.go`: both reproductions as permanent tests. On the fixtures as written, both views return wait. Extended with rounds N+3..N+5 where the round-N+3 designated vertex is directly committed, delivered to both views: both must reach the same decision for N, and the full view must reach it whether it decides before or after the late vertices arrive. Add the shape seen on a live 4|1 partition: five validators, quorum four, one member citing only itself; the round's designated member is the isolated one, its round-N+1 vertex reaches the majority only after the heal, and the round-N+1 anchor does not cite its round-N vertex. Majority view and isolated view decide N identically.
@@ -285,9 +285,19 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 **Why `review`:** one vertex per validator per round, restarts included, is an assumption of the safety argument. A version that breaks it builds and passes.
 
-**Waits for:** the founding committee on `main`. It gives `New(db, founders, ...)`, epoch 0 frozen at construction and never refrozen, no strict latch and no bootstrap option left; `roundIsRelaxed` still exists and returns false, `shouldTriggerProduction` returns false so the tick paces production. The orchestrator merges `main` into the branch, checks these four points, corrects this batch where they differ, and has it reviewed on paper before Task 4.1.
+**Waits for:** the founding committee on `main`. It gives `New(db, founders, ...)`, epoch 0 frozen at construction and never refrozen, no strict latch and no bootstrap option left; `roundIsRelaxed` still exists and returns false, `shouldTriggerProduction` returns false so the tick paces production. The fields `minValidators` (zero) and `transitionRound` (never) stay until this batch removes them with their last readers. The orchestrator merges it into the branch, checks these points, corrects this batch where they differ, and has it reviewed on paper before Task 4.1.
 
 **Context (branch base):** `hasQuorumFromRound` (`dag.go:1353`) relaxes on node-local windows (`dag.go:1355`) and falls back to the live set (`dag.go:1367-1370`). `onVertexAdded` (`dag.go:1033`) calls `updateRound` (`dag.go:1054`) with any received round. Neither `d.round` nor `lastProducedRound` is restored. After a snapshot import `collectParents` keeps only the producers of the snapshot until the first production (`dag.go:1457`).
+
+### Task 4.0: Fixtures on the founding committee
+
+**Files:** the package's test fixtures, and whatever else the merge breaks.
+
+The merged change removes `WithMinValidators` and `freezeGenesis`, which the fixtures of batches 1 to 3 use, and `New` takes the founders.
+
+- [ ] Every fixture gives its committee at construction. No assertion changes; a test that loses its meaning without a threshold is listed in the report, not deleted.
+- [ ] **Run** the full package and the other packages, green.
+- [ ] **Commit:** `Test committees are given at construction`.
 
 ### Task 4.1: The two-round rule and the regime go away (complex, §4.9, §4.10)
 
@@ -312,7 +322,7 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 **Files:** Create `internal/consensus/round_cursor.go` (+ test); the huge-round case of `hostile_ingress_test.go`; Modify `dag.go` (`onVertexAdded`, the production attempt; `produceVertex`'s `updateRound(round + 1)` stays), `importVerticesLocked` where it seeds `d.round`.
 
-**Produces:** `func (d *DAG) advanceRoundOnQuorum()`: starting from `d.round - 1`, while the round holds Task 4.2's stake quorum over its stored vertices, CAS `d.round` to that round + 1. `onVertexAdded` calls it instead of `updateRound(round)`, and so does every production attempt: a snapshot can start resolving at an epoch transition with no vertex arriving.
+**Produces:** `func (d *DAG) advanceRoundOnQuorum()`: raises `d.round` to `quorumFrontier(d.round - 1)` (Task 1.8), never down. `onVertexAdded` calls it instead of `updateRound(round)`, and so does every production attempt: a snapshot can start resolving at an epoch transition with no vertex arriving.
 
 - [ ] **Test:** the huge-round reproduction; a 4-validator DAG at frontier F plus one validator's private chain of 30 single-parent vertices above F: `d.Round()` stays F + 1; `consensus.round.advanced` (captured with the package's event capture helper, see `events_emit_test.go`) is not emitted above F + 1; delivering the other producers' round-F+1 vertices advances it by one; a cursor stopped by an unresolved snapshot moves on after the epoch transition with no new vertex.
 - [ ] **Run, expect FAIL → implement → PASS.**
@@ -323,21 +333,22 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 **Files:** Create `internal/consensus/production_position.go` (+ test), `internal/consensus/restart_production_test.go` (reproduction); Modify `dag.go` (`New`, `addOwnVertex`, `produceVertex`, `frontierLeafToRebroadcast`), `store.go` (one function beside `add`).
 
 **Produces:**
-- `func (d *DAG) restoreProductionPosition()`, called by `New` after the state is restored and before any loop: `lastProducedRound` is the highest stored round holding a vertex signed by this node, `d.round` one above the highest stored round holding the stake quorum. Round 0 already signed is told apart from nothing signed.
+- `func (d *DAG) restoreProductionPosition()`, called by `New` after the state is restored and before any loop: `lastProducedRound` is the highest stored round holding a vertex signed by this node, `d.round` the quorum frontier above the commit cursor. Round 0 already signed is told apart from nothing signed.
 - `func (s *store) addDurable(data []byte, hash Hash, round uint64, producer Hash) (bool, error)`: the pairs `add` writes, built by one shared helper, in a single `Storage.SetBatchSync`; the in-memory index moves only once the batch is on disk. `addOwnVertex` uses it. On error nothing is broadcast, the transactions go back in front of the queue and the round stays unsigned.
-- A vertex of the node's own key that it does not hold, as soon as its signature is checked and even if it is then set aside: before its first production since the start, the node takes that round as its last signed one; after it, the node stops producing and logs an error that names the cause. The vertex itself is stored like any other.
+- `nextProductionRound` never returns a round at or below the last signed one. Today it returns `d.round` when that is lower than the next one, which after a restore in the middle of a round is the round just signed.
+- A vertex of the node's own key that it does not hold, as soon as its signature is checked and even if it is then set aside: before its first production since the start, the node raises its last signed round to that one, never down; after it, a round at or above the first one signed since the start makes the node stop producing and log an error that names the cause, and an older one changes nothing. The vertex itself is stored like any other.
 
-- [ ] **Test:** the reproduction; a restart whose only signed vertex is at round 0; an import that carries the node's own past vertices; four nodes stopped in the middle of a round (two signed it, two did not, no vertex of the others delivered), all restarted over their stores and wired together, announce their leaves again and commit past it with no double signature; a failing durable write broadcasts nothing, keeps the transactions pending and lets the next attempt sign the round; the own vertex is readable from a second store opened on the same data when the broadcaster is called; an older copy of the store receives the node's later vertices and signs none of those rounds again; two nodes under one key: the one that has signed since its start stops.
+- [ ] **Test:** the reproduction; a restart whose only signed vertex is at round 0; an import that carries the node's own past vertices; four nodes stopped in the middle of a round (two signed it, two did not, no vertex of the others delivered), all restarted over their stores and wired together, announce their leaves again and commit past it with no double signature; a failing durable write broadcasts nothing, keeps the transactions pending and lets the next attempt sign the round; the own vertex is readable from a second store opened on the same data when the broadcaster is called; an older copy of the store receives the node's later vertices and signs none of those rounds again; two nodes under one key: the one that has signed since its start stops; a node that joined from a snapshot and has produced receives one of its genuine vertices from below the window, and goes on; a lower round received before the first production does not lower the position.
 - [ ] **Run, expect FAIL → implement → PASS.**
 - [ ] **Commit:** `Production resumes above the last signed round`. Body: `[!]` a restarted validator signed twice for the same round; `[!]` a validator broadcast its vertex before the vertex was on disk; `[+]` a validator that sees its key sign elsewhere stops producing.
 
 ### Task 4.5: A node behind rejoins the frontier (complex, §3.7)
 
-**Files:** Modify `production_position.go` (`nextProductionRound` moves there) (+ test).
+**Files:** Modify `production_position.go` (+ test).
 
-**Produces:** `nextProductionRound`: with L the last signed round, the larger of L + 1 and one above the highest round that holds a stake quorum **and whose epoch the node has entered**, read from the store and never from `d.round`. With nothing signed, that second term alone. A round of an epoch the node has not entered is reached one at a time.
+**Produces:** `nextProductionRound` returns the first round above the last signed one that does not hold a stake quorum **in an epoch the node has entered**, read from the store and never from `d.round`. The search starts at the commit cursor when that is higher, since every decided round holds one; with nothing signed it starts there. A round of an epoch the node has not entered always counts as unfilled, so it is reached one at a time.
 
-- [ ] **Test:** a node 40 rounds behind that receives the missing rounds produces next at the frontier, and its vertex is admissible and cited; a node behind a boundary it has not committed goes one round at a time past it, and jumps once it has; a first production; the round it returns never repeats across the entry into an epoch.
+- [ ] **Test:** a node 40 rounds behind that receives the missing rounds produces next at the frontier, and its vertex is admissible and cited; a node behind a boundary it has not committed goes one round at a time past it, and passes the filled rounds once it has; a round left short of the new committee's quorum under a filled one is the one it signs; a first production; the round it returns never repeats across the entry into an epoch.
 - [ ] **Run, expect FAIL → implement → PASS.**
 - [ ] **Commit:** `A validator that fell behind rejoins the frontier`. Body: `[!]` a validator that fell behind stayed behind for good.
 
@@ -345,8 +356,9 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 **Files:** Create `internal/consensus/committee_change_test.go`.
 
-- [ ] **Test:** in-process DAGs that produce for themselves, wired by a broadcaster with seeded delays, start a few rounds before a boundary with their last signed rounds spread out. Over many seeds: the committee goes from one founder to several members, grows, shrinks, and moves stake; with all alive, with one dead, and with all restarted just before the boundary. No node signs a round twice, every vertex of a live node is admissible, every node decides the same rounds the same way, and decisions pass the boundary by a wide margin.
-- [ ] **The test must be able to fail:** let `nextProductionRound` jump over rounds of an epoch not entered, and report which seeds halt. If none does, widen the shapes until one does.
+- [ ] **Test:** in-process DAGs that produce for themselves, wired by a broadcaster with seeded delays, start a few rounds before a boundary with their last signed rounds spread out. Over many seeds: the committee goes from one founder to several members, grows, shrinks, and moves stake; with all alive, with one dead, with one faulty that signs only the rounds it chooses, and with all restarted just before the boundary. No node signs a round twice, every vertex of a live node is admissible, every node decides the same rounds the same way, and decisions pass the boundary by a wide margin.
+- [ ] **Directed test:** old committee of four, one leaves and one joins. Three of the old ones sign the two rounds after the boundary, the faulty joiner signs only the second, the fourth old member receives everything late. The first round after the boundary ends with the new committee's quorum and is decided.
+- [ ] **The test must be able to fail:** let `nextProductionRound` pass over rounds of an epoch not entered, then let it jump above the highest filled round, and report which seeds fail each time. If none does, widen the shapes until one does.
 - [ ] **Commit:** `Validators cross a change of committee without a gap`.
 
 ### Task 4.7: Integration — live clusters on the new rule
@@ -380,7 +392,7 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 ### Task 5.3: Triggers and retry timer (complex)
 
-**Files:** Create `internal/consensus/production_pacing.go` (+ test); Modify `dag.go` (`onVertexAdded` triggers production; `shouldTriggerProduction` removed; `produceVertex` consults `productionGate` after `canProduceVertex` and arms one `time.AfterFunc` at `retryAt`, re-armed only to an earlier deadline, stopped in `Close`; `livenessLoop` ticks at `heartbeat` and still processes pending vertices).
+**Files:** Create `internal/consensus/production_pacing.go` (+ test); Modify `internal/sync/manager.go` (`vertexHistoryRounds` to 300, its comment stating that it must cover the sync buffer at the fastest busy cadence, with no numbers), `dag.go` (`onVertexAdded` triggers production; `shouldTriggerProduction` removed; `produceVertex` consults `productionGate` after `canProduceVertex` and arms one `time.AfterFunc` at `retryAt`, re-armed only to an earlier deadline, stopped in `Close`; `livenessLoop` ticks at `heartbeat` and still processes pending vertices).
 
 - [ ] **Test:** in-process cluster of 4 DAGs wired by an instant in-memory broadcaster (model on any existing multi-DAG test harness in the package; if none exists, a minimal fake `Broadcaster` that calls `AddVertex` on the peers): idle for a bounded wall time, rounds advance at about one per heartbeat; with transactions submitted continuously, rounds per second stay at or below `1/minRoundDelay` and above the idle rate; no node ever produces two vertices for one round; every produced vertex is admissible; with one node's anchor vertices withheld, the others still advance after `anchorTimeout`. Use generous bounds (this is a pacing test, not a benchmark) and `-race`.
 - [ ] **Commit:** `Rounds advance on evidence instead of a fixed tick`. Body: `[-]` fixed-tick production.
@@ -403,20 +415,21 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 **Spec:** §3.8.
 
-**Waits for:** the object-kind change, which regenerates the same types, and the network identity, whose definition belongs to the network settings. The orchestrator merges `main` into the branch first. The format changes once: if the identity is not ready, the batch waits.
+**Waits for:** the object-kind change, which regenerates the same types, and the network-file change, which puts the network's identity in every signature. That change owns the identity and what is signed; this batch keeps both. The orchestrator merges `main` into the branch first.
 
 ### Task 6.1: Header, signature and body as they travel (complex)
 
 **Files:** Modify `types/vertex.fbs` and the generated types (the body alone, without the fee summary), `header.go`, `build.go`, `validate.go`, `commit.go` and every reader of a vertex in `internal/`, `cmd/node/`, `pkg/`; Delete `vertex_form.go`; the identity fixtures and coverage tests.
 
 **Produces:**
-- One function that splits received bytes into header, signature and body with every length checked, and one that joins them. The body hash is taken over the body as received, the identity over the header, the signature over what §3.8 says, network identity included. Nothing rebuilds a body.
+- One function that splits received bytes into header, signature and body with every length checked, and one that joins them. The body hash is taken over the body as received, the identity over the header, the signature over the signing function the network-file change introduced, unchanged. Nothing rebuilds a body.
+- A vertex carries its own tag on the gossip stream, in every place that sends or reads one (`cmd/node/handlers.go`, `cmd/node/sync.go`, `internal/network/messages.go`). Its first byte is now one of its producer's key, which could be read as the tag of a gossiped transaction.
 - The header keeps the layout light clients verify, and `pkg/` reads the new form.
 - `buildFeeSummary` and the reason `not_canonical` are gone.
 
-- [ ] **Test:** each part cut short, lengthened by one byte or swapped with another vertex's is refused; the padded and gapped copies of Task 1.5 are refused by the hash; a vertex signed for another network is refused; a body FlatBuffers cannot read is refused after its signature is checked; the identity covers every header field (the coverage test walks them all); the anchor bundle still verifies.
+- [ ] **Test:** each part cut short, lengthened by one byte or swapped with another vertex's is refused; the padded and gapped copies of Task 1.5 are refused by the hash; a vertex signed for another network is still refused; a producer whose key starts with the gossiped-transaction tag, and one whose key starts with each other tag of the stream, is heard by its peers; a body FlatBuffers cannot read is refused after its signature is checked; the identity covers every header field (the coverage test walks them all); the anchor bundle still verifies.
 - [ ] **Run** the full unit suite and `go test -short ./... -timeout 300s`.
-- [ ] **Commit:** `The signed bytes of a vertex are the bytes that travel`. Body: `[-]` fee summary (breaking: vertex format); `[-]` rejection reason `not_canonical`; `[+]` network identity in the signature.
+- [ ] **Commit:** `The signed bytes of a vertex are the bytes that travel`. Body: `[-]` fee summary (breaking: vertex format); `[-]` rejection reason `not_canonical`; `[+]` a tag for vertices on the gossip stream.
 
 ### Task 6.2: The whitepaper describes the format
 
@@ -436,12 +449,12 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 
 **Spec:** §5.6, §8, §4.11.
 
-### Task 7.1: Snapshot history, shortest epoch and the two-round comments
+### Task 7.1: The two-round comments
 
-**Files:** Modify `internal/sync/manager.go:132` (`vertexHistoryRounds` to 300; comment states it must cover the sync buffer at the fastest busy cadence, with no numbers), `anchorbundle.go:22` (three-round lag wording), `commit.go:362`, `epoch.go:91`, `epoch.go:717` (votes and certificates both weigh next-epoch rounds), `dag.go:19-41` comments that describe production as tick-driven, `cmd/node/config.go:114` (the flag's help states the shortest usable epoch and why), `test/scenarios/scenario_domains_test.go:17-20` (epoch length above that minimum).
+**Files:** Modify `anchorbundle.go:22` (three-round lag wording), `commit.go:362`, `epoch.go:91`, `epoch.go:717` (votes and certificates both weigh next-epoch rounds), `dag.go:19-41` comments that describe production as tick-driven. The shortest usable epoch is enforced by the network file, outside this plan.
 
-- [ ] **Test:** existing sync tests green; `grep -rn "two rounds\|R-2\|round-N+1 stake" internal/` finds no stale claim.
-- [ ] **Commit:** `Snapshot history and comments follow the three-round cadence`.
+- [ ] `grep -rn "two rounds\|R-2\|round-N+1 stake" internal/` finds no stale claim.
+- [ ] **Commit:** `Comments follow the three-round cadence`.
 
 ### Task 7.2: Scenario assertions
 
