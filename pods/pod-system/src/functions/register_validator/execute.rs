@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use pod_sdk::{
     flatbuffers::FlatBufferBuilder, Context, CreatedObject, ExecuteResult,
-    ValidatorBuilder, ERR_INVALID_ARGS, ERR_INVALID_INPUT,
+    ObjectKind, ValidatorBuilder, ERR_INVALID_ARGS, ERR_INVALID_INPUT,
 };
 
 use super::Args;
@@ -40,6 +40,7 @@ pub fn execute(ctx: &Context) -> ExecuteResult {
     let created = CreatedObject {
         owner: pubkey,
         replication: 0, // Singleton - replicated on all validators
+        kind: ObjectKind::Object,
         content,
     };
 

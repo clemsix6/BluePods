@@ -1,5 +1,5 @@
 use pod_sdk::{
-    borsh::BorshSerialize, Context, ExecuteResult, CreatedObject,
+    borsh::BorshSerialize, Context, ExecuteResult, CreatedObject, ObjectKind,
     ERR_INVALID_ARGS,
 };
 
@@ -32,6 +32,7 @@ pub fn execute(ctx: &Context) -> ExecuteResult {
     ExecuteResult::ok().with_created(CreatedObject {
         owner: args.owner,
         replication: args.replication,
+        kind: ObjectKind::Object,
         content,
     })
 }
