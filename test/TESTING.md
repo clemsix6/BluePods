@@ -67,6 +67,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioUntrustedBytes` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |

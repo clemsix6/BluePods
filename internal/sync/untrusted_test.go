@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"encoding/binary"
 	"runtime"
 	"testing"
@@ -8,7 +9,10 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/state"
+	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 // TestVertexBuffer_RefusesMalformed checks the buffer that keeps gossip during a
@@ -71,6 +75,93 @@ func TestApplySnapshot_RefusesMalformed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestApplySnapshot_SurvivesEveryAlteredByte alters every byte of a snapshot, one after
+// the other, and gives it the checksum of what it then says, as the node that serves it
+// can. It may be refused or applied, but reading it as a joining node does never panics.
+func TestApplySnapshot_SurvivesEveryAlteredByte(t *testing.T) {
+	db, cleanup := createTestStorage(t)
+	defer cleanup()
+
+	object := [32]byte{1}
+	whole := buildSnapshot(1,
+		[]objectEntry{{id: object[:], data: buildTestObject(object, 1, []byte("content"))}},
+		[]*consensus.ValidatorInfo{{Pubkey: consensus.Hash{2}, QUICAddr: "127.0.0.1:1"}},
+		[]consensus.VertexEntry{{Round: 1, Data: buildTestVertex(1)}},
+		[]consensus.ObjectTrackerEntry{{ID: object, Version: 1}},
+		[]state.DomainEntry{{Name: "name", ObjectID: object}},
+		[]sigEntry{{id: object, version: 1, sig: make([]byte, 96)}}, 10, 10, 0, make([]byte, 17))
+
+	if !applyAndRead(db, whole) {
+		t.Fatal("whole snapshot refused")
+	}
+
+	applied := 0
+	for at := range whole {
+		for _, mask := range []byte{0x01, 0x80, 0xFF} {
+			altered := bytes.Clone(whole)
+			altered[at] ^= mask
+			sealSnapshot(altered)
+
+			if applyAndRead(db, altered) {
+				applied++
+			}
+		}
+	}
+
+	if applied == 0 {
+		t.Fatal("every altered snapshot was refused: none was read")
+	}
+}
+
+// sealSnapshot gives a snapshot the checksum of its own content, when its structure
+// allows it to be read.
+func sealSnapshot(data []byte) {
+	if validation.VerifySnapshot(data) != nil {
+		return
+	}
+
+	s := types.GetRootAsSnapshot(data, 0)
+	objects := make([]objectEntry, s.ObjectsLength())
+
+	var object types.SnapshotObject
+	for i := range objects {
+		s.Objects(&object, i)
+		objects[i] = objectEntry{id: object.IdBytes(), data: object.DataBytes()}
+	}
+
+	validators, domains := ExtractValidators(s), ExtractDomains(s)
+	sortObjects(objects)
+	sortValidatorInfos(validators)
+	sortDomainEntries(domains)
+
+	sum := computeChecksumWithInfo(s.Version(), s.LastCommittedRound(), objects, validators, ExtractTrackerEntries(s),
+		domains, extractSignatures(s), s.TotalSupply(), s.CoinsTotal(), s.IssuanceRateMicro(), s.EpochStateBytes())
+	copy(s.ChecksumBytes(), sum[:])
+}
+
+// applyAndRead applies a snapshot, then reads out of it what a joining node does. It
+// reports whether the snapshot was applied.
+func applyAndRead(db *storage.Storage, data []byte) bool {
+	snapshot, err := ApplySnapshot(db, data)
+	if err != nil {
+		return false
+	}
+
+	ExtractValidators(snapshot)
+	ExtractTrackerEntries(snapshot)
+	ExtractDomains(snapshot)
+	ExtractRegimeState(snapshot)
+
+	for _, entry := range ExtractVertices(snapshot) {
+		vertex := types.GetRootAsVertex(entry.Data, 0)
+		for i := range vertex.TransactionsLength() {
+			vertex.Transactions(new(types.AttestedTransaction), i)
+		}
+	}
+
+	return true
 }
 
 // announceObjects makes a snapshot's object list announce count entries.

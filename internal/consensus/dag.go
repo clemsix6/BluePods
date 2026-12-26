@@ -551,8 +551,16 @@ func (d *DAG) AddVertex(data []byte) bool {
 	return !quarantined
 }
 
-// SubmitTx adds a transaction to be included in the next vertex.
+// SubmitTx adds a serialized attested transaction to be included in the next vertex.
+//
+// One the other nodes would refuse is dropped here, by the very check AddVertex runs:
+// they would refuse the whole vertex, and with it everything else it carries.
 func (d *DAG) SubmitTx(tx []byte) {
+	if err := validation.VerifyAttestedTx(tx); err != nil {
+		logger.Warn("transaction dropped", "error", err)
+		return
+	}
+
 	d.roundMu.Lock()
 	d.pendingTxs = append(d.pendingTxs, tx)
 	d.roundMu.Unlock()

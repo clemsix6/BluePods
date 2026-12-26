@@ -68,6 +68,13 @@ func VerifySnapshot(data []byte) error {
 type verifier struct {
 	data []byte // data is the message under verification
 	room uint64 // room is how many bytes tables and vectors may still occupy
+
+	// content is how many bytes the tables read so far would take with every field
+	// written out and no padding. Unlike their place in the message, it depends only on
+	// what they say: a transaction counts the same alone, wrapped, or rebuilt inside a
+	// vertex by a node that writes the fields its author left out. A limit set on it
+	// therefore gets the same answer from every node, at every door.
+	content uint64
 }
 
 // verifyMessage checks that data is a well-formed message whose root is shape.
@@ -109,8 +116,12 @@ func (v *verifier) checkTable(pos uint64, shape *tableShape) error {
 		return fmt.Errorf("%s: %w", shape.name, err)
 	}
 
+	before := v.content
+	v.content += offsetSize
+
 	for i := range shape.fields {
 		f := &shape.fields[i]
+		v.content += f.writtenOut()
 
 		at, present := t.locate(i)
 		if !present {
@@ -124,6 +135,10 @@ func (v *verifier) checkTable(pos uint64, shape *tableShape) error {
 		if err := v.checkField(t.pos+at, f); err != nil {
 			return fmt.Errorf("%s.%s: %w", shape.name, f.name, err)
 		}
+	}
+
+	if content := v.content - before; shape.atMost != 0 && content > shape.atMost {
+		return fmt.Errorf("%s of %d bytes, the limit is %d", shape.name, content, shape.atMost)
 	}
 
 	return nil
@@ -273,6 +288,7 @@ func (v *verifier) openVector(pos, elementSize uint64) (start, count uint64, err
 	}
 
 	count = uint64(binary.LittleEndian.Uint32(v.data[pos:]))
+	v.content += count * elementSize
 
 	return pos + offsetSize, count, v.claim(pos, offsetSize+count*elementSize)
 }

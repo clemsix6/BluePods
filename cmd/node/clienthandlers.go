@@ -150,7 +150,13 @@ func (n *Node) ingestRawTx(body []byte) (atx []byte, hash []byte, err error) {
 		return nil, nil, err
 	}
 
-	return genesis.WrapInATX(body), copyHash(tx.HashBytes()), nil
+	// Wrapping adds to the transaction, which must still be one every node accepts.
+	atx = genesis.WrapInATX(body)
+	if err := validation.VerifyAttestedTx(atx); err != nil {
+		return nil, nil, err
+	}
+
+	return atx, copyHash(tx.HashBytes()), nil
 }
 
 // ingestATX validates the structure of a full ATX and returns it unchanged. The

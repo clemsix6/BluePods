@@ -111,22 +111,63 @@ func TestDecodeGetValidatorsResp_CountIsNotBelieved(t *testing.T) {
 	}
 }
 
-// TestClientStream_OverBudgetIsRefusedFromItsPrefix checks the bytes a client's
-// pending requests announce count against its budget before any of them is read: once
-// they fill it, a further request is refused at once, and served again when they end.
-func TestClientStream_OverBudgetIsRefusedFromItsPrefix(t *testing.T) {
-	conn := dialAsClient(t, func(data []byte) []byte { return data })
+// fillBudget opens a request that holds the whole byte budget of the test's IP: the
+// buffer doubles as bytes arrive, so just over half of them are enough.
+func fillBudget(t *testing.T, conn *quic.Conn) *quic.Stream {
+	t.Helper()
 
 	holder := openClientStream(t, conn)
-	if _, err := holder.Write(announce(maxClientPendingBytesPerIP-1, nil)); err != nil {
-		t.Fatalf("write prefix: %v", err)
+	if _, err := holder.Write(announce(maxClientPendingBytesPerIP, make([]byte, maxClientPendingBytesPerIP/2+1))); err != nil {
+		t.Fatalf("fill the budget: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	return holder
+}
+
+// TestClientStream_AnnouncedBytesBlockNobody checks a request that announces the whole
+// byte budget of its IP and sends nothing leaves the other clients of that IP served.
+func TestClientStream_AnnouncedBytesBlockNobody(t *testing.T) {
+	conn := dialAsClient(t, func(data []byte) []byte { return data })
+
+	if _, err := openClientStream(t, conn).Write(announce(maxClientPendingBytesPerIP, nil)); err != nil {
+		t.Fatalf("announce: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
 
-	refused := openClientStream(t, conn)
-	refused.Write(announce(2, nil))
-	if _, err := io.ReadAll(refused); err != nil {
-		t.Fatalf("over-budget request was left waiting for its body: %v", err)
+	const size = 1 << 20
+	served := openClientStream(t, conn)
+	served.Write(announce(size, make([]byte, size)))
+	if got, err := readMessage(served); err != nil || len(got) != size {
+		t.Fatalf("request of %d bytes: %d bytes, %v", size, len(got), err)
+	}
+}
+
+// TestClientStream_OverBudget checks a request is refused once the bytes its IP already
+// holds fill the budget. The sender learns it at once, even in the middle of a large
+// body, the refusals use up none of the connection's streams, and requests are served
+// again when the holder ends.
+func TestClientStream_OverBudget(t *testing.T) {
+	conn := dialAsClient(t, func(data []byte) []byte { return data })
+	holder := fillBudget(t, conn)
+
+	const size = 4 << 20
+	start := time.Now()
+	large := openClientStream(t, conn)
+	large.Write(announce(size, make([]byte, size)))
+	if got, err := readMessage(large); err == nil {
+		t.Fatalf("over-budget request answered with %d bytes", len(got))
+	}
+	if waited := time.Since(start); waited > framingTestTimeout/2 {
+		t.Fatalf("the sender learned of the refusal after %v", waited)
+	}
+
+	for range clientRateBurst / 2 {
+		refused := openClientStream(t, conn)
+		refused.Write(announce(2, nil))
+		if _, err := io.ReadAll(refused); err != nil {
+			t.Fatalf("over-budget request was left waiting for its body: %v", err)
+		}
 	}
 
 	holder.CancelWrite(streamAbortCode)
@@ -136,6 +177,48 @@ func TestClientStream_OverBudgetIsRefusedFromItsPrefix(t *testing.T) {
 	served.Write(announce(2, []byte("ok")))
 	if got, err := readMessage(served); err != nil || string(got) != "ok" {
 		t.Fatalf("request after the budget was freed: %q, %v", got, err)
+	}
+}
+
+// TestClientStream_RefusalsKeepTheConnectionUsable checks refused requests give their
+// streams back: more of them than a connection may have open at once leave it usable.
+func TestClientStream_RefusalsKeepTheConnectionUsable(t *testing.T) {
+	conn := dialAsClient(t, func(data []byte) []byte { return data })
+
+	for i := range 2 * maxIncomingBidiStreams {
+		stream := openClientStream(t, conn)
+		stream.Write(announce(maxMessageSize+1, []byte("never read")))
+		if _, err := io.ReadAll(stream); err != nil {
+			t.Fatalf("refusal %d: %v", i, err)
+		}
+	}
+}
+
+// TestClientConn_CutUploadLeavesNothing checks a client that disconnects in the middle
+// of an upload leaves no trace of its IP in the gate.
+func TestClientConn_CutUploadLeavesNothing(t *testing.T) {
+	n, conn := serveClient(t, func(data []byte) []byte { return data })
+
+	remembered := func() int {
+		n.clientGate.mu.Lock()
+		defer n.clientGate.mu.Unlock()
+
+		return len(n.clientGate.scopes)
+	}
+
+	if _, err := openClientStream(t, conn).Write(announce(100, []byte("half"))); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if remembered() != 1 {
+		t.Fatal("the upload never reached the gate")
+	}
+
+	conn.CloseWithError(0, "")
+	for deadline := time.Now().Add(framingTestTimeout); remembered() != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the IP is still remembered with nothing open from it")
+		}
 	}
 }
 
@@ -157,9 +240,18 @@ func TestClientStream_RefusesOversize(t *testing.T) {
 	}
 }
 
-// dialAsClient starts a node answering requests with handler and returns a connection
-// to it without a certificate, as an anonymous client opens one.
+// dialAsClient is serveClient for a test that only needs the connection.
 func dialAsClient(t *testing.T, handler func([]byte) []byte) *quic.Conn {
+	t.Helper()
+
+	_, conn := serveClient(t, handler)
+
+	return conn
+}
+
+// serveClient starts a node answering requests with handler and returns it with a
+// connection to it without a certificate, as an anonymous client opens one.
+func serveClient(t *testing.T, handler func([]byte) []byte) (*Node, *quic.Conn) {
 	t.Helper()
 
 	n, err := NewNode(Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
@@ -181,7 +273,7 @@ func dialAsClient(t *testing.T, handler func([]byte) []byte) *quic.Conn {
 	}
 	t.Cleanup(func() { conn.CloseWithError(0, "") })
 
-	return conn
+	return n, conn
 }
 
 // openClientStream opens a request stream bounded by the test timeout.
