@@ -1182,15 +1182,14 @@ func (d *DAG) produceVertex() [][]byte {
 // after releasing it (see tryProduceVertex).
 func (d *DAG) frontierLeafToRebroadcast() [][]byte {
 	lastRound := d.lastProducedRound.Load()
-	if lastRound == 0 {
-		return nil
-	}
 
 	now := time.Now()
 	if !d.lastRebroadcast.IsZero() && now.Sub(d.lastRebroadcast) < livenessTimeout {
 		return nil
 	}
 
+	// Round zero is a round like any other here: only the store tells a node that signed
+	// it from one that has signed nothing yet.
 	hashes, ok := d.store.getByRoundProducer(lastRound, d.pubKey)
 	if !ok {
 		return nil
