@@ -2,7 +2,7 @@
 
 **Goal:** Every value of the protocol has a written reason, and the values hold together: changing one that breaks another fails a test.
 
-**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-five relations between them, and seventeen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
+**Why now:** Most values were set one at a time, and the fees are marked as placeholders. The calculation checks thirty-six relations between them, and seventeen are broken. At 100 validators and full pace, vertices with no transaction in them exceed a 1 Gbit/s link. Seven seats, 0.7% of the money, are enough to hold an object, where attacking consensus takes 15%.
 
 **Guiding principle:** A few hypotheses, and everything else computed from them. The relations matter more than the values: a value can move, a relation has to survive the move.
 
@@ -74,6 +74,7 @@ Each becomes a test (section 8). "Today" is `main` and the open pull requests.
 | The price of a stored copy does not depend on the number of validators | Falls tenfold from 100 to 1,000 | Constant |
 | A coin costs no more than an object, which weighs more | Ten times more | Two thirds |
 | Issuance over a year is the same on an idle and on a busy network | Ten times more on a busy one, once turned on | Same |
+| Money still grows when the network is full 20 days a year, at twice its capacity | Nothing is destroyed when it is full | 4.5 million tokens destroyed, for 5 issued |
 | A day of payments moves less than the whole supply | Ten times the supply | 0.02% of it |
 | Blocking payments for a day costs more than a third of consensus | No limit to fill | 21.8 million tokens, for 15 |
 
@@ -182,9 +183,28 @@ One token becomes 1,000,000 units, and the initial supply 100 million tokens. To
 | Rate at launch | 5% a year | The dilution that section 2 counts, which pays for the disk behind each deposit |
 | Bounds | 1% and 20% a year | Already approved |
 | Share of the money staked that it aims at | 25 to 35% | Already approved |
-| Change of the rate | One point per 21 days at most | A stake takes 21 days to leave. A rate that moves faster than people can answer would swing |
+| Change of the rate | One point per 21 days at most | A stake takes 21 days to leave. A rate that moves faster than people can answer swings, below |
 
 A network whose file sets no issuance is refused, unless the file says it is a test network.
+
+The loop was simulated over 30 years, from 95% of the money staked and from 2%, with people who want more or less income and answer within a week, two months or a year:
+
+| Speed of the rate | Share staked at the end | Time to settle |
+|---|---|---|
+| **One point per 21 days** | 26 to 35%, without swinging | 0 to 1.6 years |
+| One point a year | 27 to 35%, without swinging | 0 to 3.9 years |
+| One point an hour, close to the tests of the code | Swings between 22 and 43% when people answer within two months | Never, in most of these cases |
+
+If half of the money is content with 3% a year, 45% stays staked at any speed, and the rate rests at its floor of 1%. That is the safe side: more security, and little dilution.
+
+**What is destroyed, and what is not.** Money is destroyed in two cases only, where nobody may profit:
+
+- **What a transaction pays above the normal price**, because the network is full. Paid to validators, it would reward the one that fills the network itself: with 95% of honest load, a validator who earns a fifth of the rewards would gain 11,000 tokens a day by holding the price at ten times the normal one.
+- **What a validator set aside for its silence does not earn.** Shared among the others, it would pay them to cut each other off.
+
+Everything else goes to the rewards: the fees at the normal price, the 5% kept when an object is deleted, and a refund whose owner is gone. No validator can cause those of others, and cheating with its own costs it more than its share.
+
+**The money keeps growing as long as the network is not full for too long.** With 5% of issuance, the limit is 22 days a year of demand at twice the capacity, where payments cost 27 times the normal price on average, and 3 days at four times, where they cost 172 times. Beyond that, the network needs more capacity, not another rule for its money. A reserve that would pay the rewards before anything is issued was studied: over ten years it leaves exactly as much money in people's hands as destroying does.
 
 **The deposits follow a measure, not a figure.** A byte kept by 200 validators costs 3.19 units: the price of the disk, covered by the 5% a year of dilution. A deposit is the number of bytes measured times that price, rounded up to the next hundred.
 
@@ -285,12 +305,13 @@ This part is a feature of its own, and gets its own plan. Until it exists, chang
 - **A relation is tested when its values are in the code**, in the pull request that sets them. None is written for a value that does not exist yet.
 - **Prices:** the same object costs the same deposit at 10 and 1,000 validators; a transaction pays for its bytes, whether they are arguments, objects or signatures; an object below the minimum copies is refused, by name.
 - **Gas per round:** a round that receives more than its share runs the rest in the following ones, in the same order on every node, after a restart included. A busy object does not delay payments, and no validator goes past its limit when every call goes to the same holders.
+- **Money:** the supply grows by issuance alone, and falls by the price of a full network and the lost income of the silent, and by nothing else. A deletion leaves it unchanged. A year at launch issues more than 20 full days at twice the capacity destroy.
 - **Price of a place in line:** the last one costs between 5,500 and 20,000 times the normal price. Under it, blocking payments for a day costs less than a third of consensus. Above it, a payment costs more than 2 USD. The test breaks when someone lengthens the line or changes the rise.
 - **Part of everyone:** a transaction that declares less than its own is refused by name. One that fails still pays it, and it still counts for every validator. A round full of the heaviest transactions stays within the link.
 
 ## 9. Whitepaper
 
-One table lists the values with their reasons, and replaces the fee table marked as placeholders. The minimum of 10 copies (sections 2 and 4), the largest transaction (section 7) and the storage deposit (section 9) change with the code that applies them.
+One table lists the values with their reasons, and replaces the fee table marked as placeholders. The minimum of 10 copies (sections 2 and 4), the largest transaction (section 7), the storage deposit and its 5% (sections 7 and 9), and what the total supply counts (section 10) change with the code that applies them. The plan names the passages of each batch.
 
 ## 10. What stays with the supervisor
 

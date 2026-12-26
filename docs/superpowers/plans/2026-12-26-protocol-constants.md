@@ -141,6 +141,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] What the code may run is the gas declared **less** the part of everyone: the same gas never pays for both. The file also moves `max_gas` from 10,000 to 2,500.
 - [ ] A transaction declares at least its part of everyone, and at least the minimum. Below, it is refused by name at submission, on gossip and at commit, never the vertex.
 - [ ] The fee is the part of everyone, whole, plus the rest of the gas declared times the share of the validators that run the call. The deposits and the flat fees come on top. How the share is computed belongs to the draw of the holders.
+- [ ] **A deletion destroys nothing any more.** The 5% it keeps, and a deposit with nobody to refund, join the fees of the epoch, in the three places of `internal/consensus/commit.go` that call `SubSupply` with the reason `deletion`. The supply no longer moves there, and the harness check follows. `supply.burned` keeps its name, for the price of a full network and for lost income: its reason `deletion` disappears, which is a breaking change to state in the commit.
 - [ ] The client adds the part of everyone to its budgets by itself. A payment stays at the minimum, which covers both.
 - [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, one that changes 40 coins at least 336 plus its bytes, one that changes 40 objects of 4 KB at least 1,560, and one of 256 KB at least 1,366; a call that uses more than the gas declared less its part of everyone fails; a zero `gas_bytes` in the file is refused; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
@@ -150,7 +151,7 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
   - one day of payments at 100 per second, deposits included, moves less than 1% of the supply;
   - a payment costs the minimum: its part of everyone and what it runs fit in it;
   - the largest useful transaction, 40 objects of 4 KB, pays its part of everyone and can still run an ordinary call within `max_gas`.
-- [ ] Whitepaper section 9, `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
+- [ ] Whitepaper: section 9 on the deposit, where "5% is burned" and "the only burn in the protocol" become a share for the rewards; section 7, the two sentences on the burn of a deletion; section 10, the total supply that a deletion no longer lowers. `test/TESTING.md`, and the amounts the explorer and `bpctl` print.
 - [ ] Every scenario that moves money, on GitHub.
 
 # Batch 6: the minimum of copies
@@ -178,6 +179,7 @@ What it must satisfy, as tests:
 - [ ] Relation test: the worst round changes 625 leaves at most, `gas per round / leaf_gas`. The time of one leaf is measured by the provable state work, which keeps the worst round under 20 ms on four cores.
 - [ ] Three fields join the prices in the network file: `round_gas` 5,000, `line_rounds` 50, and `price_step` 200, the rise in thousandths per round of work ahead. Each half is `round_gas / 2`, and a file whose `max_gas` exceeds it is refused by name.
 - [ ] Relation test on the default values: the last place costs between 5,500 and 20,000 times the normal price. Under it, blocking payments for a day costs less than a third of consensus.
+- [ ] What a transaction pays above the normal price leaves the supply, with the event `supply.burned` and the reason `congestion`. Whitepaper section 9: the paragraph that says there is no burn, and the one on validators who create traffic for themselves, say what is destroyed when the network is full and why.
 - [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
 - [ ] Two transactions on the same object keep their order.
 - [ ] Every node runs the same transactions in the same rounds, after a restart and after a sync.
@@ -205,8 +207,9 @@ It is part of the staked entry work, whose section 11 left the delay open.
 - [ ] An epoch mints `rate × supply × time of the epoch ÷ one year`, where its time is the network time between its two boundaries. The product goes through a wide integer. Nothing reads the clock of the machine.
 - [ ] The rate moves with the same time, so that it changes as fast on an idle network as on a busy one.
 - [ ] The settings of a node no longer carry any of this: two nodes set differently would diverge.
-- [ ] Relation tests: a year of idle rounds and a year of rounds at full speed mint the same amount, to one part in a thousand; the rate moves by one point at most while a stake leaves; the rate at launch is within its bounds.
+- [ ] Relation tests: a year of idle rounds and a year of rounds at full speed mint the same amount, to one part in a thousand; the rate moves by one point at most while a stake leaves; the rate at launch is within its bounds; a year at launch issues more than 20 full days at 27 times the normal price destroy.
 - [ ] Tests: a public network without issuance is refused, a test network is not; an epoch whose time does not move mints nothing; the supply stays exact at every round.
+- [ ] Test, on the loop alone: started from 95% then from 2% of the money staked, with people who answer within two months, the share settles between 25 and 35% within two years and leaves the band no more.
 - [ ] Whitepaper section 10: the rate is counted in network time, in place of the paragraph that ties it to epochs.
 
 ---
@@ -218,6 +221,7 @@ It is part of the staked entry work, whose section 11 left the delay open.
 | Direct sending | Network | `TestScenarioVertexTraffic20` with its bound lowered from 12 copies to 2 |
 | Compact parent links | Consensus | An empty vertex of 200 parents weighs under 1 KB |
 | A transaction in a few vertices | Transactions | At 10 nodes, a payment sits in 3 vertices at most, and still commits when the first node that took it stops |
+| The hash of the content in the state (#95) | Signatures | What a validator set aside does not earn leaves the supply, with the event `supply.burned` and the reason `silence`; nobody else earns more. Whitepaper section 10, on the total supply |
 | Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache |
 
 Without the first two, the relation on the link stays broken. Without the fourth, 100 million objects do not fit in memory.
