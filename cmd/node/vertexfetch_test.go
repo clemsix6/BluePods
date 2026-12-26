@@ -312,8 +312,7 @@ func TestVertexFetch_RealWiring_DiscardsHashMismatchAndRetries(t *testing.T) {
 
 // TestVertexHashIs_MalformedPayloadNeverPanics is the I3 guard: a Byzantine peer
 // answering Found=true with a truncated or garbage payload must be discarded, never
-// crash the node. vertexHashIs must return false for every malformed buffer, catching
-// any FlatBuffers parse panic instead of propagating it.
+// crash the node. vertexHashIs must return false for every malformed buffer.
 func TestVertexHashIs_MalformedPayloadNeverPanics(t *testing.T) {
 	var want consensus.Hash
 	want[0] = 0xAB
@@ -331,6 +330,48 @@ func TestVertexHashIs_MalformedPayloadNeverPanics(t *testing.T) {
 		if vertexHashIs(data, want) {
 			t.Fatalf("case %d: malformed payload matched the wanted hash", i)
 		}
+	}
+}
+
+// TestVertexHashIs_ForgedVertex checks a peer cannot answer a request for a vertex with
+// another content that merely declares the wanted hash.
+func TestVertexHashIs_ForgedVertex(t *testing.T) {
+	_, producer, _ := ed25519.GenerateKey(rand.Reader)
+	vertex, want := buildRound0Vertex(t, producer)
+
+	if !vertexHashIs(vertex, want) {
+		t.Fatal("the genuine vertex was discarded")
+	}
+
+	forged := types.GetRootAsVertex(vertex, 0)
+	if !forged.MutateProducer(0, forged.ProducerBytes()[0]^0xFF) {
+		t.Fatal("fixture has no producer to alter")
+	}
+
+	if vertexHashIs(vertex, want) {
+		t.Fatal("an altered vertex passed for the wanted one because it declares its hash")
+	}
+}
+
+// TestVertexFetcher_BoundsRequestsInFlight checks that however many hashes a stalled
+// commit asks for, only so many requests run at once, and that one ending makes room.
+func TestVertexFetcher_BoundsRequestsInFlight(t *testing.T) {
+	fetcher := (&Node{}).newVertexFetcher()
+
+	started := 0
+	for i := 0; i < 2*maxVertexFetches; i++ {
+		if fetcher.begin(consensus.Hash{byte(i), byte(i >> 8)}) {
+			started++
+		}
+	}
+
+	if started != maxVertexFetches {
+		t.Fatalf("%d requests started, want %d", started, maxVertexFetches)
+	}
+
+	fetcher.finish(consensus.Hash{0})
+	if !fetcher.begin(consensus.Hash{0xFF, 0xFF}) {
+		t.Fatal("no request could start after one ended")
 	}
 }
 

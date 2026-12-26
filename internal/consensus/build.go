@@ -7,7 +7,6 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/genesis"
-	"BluePods/internal/logger"
 	"BluePods/internal/types"
 )
 
@@ -234,53 +233,16 @@ func (d *DAG) getProducerForLink(builder *flatbuffers.Builder, hash Hash) flatbu
 	return builder.CreateByteVector(make([]byte, 32))
 }
 
-// buildTxVector creates the transactions vector from AttestedTransaction bytes.
-// Each tx in txs is a serialized AttestedTransaction that gets rebuilt in the builder.
-// Invalid transactions are skipped.
+// buildTxVector creates the transactions vector from serialized attested transactions,
+// each rebuilt in the builder. SubmitTx has checked their structure: nothing here may
+// fail halfway, which would leave the shared builder unusable.
 func (d *DAG) buildTxVector(builder *flatbuffers.Builder, txs [][]byte) flatbuffers.UOffsetT {
-	if len(txs) == 0 {
-		types.VertexStartTransactionsVector(builder, 0)
-		return builder.EndVector(0)
+	offsets := make([]flatbuffers.UOffsetT, len(txs))
+	for i, txBytes := range txs {
+		offsets[i] = rebuildAttestedTx(builder, types.GetRootAsAttestedTransaction(txBytes, 0))
 	}
 
-	offsets := make([]flatbuffers.UOffsetT, 0, len(txs))
-	for _, txBytes := range txs {
-		offset, ok := d.tryRebuildAttestedTx(builder, txBytes)
-		if ok {
-			offsets = append(offsets, offset)
-		}
-	}
-
-	types.VertexStartTransactionsVector(builder, len(offsets))
-	for i := len(offsets) - 1; i >= 0; i-- {
-		builder.PrependUOffsetT(offsets[i])
-	}
-
-	return builder.EndVector(len(offsets))
-}
-
-// tryRebuildAttestedTx parses an AttestedTransaction and rebuilds it in the builder.
-// Returns (offset, true) on success, (0, false) if data is invalid.
-// Uses defer/recover to handle FlatBuffer panics on corrupted data.
-func (d *DAG) tryRebuildAttestedTx(builder *flatbuffers.Builder, data []byte) (offset flatbuffers.UOffsetT, ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			logger.Warn("malformed ATX skipped", "panic", r)
-			offset = 0
-			ok = false
-		}
-	}()
-
-	if len(data) < 8 {
-		return 0, false
-	}
-
-	atx := types.GetRootAsAttestedTransaction(data, 0)
-	if atx.Transaction(nil) == nil {
-		return 0, false
-	}
-
-	return rebuildAttestedTx(builder, atx), true
+	return endOffsetVector(builder, offsets, types.VertexStartTransactionsVector)
 }
 
 // rebuildAttestedTx re-serializes a parsed AttestedTransaction into the builder

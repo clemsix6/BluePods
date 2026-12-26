@@ -217,7 +217,8 @@ func testSingletonMutationEverywhere(t *testing.T, c *harness.Cluster, cli *clie
 			t.Fatalf("node %d: singleton missing locally", n.Index)
 		}
 
-		local := client.ParseObject(data)
+		local, err := client.ParseObject(data)
+		requireNoErr(t, err)
 		if local.Version <= v0 {
 			t.Fatalf("node %d: singleton version did not advance (%d <= %d)", n.Index, local.Version, v0)
 		}
@@ -284,7 +285,9 @@ func waitHolderVersionsPast(ctx context.Context, t *testing.T, c *harness.Cluste
 				break // non-holder: nothing to apply locally
 			}
 
-			if client.ParseObject(data).Version > prev {
+			held, err := client.ParseObject(data)
+			requireNoErr(t, err)
+			if held.Version > prev {
 				break
 			}
 

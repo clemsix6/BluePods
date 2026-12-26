@@ -281,3 +281,39 @@ func TestScanLargeObjectCount(t *testing.T) {
 		t.Errorf("total actions %d exceeds tracked objects 1000", totalActions)
 	}
 }
+
+// TestIfObjectAt checks a write bound to an object's version runs only while the object
+// is at that version: not once it has moved on, nor once it is deleted.
+func TestIfObjectAt(t *testing.T) {
+	validators, vs := newTestValidatorSet(1)
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, validators[0].privKey, nil)
+	defer dag.Close()
+
+	id := Hash{0x01}
+	wrote := func(version uint64) bool {
+		ran := false
+		if reported := dag.IfObjectAt(id, version, func() { ran = true }); reported != ran {
+			t.Fatalf("reported %v, ran %v", reported, ran)
+		}
+
+		return ran
+	}
+
+	if wrote(0) {
+		t.Fatal("wrote an object that never existed")
+	}
+
+	dag.tracker.trackObject(id, 5, 3, 0, 0, Hash{})
+	if !wrote(5) {
+		t.Fatal("refused the current version")
+	}
+
+	if wrote(4) || wrote(6) {
+		t.Fatal("wrote another version than the current one")
+	}
+
+	dag.tracker.deleteObject(id)
+	if wrote(5) {
+		t.Fatal("wrote a deleted object")
+	}
+}

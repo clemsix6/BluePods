@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -1102,11 +1103,12 @@ func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
 	for _, id := range malformed {
 		db, cleanup := createTestStorage(t)
 
-		valid := objectEntry{id: bytes.Repeat([]byte{0x02}, 32), data: []byte{0x01}}
-		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
+		validID := [32]byte(bytes.Repeat([]byte{0x02}, 32))
+		valid := objectEntry{id: validID[:], data: buildTestObject(validID, 1, nil)}
+		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: buildTestObject([32]byte{1}, 1, nil)}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
 
-		if _, err := ApplySnapshot(db, data); err == nil {
-			t.Errorf("ApplySnapshot accepted an object with ID %q", id)
+		if _, err := ApplySnapshot(db, data); err == nil || !strings.Contains(err.Error(), "ID is") {
+			t.Errorf("ApplySnapshot did not refuse, for its size, the ID %q: %v", id, err)
 		}
 		if keys := storedKeys(t, db); len(keys) != 0 {
 			t.Errorf("a refused snapshot wrote %q", keys)

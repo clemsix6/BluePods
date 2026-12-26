@@ -57,6 +57,9 @@ const (
 	// EvObjectReparented marks an object's parent edge changed by a declared
 	// reparent operation (a transfer is a reparent to a KeyRoot).
 	EvObjectReparented = "state.object.reparented"
+	// EvObjectAdopted marks an object's copy taken from the holders of the epoch
+	// before by a node that has become one of its holders.
+	EvObjectAdopted = "state.object.adopted"
 	// EvDomainRegistered marks a new domain name bound to an object.
 	EvDomainRegistered = "state.domain.registered"
 	// EvDomainUpdated marks a domain name rebound to a different object.
@@ -152,6 +155,7 @@ var Names = []string{
 	EvObjectUpdated,
 	EvObjectDeleted,
 	EvObjectReparented,
+	EvObjectAdopted,
 	EvDomainRegistered,
 	EvDomainUpdated,
 	EvDomainRenewed,

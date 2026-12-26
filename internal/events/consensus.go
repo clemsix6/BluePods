@@ -15,8 +15,9 @@ func VertexReceived(vertex, producer [32]byte, round uint64) {
 
 // VertexRejected marks a vertex terminally rejected during validation: it is
 // not stored and it is not relayed. reason is one of the fixed validation
-// failure codes (for example "bad_signature", "wrong_epoch", "parent_round",
-// "parent_quorum", "fee_summary").
+// failure codes (for example "malformed", "bad_signature", "wrong_epoch",
+// "parent_round", "parent_quorum", "fee_summary"). A malformed vertex has no hash
+// that can be read, so it is reported under the zero hash.
 func VertexRejected(vertex [32]byte, reason string) {
 	emit(EvVertexRejected, hexAttr("vertex", vertex), slog.String("reason", reason))
 }

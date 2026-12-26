@@ -30,6 +30,35 @@ func (d *DAG) ScanObjects(isHolder func([32]byte, uint16) bool, hasLocal func([3
 	return s.scanObjects()
 }
 
+// TrackedObject returns the committed version and replication of an object, or
+// ok=false when no such object exists.
+func (d *DAG) TrackedObject(id Hash) (version uint64, replication uint16, ok bool) {
+	if _, _, ok := d.tracker.getParent(id); !ok {
+		return 0, 0, false
+	}
+
+	return d.tracker.getVersion(id), d.tracker.getReplication(id), true
+}
+
+// IfObjectAt runs fn if the object is still at the given committed version, and
+// reports whether it was. No round commits while fn runs, so a copy of the object
+// written by fn can neither overwrite a newer one nor outlive the object's deletion.
+//
+// It takes the lock every commit holds, so neither it nor anything fn calls may run
+// from a commit callback, and fn may call no method that takes that lock again.
+func (d *DAG) IfObjectAt(id Hash, version uint64, fn func()) bool {
+	d.commitMu.Lock()
+	defer d.commitMu.Unlock()
+
+	if current, _, ok := d.TrackedObject(id); !ok || current != version {
+		return false
+	}
+
+	fn()
+
+	return true
+}
+
 // scanObjects iterates all tracked objects and determines what to fetch/drop.
 // This runs in background after an epoch transition.
 func (s *objectScanner) scanObjects() ScanResult {

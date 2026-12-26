@@ -13,6 +13,7 @@ import (
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -507,17 +508,19 @@ func (d *DAG) Start() {
 // causal batch containing it can still complete, and served on request, but
 // reported as not-for-relay so this node never amplifies it.
 func (d *DAG) AddVertex(data []byte) bool {
+	// Before anything reads, buffers or stores it: past this point a vertex is read
+	// again at commit, on every node at once.
+	if err := validation.VerifyVertex(data); err != nil {
+		logger.Debug("vertex rejected", "error", err)
+		events.VertexRejected(Hash{}, "malformed")
+		return false
+	}
+
 	vertex := types.GetRootAsVertex(data, 0)
 
 	// Use the hash stored inside the vertex, not a hash of the entire buffer.
 	// The hash field is computed over the unsigned vertex data.
-	var hash Hash
-	if hashBytes := vertex.HashBytes(); len(hashBytes) == 32 {
-		copy(hash[:], hashBytes)
-	} else {
-		logger.Warn("vertex missing hash field")
-		return false
-	}
+	hash := hashFrom(vertex.HashBytes())
 
 	// Check if already stored or pending
 	if d.store.has(hash) {
@@ -580,8 +583,16 @@ func (d *DAG) AddVertex(data []byte) bool {
 	return !quarantined
 }
 
-// SubmitTx adds a transaction to be included in the next vertex.
+// SubmitTx adds a serialized attested transaction to be included in the next vertex.
+//
+// One the other nodes would refuse is dropped here, by the very check AddVertex runs:
+// they would refuse the whole vertex, and with it everything else it carries.
 func (d *DAG) SubmitTx(tx []byte) {
+	if err := validation.VerifyAttestedTx(tx); err != nil {
+		logger.Warn("transaction dropped", "error", err)
+		return
+	}
+
 	d.roundMu.Lock()
 	d.pendingTxs = append(d.pendingTxs, tx)
 	d.roundMu.Unlock()

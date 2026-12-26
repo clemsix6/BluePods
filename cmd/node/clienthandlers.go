@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -149,7 +150,13 @@ func (n *Node) ingestRawTx(body []byte) (atx []byte, hash []byte, err error) {
 		return nil, nil, err
 	}
 
-	return genesis.WrapInATX(body), copyHash(tx.HashBytes()), nil
+	// Wrapping adds to the transaction, which must still be one every node accepts.
+	atx = genesis.WrapInATX(body)
+	if err := validation.VerifyAttestedTx(atx); err != nil {
+		return nil, nil, err
+	}
+
+	return atx, copyHash(tx.HashBytes()), nil
 }
 
 // ingestATX validates the structure of a full ATX and returns it unchanged. The
@@ -170,28 +177,21 @@ func ingestATX(body []byte) (atx []byte, hash []byte, reason string, err error) 
 }
 
 // innerTx returns an ATX body's nested transaction once it is structurally
-// sound and its shape passes the network-wide gate. It recovers from the panic
-// FlatBuffers raises on malformed bytes, so every path handing it untrusted
-// bytes — a client submission, a gossiped body — is covered. reason names
+// sound and its shape passes the network-wide gate. The whole ATX is checked, its
+// objects and proofs included, so every path handing it untrusted bytes — a client
+// submission, a gossiped body — is covered. reason names
 // which class of ingress.tx.rejected failure occurred when err is non-nil:
 // "invalid_submission" for a structural failure (parse/presence/hash, the same
 // vocabulary the raw-transaction path uses) or "malformed_shape" for a
 // ValidateShape or ValidateWrapper refusal — so every seam calling innerTx labels
 // the same way.
 func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			tx, reason, err = nil, "invalid_submission", fmt.Errorf("malformed attested transaction")
-		}
-	}()
-
-	parsed := types.GetRootAsAttestedTransaction(body, 0)
-
-	tx = parsed.Transaction(nil)
-	if tx == nil {
-		return nil, "invalid_submission", fmt.Errorf("attested transaction missing transaction")
+	if err := validation.VerifyAttestedTx(body); err != nil {
+		return nil, "invalid_submission", err
 	}
 
+	atx := types.GetRootAsAttestedTransaction(body, 0)
+	tx = atx.Transaction(nil)
 	if len(tx.HashBytes()) != 32 {
 		return nil, "invalid_submission", fmt.Errorf("attested transaction has invalid hash")
 	}
@@ -200,7 +200,7 @@ func innerTx(body []byte) (tx *types.Transaction, reason string, err error) {
 		return nil, "malformed_shape", fmt.Errorf("attested transaction shape rejected:\n%w", err)
 	}
 
-	if err := validation.ValidateWrapper(parsed); err != nil {
+	if err := validation.ValidateWrapper(atx); err != nil {
 		return nil, "malformed_shape", fmt.Errorf("attested transaction wrapper rejected:\n%w", err)
 	}
 
@@ -292,8 +292,8 @@ func copyHash(hash []byte) []byte {
 
 // handleGetObject answers an object read. A local-only probe replies strictly
 // from local state. A routed read trusts the local copy only when this node
-// currently holds the object; otherwise it probes the holders, which carry the
-// object's current version, and never serves a possibly-stale local copy.
+// currently holds the object, or still has it at its committed version; otherwise it
+// probes the holders, and never serves a possibly-stale local copy.
 func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 	req, err := network.DecodeGetObject(data)
 	if err != nil {
@@ -308,12 +308,12 @@ func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 		return encodeObjectResp(local), nil
 	}
 
-	// A routed read trusts the local copy only when this node currently holds the
-	// object (or the object is a singleton every validator holds). A node that has
-	// lost holdership keeps its copy lazily past epoch transitions, so that copy
-	// can lag the holders after an ownership change. In that case the holders carry
-	// the truth and are probed for the current version.
-	if local != nil && n.holdsObjectLocally(req.ObjectID, local) {
+	// A routed read trusts the local copy when this node currently holds the object (or
+	// the object is a singleton every validator holds). A node that has lost holdership
+	// keeps its copy lazily past epoch transitions, so that copy can lag the holders
+	// after an ownership change: it is trusted only at the committed version. Those that
+	// replace this node may not have theirs yet.
+	if local != nil && (n.holdsObjectLocally(req.ObjectID, local) || n.hasCurrentCopy(req.ObjectID)) {
 		return encodeObjectResp(local), nil
 	}
 
@@ -364,7 +364,8 @@ func encodeObjectResp(data []byte) []byte {
 
 // fetchObjectFromHolder fetches an object from one of its computed holders over
 // the persistent QUIC mesh. It asks each holder for the object locally (the
-// remote handler returns not-found rather than re-routing), preventing cascades.
+// remote handler returns not-found rather than re-routing), preventing cascades. Those of
+// the epoch before are asked when none of the current ones has it.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	if n.dag == nil {
 		return nil
@@ -379,12 +380,22 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 			continue
 		}
 
-		if obj := n.requestObjectFrom(holder, reqBytes); obj != nil {
+		if obj := n.requestObjectFrom(context.Background(), holder, reqBytes); isObject(obj, id) {
 			return obj
 		}
 	}
 
-	return nil
+	return n.fetchFromFormerHolder(id, reqBytes)
+}
+
+// isObject reports whether data is a well-formed object with the given ID. A holder's
+// answer is bytes from outside: it may be malformed, or be another object.
+func isObject(data []byte, id [32]byte) bool {
+	if err := validation.VerifyObject(data); err != nil {
+		return false
+	}
+
+	return bytes.Equal(types.GetRootAsObject(data, 0).IdBytes(), id[:])
 }
 
 // buildHolderObjectRequest builds the inter-node GetObject request sent to a
@@ -402,27 +413,33 @@ func buildHolderObjectRequest(id [32]byte) network.GetObjectRequest {
 // requestObjectFrom sends a LocalOnly GetObject request to one holder over the
 // mesh. It returns the object bytes, or nil if the holder is unreachable or
 // its local state lacks the object.
-func (n *Node) requestObjectFrom(holder consensus.Hash, reqBytes []byte) []byte {
-	peer := n.network.GetPeer(holder[:])
-	if peer == nil {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), interNodeFetchTimeout)
-	defer cancel()
-
-	respBytes, err := peer.Request(ctx, reqBytes)
-	if err != nil {
-		logger.Debug("inter-node object fetch failed", "id_prefix", reqBytes[1:5], "error", err)
-		return nil
-	}
-
-	resp, err := network.DecodeGetObjectResp(respBytes)
+func (n *Node) requestObjectFrom(ctx context.Context, holder consensus.Hash, reqBytes []byte) []byte {
+	resp, err := network.DecodeGetObjectResp(n.requestHolder(ctx, holder, reqBytes))
 	if err != nil || !resp.Found {
 		return nil
 	}
 
 	return resp.Data
+}
+
+// requestHolder sends one request to a holder over the mesh and returns its answer, or
+// nil if the holder is unreachable or does not answer in time.
+func (n *Node) requestHolder(ctx context.Context, holder consensus.Hash, request []byte) []byte {
+	peer := n.network.GetPeer(holder[:])
+	if peer == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, interNodeFetchTimeout)
+	defer cancel()
+
+	answer, err := peer.Request(ctx, request)
+	if err != nil {
+		logger.Debug("inter-node object request failed", "id_prefix", request[1:5], "error", err)
+		return nil
+	}
+
+	return answer
 }
 
 // handleGetValidators returns the epoch-frozen holder snapshot plus the current

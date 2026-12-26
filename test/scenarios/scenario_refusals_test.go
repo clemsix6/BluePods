@@ -102,7 +102,10 @@ func requireBalanceAll(t *testing.T, c *harness.Cluster, coin [32]byte, want uin
 			t.Fatalf("node %d lost coin %x", n.Index, coin[:4])
 		}
 
-		if got := coinBalance(client.ParseObject(data)); got != want {
+		obj, err := client.ParseObject(data)
+		requireNoErr(t, err)
+
+		if got := coinBalance(obj); got != want {
 			t.Fatalf("node %d holds %d in coin %x after the refusal, want %d", n.Index, got, coin[:4], want)
 		}
 	}

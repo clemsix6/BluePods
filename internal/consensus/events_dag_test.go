@@ -276,7 +276,7 @@ func TestTryProduceVertex_EmitsVertexProduced(t *testing.T) {
 	defer dag.Close()
 
 	buf := captureEvents(t)
-	dag.SubmitTx([]byte("test tx"))
+	dag.SubmitTx(buildTestATX(t, "test_func", nil, nil, 0))
 
 	deadline := time.Now().Add(2 * time.Second)
 	for len(mock.Vertices()) == 0 && time.Now().Before(deadline) {

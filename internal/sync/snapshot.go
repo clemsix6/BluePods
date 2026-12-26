@@ -14,6 +14,7 @@ import (
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -29,6 +30,11 @@ const (
 
 	// blsSignatureSize is the size of a stored BLS signature in bytes.
 	blsSignatureSize = 96
+
+	// maxSnapshotSize is the largest snapshot a node will decompress. It bounds the
+	// memory a source can make a joining node reserve, far above any real state that
+	// fits in one snapshot message.
+	maxSnapshotSize = 1 << 30
 )
 
 // prefixObjectSig is the storage prefix for eager per-object signatures.
@@ -516,9 +522,10 @@ func CompressSnapshot(data []byte) ([]byte, error) {
 	return encoder.EncodeAll(data, nil), nil
 }
 
-// DecompressSnapshot decompresses zstd-compressed snapshot data.
+// DecompressSnapshot decompresses zstd-compressed snapshot data, refusing one that
+// would expand beyond maxSnapshotSize: a few bytes can announce any size.
 func DecompressSnapshot(data []byte) ([]byte, error) {
-	decoder, err := zstd.NewReader(nil)
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxSnapshotSize))
 	if err != nil {
 		return nil, fmt.Errorf("create decoder:\n%w", err)
 	}
@@ -527,8 +534,14 @@ func DecompressSnapshot(data []byte) ([]byte, error) {
 	return decoder.DecodeAll(data, nil)
 }
 
-// ApplySnapshot applies a snapshot to storage, replacing all objects.
+// ApplySnapshot applies a snapshot to storage, replacing all objects. The snapshot is
+// the word of a node this one cannot trust yet, so its whole structure is checked
+// before anything reads or writes it, down to the objects and vertices it carries.
 func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
+	if err := validation.VerifySnapshot(data); err != nil {
+		return nil, err
+	}
+
 	snapshot := types.GetRootAsSnapshot(data, 0)
 
 	// Reject any version other than the current one: a stale or future snapshot

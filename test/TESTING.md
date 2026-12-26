@@ -77,6 +77,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioUntrustedBytes` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -311,6 +312,7 @@ must be called out in the commit that does it.
 | `state.object.updated` | object, tx, version |
 | `state.object.deleted` | object, tx, refund |
 | `state.object.reparented` | object, tx, kind, parent, version |
+| `state.object.adopted` | object, version |
 | `state.domain.registered` | name, object, tx |
 | `state.domain.updated` | name, object, tx |
 | `state.domain.renewed` | name, expiry, tx |
@@ -407,9 +409,11 @@ foreign. It is emitted just before `node.ready`, and never together with
   node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
-`bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
+`malformed`, `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
 `fee_summary`, or `unknown` (a defensive fallback for a validation failure
 path that does not map to any of the above; should not occur in practice).
+`malformed` is the verdict on bytes that are not a vertex, before anything in
+them is read: `vertex` is then the zero hash, since none could be read.
 A rejected vertex is dropped: not stored, not served, not relayed.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
