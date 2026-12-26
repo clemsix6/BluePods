@@ -58,7 +58,7 @@ The mock-up settles how it looks. The pages marked **redrawn** are drawn again f
 
 **What was checked.** The details of a page carry one line with the word of the library: "Proved by the network", "Signed by the nodes that keep it", or "Told by one node". There is no badge, and nothing in the lists.
 
-**A name stands beside a key or an object, never in its place.** Anyone can point a name at any object and hand it to any key, without agreement, so a name proves nothing about who someone is. A name is shown where the network gives it: on its own page, on the page of the key that owns it, and in the transactions that register or renew it.
+**A name stands beside a key, never in its place.** A name can be handed to any key without its agreement, so it proves nothing about who someone is. It is shown where the network gives it: on its own page, on the page of the key that owns it, and in the transactions that register or renew it. An object is shown by its identifier, since nothing tells a node which names point to it.
 
 **Search** takes a whole identifier, a round number or a name. It does not take the beginning of an identifier, because a node only looks up whole ones.
 
