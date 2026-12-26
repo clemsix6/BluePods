@@ -1969,7 +1969,10 @@ func txCommitHash(tx *types.Transaction) (Hash, bool) {
 	return hash, true
 }
 
-// emitTransaction sends a committed transaction to the output channel.
+// emitTransaction sends a committed transaction to the output channel. It runs
+// under commitMu and waits when the channel is full, so whoever reads the channel
+// must never take that lock: everything a reader needs travels with the
+// transaction.
 func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailReason) {
 	var txHash Hash
 	if hashBytes := tx.HashBytes(); len(hashBytes) == 32 {
@@ -1983,6 +1986,7 @@ func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailRe
 
 	committed := CommittedTx{
 		Hash:     txHash,
+		Round:    d.lastCommitted,
 		Success:  success,
 		Reason:   reason,
 		Function: string(tx.FunctionName()),
