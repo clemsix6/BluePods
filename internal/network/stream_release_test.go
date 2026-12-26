@@ -137,3 +137,30 @@ func TestGossip_FinishedStreamsReturnTheirCredit(t *testing.T) {
 		})
 	}
 }
+
+// TestSend_DeliveredMessagesAreNotFailures checks sending reports no failure for a
+// message the peer has received, on a connection that carries more of them than it may
+// hold open at once: the receiver abandons a stream as soon as it has read the message,
+// often before the sender closes it.
+func TestSend_DeliveredMessagesAreNotFailures(t *testing.T) {
+	_, b, peerAtoB, _ := newConnectedPair(t)
+
+	var received atomic.Int64
+	b.OnMessage(func(*Peer, []byte) { received.Add(1) })
+
+	sizes := []int{200, 1500, 40 << 10}
+	for i := range maxSaturatingStreams {
+		message := make([]byte, sizes[i%len(sizes)])
+		binary.BigEndian.PutUint64(message, uint64(i))
+
+		if err := peerAtoB.Send(message); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+
+	for deadline := time.Now().Add(streamTestTimeout); received.Load() < maxSaturatingStreams; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d messages received out of %d", received.Load(), maxSaturatingStreams)
+		}
+	}
+}
