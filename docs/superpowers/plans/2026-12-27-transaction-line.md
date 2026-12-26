@@ -410,7 +410,7 @@ func (d *DAG) applyDecidedRound(round uint64, batch []Hash)  // nil batch for a 
 - [ ] **Harness:** the check of the same verdicts pairs those of a transaction that waited by the transaction alone. Test of the harness: two nodes that disagree on one of them are reported.
 - [ ] **Test** `TestLine_SupplyExactEveryRound`, on that history, at each round: coins, deposits, deposits in line and rewards are the supply of the start less what was destroyed.
 - [ ] **Test** `TestBelowTheLimitNothingChanges`: the same history at half the limit, on this code and with a `round_gas` a thousand times larger: same verdicts, rounds and balances.
-- [ ] **Test** `TestLineBounds`: the heaviest transactions at the least gas they may declare: 48 MB of bodies at most. Payments just above 1,250 gas: a full line still empties in 50 rounds. Restarted with a full line and no traffic, the network empties it and rests.
+- [ ] **Test** `TestLineBounds`: the heaviest transactions at the least gas they may declare: 40 MB of bodies at most. Payments just above 1,250 gas: a full line still empties in 50 rounds. Restarted with a full line and no traffic, the network empties it and rests.
 - [ ] **Run** the unit suite, commit, then `TestScenarioFees`, `TestScenarioObjects`, `TestScenarioStress` and `TestScenarioSettlement`, three passes each.
 - [ ] **Commit:** `Ten nodes, one line`
 
