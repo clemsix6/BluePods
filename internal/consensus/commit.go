@@ -494,7 +494,9 @@ func (d *DAG) totalEpochFees() uint64 {
 }
 
 // proofVerdicts holds the verdict on the proofs of each attested transaction of a round,
-// filed under its content: anything different in the wrapper makes another verdict.
+// filed under its content. Every producer that receives a transaction includes it, and
+// checking its proofs is most of what it costs: copies share one verdict, and anything
+// different in the wrapper makes another one.
 type proofVerdicts map[Hash]error
 
 // attestedTxContent identifies an attested transaction by all it carries.
@@ -524,8 +526,10 @@ func (d *DAG) verifyRoundProofs(round uint64, hashes []Hash) proofVerdicts {
 }
 
 // collectRoundProofs returns the attested transactions of a round whose proofs have to be
-// checked, each with its content.
+// checked, copies left out, each with its content.
 func (d *DAG) collectRoundProofs(hashes []Hash) (atxs []*types.AttestedTransaction, contents []Hash) {
+	seen := make(map[Hash]bool)
+
 	for _, h := range hashes {
 		v := d.store.get(h)
 		if v == nil {
@@ -538,7 +542,13 @@ func (d *DAG) collectRoundProofs(hashes []Hash) (atxs []*types.AttestedTransacti
 				continue
 			}
 
-			atxs, contents = append(atxs, atx), append(contents, attestedTxContent(atx))
+			content := attestedTxContent(atx)
+			if seen[content] {
+				continue
+			}
+
+			seen[content] = true
+			atxs, contents = append(atxs, atx), append(contents, content)
 		}
 	}
 

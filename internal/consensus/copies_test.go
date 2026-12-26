@@ -85,13 +85,12 @@ func TestCopies_AreCheckedOnce(t *testing.T) {
 	if verdicts := f.commit(tx, tx, tx); len(verdicts) != 1 || !verdicts[0].Success {
 		t.Fatalf("want one success, got %+v", verdicts)
 	}
-	f.proofs = 0
-	if verdicts := f.commit(tx, tx); len(verdicts) != 0 || f.proofs != 0 {
+	if verdicts := f.commit(tx, tx); len(verdicts) != 0 {
 		t.Errorf("a later copy gave a verdict: %+v", verdicts)
 	}
 
-	if f.signatures != 1 {
-		t.Errorf("signatures checked %d times, want once", f.signatures)
+	if f.proofs != 1 || f.signatures != 1 {
+		t.Errorf("proofs checked %d times and signatures %d times, want once each", f.proofs, f.signatures)
 	}
 	if version := f.rig.bodyVersion(t, f.target); version != 2 {
 		t.Errorf("the object is at version %d, want 2: it was written once", version)
@@ -117,6 +116,9 @@ func TestCopies_AForgedWrapperJudgesOnlyItself(t *testing.T) {
 		if verdicts[i].Reason != reason || verdicts[i].Success != (reason == FailNone) {
 			t.Errorf("verdict %d: want reason %v, got %+v", i, reason, verdicts[i])
 		}
+	}
+	if f.proofs != 2 {
+		t.Errorf("proofs checked %d times, want once for each of the two wrappers", f.proofs)
 	}
 }
 
