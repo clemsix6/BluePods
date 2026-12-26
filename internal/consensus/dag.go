@@ -568,7 +568,9 @@ func (d *DAG) SubmitTx(tx []byte) {
 	d.tryProduceVertex()
 }
 
-// Committed returns a channel of finalized transactions.
+// Committed returns a channel of finalized transactions. The commit loop waits for
+// its reader when the channel is full, so the reader must start with the DAG and
+// must not call anything that takes the commit lock, such as LastCommittedRound.
 func (d *DAG) Committed() <-chan CommittedTx {
 	return d.committed
 }

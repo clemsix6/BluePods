@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,21 +18,31 @@ import (
 
 // mockSnapshotProvider implements SnapshotProvider for testing.
 type mockSnapshotProvider struct {
-	round uint64
+	round atomic.Uint64    // round is the mocked round, read by the manager's own goroutine
 	db    *storage.Storage // db backs the consistent-cut storage snapshot
 }
 
+// newMockProvider returns a provider reporting the given round over db.
+func newMockProvider(round uint64, db *storage.Storage) *mockSnapshotProvider {
+	m := &mockSnapshotProvider{db: db}
+	m.round.Store(round)
+
+	return m
+}
+
 func (m *mockSnapshotProvider) Round() uint64 {
-	return m.round
+	return m.round.Load()
 }
 
 // ExportConsistentCut returns a cut whose cursor and round are the mock round and
 // whose storage snapshot is taken from the manager's backing db, so CreateSnapshot
 // can collect (empty) object state from a real consistent view.
 func (m *mockSnapshotProvider) ExportConsistentCut(historyRounds uint64) consensus.ConsistentCut {
+	round := m.round.Load()
+
 	return consensus.ConsistentCut{
-		Cursor:     m.round,
-		Round:      m.round,
+		Cursor:     round,
+		Round:      round,
 		DBSnapshot: m.db.Snapshot(),
 	}
 }
@@ -62,7 +73,7 @@ func TestSnapshotManager_CreatesInitialSnapshot(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 10, db: db}
+	provider := newMockProvider(10, db)
 	manager := NewSnapshotManager(db, provider)
 
 	manager.Start()
@@ -85,7 +96,7 @@ func TestSnapshotManager_UpdatesOnNewRound(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 5, db: db}
+	provider := newMockProvider(5, db)
 
 	// Use shorter interval for testing
 	manager := NewSnapshotManager(db, provider)
@@ -103,7 +114,7 @@ func TestSnapshotManager_UpdatesOnNewRound(t *testing.T) {
 	}
 
 	// Update round
-	provider.round = 20
+	provider.round.Store(20)
 
 	// Wait for next snapshot cycle
 	time.Sleep(200 * time.Millisecond)
@@ -118,7 +129,7 @@ func TestSnapshotManager_SkipsIfNoNewCommits(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 10, db: db}
+	provider := newMockProvider(10, db)
 
 	manager := NewSnapshotManager(db, provider)
 	manager.interval = 50 * time.Millisecond
@@ -149,7 +160,7 @@ func TestSnapshotManager_StopsCleanly(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 0, db: db}
+	provider := newMockProvider(0, db)
 	manager := NewSnapshotManager(db, provider)
 
 	manager.Start()
@@ -215,7 +226,7 @@ func TestSnapshotManager_EmitsSnapshotCreated(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 7, db: db}
+	provider := newMockProvider(7, db)
 	manager := NewSnapshotManager(db, provider)
 
 	buf := captureEvents(t)
@@ -241,7 +252,7 @@ func TestSnapshotManager_LatestBeforeStart(t *testing.T) {
 	db, cleanup := createTestStorageForManager(t)
 	defer cleanup()
 
-	provider := &mockSnapshotProvider{round: 0, db: db}
+	provider := newMockProvider(0, db)
 	manager := NewSnapshotManager(db, provider)
 
 	// Don't start the manager

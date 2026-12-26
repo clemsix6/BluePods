@@ -46,6 +46,7 @@ type Peer struct {
 	publicKey ed25519.PublicKey // publicKey is the remote node's ed25519 public key
 	address   string            // address is the remote address (for reconnection)
 	conn      *quic.Conn        // conn is the underlying QUIC connection
+	dialed    bool              // dialed is whether this node opened the connection, rather than the peer
 	node      *Node             // node is the parent node
 	closed    atomic.Bool       // closed indicates if the peer is closed
 	sendSlot  chan struct{}     // sendSlot serialises Send, one holder at a time, acquired under the send deadline
