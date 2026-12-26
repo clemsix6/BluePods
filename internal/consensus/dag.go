@@ -825,10 +825,10 @@ func (d *DAG) SetATXProofVerifier(fn func(atx *types.AttestedTransaction, commit
 }
 
 // SetATXProofBatchVerifier sets the function the round commit loop uses to verify
-// a round's BLS quorum proofs in one parallel pass. It returns one error per ATX
-// in input order (nil when that ATX's proofs are valid). Each verdict must equal
-// what the single verifier would return for the same ATX, so the set of accepted
-// ATXs and their apply order are unchanged. Must be called after DAG creation,
+// a round's BLS quorum proofs in one parallel pass. It receives each distinct ATX
+// once, however many vertices carry a copy, and returns one error per ATX in input
+// order (nil when that ATX's proofs are valid). Each verdict must equal what the
+// single verifier would return for the same ATX. Must be called after DAG creation,
 // before transactions are committed.
 func (d *DAG) SetATXProofBatchVerifier(fn func(atxs []*types.AttestedTransaction, commitRound uint64) []error) {
 	d.verifyATXProofsBatch = fn

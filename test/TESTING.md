@@ -381,6 +381,12 @@ enough, so the two carry distinct failure reasons in a status query as well.
 `version_conflict` is charged like any other failure, storage deposit included. It
 stays the verdict when the coin cannot cover the fee.
 
+`duplicate` is decided on the hash a transaction declares, before its wrapper, its
+proofs and its signature. As long as the nodes remember the real transaction, every
+copy of it reads `duplicate`: one with a damaged signature, a forged proof, an
+overfull wrapper or proofs of a past epoch included. Before that, and again once the
+real one is forgotten, such a copy reads `authenticity_failed` or `proof_failed`.
+
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
 anything after the reward coin, or an address that is empty or longer than an

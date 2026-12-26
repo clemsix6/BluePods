@@ -164,6 +164,7 @@ type rigTx struct {
 	objects [][]byte                // objects are the attested copies carried beside the transaction
 	terms   genesis.Terms           // terms are the last epoch and the nonce, zero for the genesis epoch
 	proofs  []rigProof              // proofs accompany the copies, nil for the genuine proof of each one
+	epoch   uint64                  // epoch is the one the proofs say they were collected in
 }
 
 // rigProof is a quorum proof: the object it claims to be for, and the body the
@@ -260,11 +261,12 @@ func (r *commitRig) sign(spec rigTx) []byte {
 		proofs = genuineProofs(spec.objects...)
 	}
 
-	return finishRigATX(builder, txOff, spec.objects, proofs)
+	return finishRigATX(builder, txOff, spec.objects, proofs, spec.epoch)
 }
 
-// finishRigATX wraps a built transaction, its attached copies and their proofs into an ATX.
-func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, objects [][]byte, proofs []rigProof) []byte {
+// finishRigATX wraps a built transaction, its attached copies and their proofs, collected in
+// the given epoch, into an ATX.
+func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, objects [][]byte, proofs []rigProof, epoch uint64) []byte {
 	offsets := make([]flatbuffers.UOffsetT, len(objects))
 	for i, data := range objects {
 		offsets[i] = rebuildObject(builder, types.GetRootAsObject(data, 0))
@@ -292,6 +294,7 @@ func finishRigATX(builder *flatbuffers.Builder, txOff flatbuffers.UOffsetT, obje
 	types.AttestedTransactionAddTransaction(builder, txOff)
 	types.AttestedTransactionAddObjects(builder, objVec)
 	types.AttestedTransactionAddProofs(builder, proofVec)
+	types.AttestedTransactionAddAttestationEpoch(builder, epoch)
 	builder.Finish(types.AttestedTransactionEnd(builder))
 
 	return builder.FinishedBytes()

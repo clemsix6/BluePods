@@ -42,7 +42,7 @@ func (r *commitRig) secretless(t *testing.T, spec rigTx, sender, sponsor Hash, s
 		builder := flatbuffers.NewBuilder(1024)
 		tx := genesis.BuildTxTableSponsored(builder, sender[:], pod, spec.fn, spec.args, spec.reps, maxGas,
 			spec.gasCoin, hash, sign(senderKey, hash), spec.mutable, nil, terms, sign(sponsorKey, hash), nil, spec.ops)
-		atx := finishRigATX(builder, tx, nil, nil)
+		atx := finishRigATX(builder, tx, nil, nil, 0)
 
 		if verifyTxAuthenticity(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil)) == nil {
 			return atx
