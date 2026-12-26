@@ -32,7 +32,7 @@ type State struct {
 	systemPod       Hash                                                                                                 // systemPod is the one pod whose output may create a coin (zero = none may)
 	isHolder        func(objectID [32]byte, replication uint16) bool                                                     // isHolder checks if this node stores an object
 	onObjectCreated func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) // onObjectCreated is called when a new object is created
-	signObject      func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte)                  // signObject eagerly attests a held object at the version actually persisted
+	signObject      func(id [32]byte, obj *types.Object)                                                                 // signObject eagerly attests a held object as it was persisted
 	parentValidator func(kind byte, parent [32]byte, sender [32]byte, tx *types.Transaction) bool                        // parentValidator asks consensus whether sender controls a created object's declared object-parent
 	epochSource     func() uint64                                                                                        // epochSource reports the epoch domain leases are measured against (nil = epoch 0)
 
@@ -169,11 +169,10 @@ func (s *State) SetOnObjectCreated(fn func(id [32]byte, version uint64, replicat
 
 // SetObjectSigner sets a callback that fires when a held, replicated object is
 // persisted at a new version, so the node can eagerly produce and store its BLS
-// attestation. The callback is invoked with the version actually written and the
-// object's owner, which the attestation hash binds so the eager signature covers
-// the same owner the verifier recomputes against at commit.
+// attestation. The callback receives the object exactly as it was stored, which is
+// what the attestation hash covers.
 // State holds only the func, so it never imports the aggregation package.
-func (s *State) SetObjectSigner(fn func(id [32]byte, content []byte, version uint64, replication uint16, owner []byte)) {
+func (s *State) SetObjectSigner(fn func(id [32]byte, obj *types.Object)) {
 	s.signObject = fn
 }
 
@@ -472,31 +471,32 @@ func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]b
 		next := base.UnPack()
 		next.Content = obj.ContentBytes()
 		next.Version++
-		s.objects.set(id, next.Encode())
+		data := next.Encode()
+		s.objects.set(id, data)
 
 		events.ObjectUpdated(id, txHash, next.Version)
 
-		// Eagerly sign the version actually persisted (old version + 1). The owner
-		// is bound into the attestation hash, so pass the persisted object's owner.
-		// There is no holder filter on updates, so guard it explicitly.
-		s.eagerlySign(id, next.Content, next.Version, next.Replication, next.Owner)
+		// There is no holder filter on updates, so eagerlySign guards it explicitly.
+		s.eagerlySign(id, data)
 	}
 }
 
 // eagerlySign invokes the object-signer callback for a held, replicated object.
 // Singletons (replication 0) are never attested, and objects this node does not
-// hold are skipped, so the work stays bounded by the held-object count. The owner
-// is threaded through because the attestation hash binds it.
-func (s *State) eagerlySign(id Hash, content []byte, version uint64, replication uint16, owner []byte) {
-	if s.signObject == nil || replication == 0 {
+// hold are skipped, so the work stays bounded by the held-object count. data is
+// the object as it was persisted, so the signature covers what this node serves.
+func (s *State) eagerlySign(id Hash, data []byte) {
+	obj := types.GetRootAsObject(data, 0)
+
+	if s.signObject == nil || obj.Replication() == 0 {
 		return
 	}
 
-	if s.isHolder != nil && !s.isHolder(id, replication) {
+	if s.isHolder != nil && !s.isHolder(id, obj.Replication()) {
 		return
 	}
 
-	s.signObject(id, content, version, replication, owner)
+	s.signObject(id, obj)
 }
 
 // applyCreatedObjects stores newly created objects with deterministic IDs.
@@ -552,11 +552,11 @@ func (s *State) applyCreatedObjects(output *types.PodExecuteOutput, txHash [32]b
 
 		next := obj.UnPack()
 		next.Id, next.Fees = id[:], fees
-		s.objects.set(id, next.Encode())
+		data := next.Encode()
+		s.objects.set(id, data)
 
-		// Eagerly sign the created object at its initial version, binding its owner
-		// into the attestation hash.
-		s.eagerlySign(id, obj.ContentBytes(), obj.Version(), obj.Replication(), obj.OwnerBytes())
+		// Eagerly sign the created object at its initial version.
+		s.eagerlySign(id, data)
 	}
 }
 

@@ -342,6 +342,7 @@ func TestExecuteTx_EmitsTxCommitted_NonHolderSkip(t *testing.T) {
 	dag.isHolder = func(objectID [32]byte, replication uint16) bool { return false }
 
 	otherObj := Hash{0x20}
+	dag.tracker.trackObject(otherObj, 0, 50, 0, keyRootKind, Hash{})
 	atxBytes := buildTestATXWithObjects(t, "test_func",
 		[]objectRef{{id: otherObj, version: 0}},
 		[]testObject{{id: otherObj, replication: 50}},

@@ -445,10 +445,11 @@ func TestFakeMoney_StakeReturnsOnlyToACoin(t *testing.T) {
 					rig.fund(coin, owner, 50_000)
 					rig.registered(t, rigTx{key: key})
 
+					obj := types.ObjectT{Id: target[:], Version: 1, Owner: owner[:], Replication: 3, Kind: kind, Content: types.CoinContent(7)}
+					body := obj.Encode()
 					rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner)
 					if holds {
-						obj := types.ObjectT{Id: target[:], Version: 1, Owner: owner[:], Replication: 3, Kind: kind, Content: types.CoinContent(7)}
-						rig.st.SetObject(obj.Encode())
+						rig.st.SetObject(body)
 					}
 
 					send := func(tx rigTx, id Hash, version uint64) CommittedTx {
@@ -459,7 +460,9 @@ func TestFakeMoney_StakeReturnsOnlyToACoin(t *testing.T) {
 						t.Fatalf("staking refused: %+v", v)
 					}
 
-					if v := send(w.withdraw, target, 1); v.Success || v.Reason != FailStake {
+					astray := w.withdraw
+					astray.objects = [][]byte{body}
+					if v := send(astray, target, 1); v.Success || v.Reason != FailStake {
 						t.Fatalf("verdict = %+v, want a refused stake operation", v)
 					}
 					if info := rig.dag.validators.Get(owner); info.SelfStake+info.DelegatedTotal != 20_000 {
