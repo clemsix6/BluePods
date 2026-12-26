@@ -83,8 +83,8 @@ func cmdCoinFaucet(e *env, args []string) error {
 		return err
 	}
 
-	coinID, _, err := cli.Faucet(pubkey, amount)
-	if err != nil {
+	coinID, hash, err := cli.Faucet(pubkey, amount)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("faucet:\n%w", err)
 	}
 
@@ -123,7 +123,8 @@ func cmdCoinTransfer(e *env, args []string) error {
 		return fmt.Errorf("refresh coin:\n%w", err)
 	}
 
-	if _, err := w.Transfer(cli, coinID, recipient); err != nil {
+	hash, err := w.Transfer(cli, coinID, recipient)
+	if err := settle(cli, hash, err); err != nil {
 		return fmt.Errorf("transfer coin:\n%w", err)
 	}
 

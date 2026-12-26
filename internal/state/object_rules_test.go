@@ -233,6 +233,8 @@ func TestOutputRules_Updated(t *testing.T) {
 	position := &types.ObjectT{Id: pos[:], Owner: rulesOwner[:], Content: make([]byte, delegationContentSize), Kind: types.ObjectKindDelegation}
 	disguised := changed(plainObject(obj, 0, "12345678"), func(o *types.ObjectT) { o.Kind = types.ObjectKindCoin })
 	hidden := changed(coin(a, 100), func(o *types.ObjectT) { o.Kind = types.ObjectKindObject })
+	former := Hash{0x02}
+	stale := changed(plainObject(obj, 10, "old"), func(o *types.ObjectT) { o.Owner = former[:] })
 
 	runRules(t, []ruleCase{
 		{name: "merge", stored: []*types.ObjectT{coin(a, 100), coin(b, 40)}, refs: refsTo(a, b),
@@ -261,6 +263,10 @@ func TestOutputRules_Updated(t *testing.T) {
 			updated: []*types.ObjectT{position}, refusal: "not a pod's to change"},
 		{name: "replicated object", attached: []*types.ObjectT{plainObject(obj, 10, "old")}, refs: refsTo(obj),
 			updated: []*types.ObjectT{plainObject(obj, 10, "new")}},
+		{name: "replicated object, over an outdated local copy", stored: []*types.ObjectT{stale}, attached: []*types.ObjectT{plainObject(obj, 10, "old")},
+			refs: refsTo(obj), updated: []*types.ObjectT{plainObject(obj, 10, "new")}},
+		{name: "replicated object, given back its former owner", stored: []*types.ObjectT{stale}, attached: []*types.ObjectT{plainObject(obj, 10, "old")},
+			refs: refsTo(obj), updated: []*types.ObjectT{changed(stale, func(o *types.ObjectT) { o.Content = []byte("new") })}, refusal: "parent"},
 		{name: "object the node knows nothing of", refs: refsTo(obj),
 			updated: []*types.ObjectT{plainObject(obj, 0, "new")}, refusal: "no current copy"},
 	})

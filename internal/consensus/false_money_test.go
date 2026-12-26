@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"testing"
 
 	"BluePods/internal/genesis"
@@ -254,6 +255,20 @@ func TestFakeMoney_ValidatorObjectIsNotACoin(t *testing.T) {
 	}
 }
 
+// attack sends a transaction through the commit path, then straight to the executor.
+// Consensus refuses some of these on their wrapper or their references, before any pod
+// runs. The checks on a pod's output must hold without that help, for the reason given.
+func (r *commitRig) attack(t *testing.T, spec rigTx, refusal string) {
+	t.Helper()
+
+	atx := r.sign(spec)
+	r.commit(t, atx)
+
+	if err := r.st.Execute(atx); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("the executor answers %v, want a refusal saying %q", err, refusal)
+	}
+}
+
 // The same coin listed twice is one coin.
 func TestFakeMoney_MergeCountsACoinOnce(t *testing.T) {
 	key, owner := newAccount(t)
@@ -264,7 +279,7 @@ func TestFakeMoney_MergeCountsACoinOnce(t *testing.T) {
 	rig.fund(gas, owner, 100_000)
 
 	refs := append(refAt(dst, 1), append(refAt(src, 1), refAt(src, 1)...)...)
-	rig.commit(t, rig.sign(rigTx{key: key, fn: "merge", gasCoin: gas[:], mutable: refs}))
+	rig.attack(t, rigTx{key: key, fn: "merge", gasCoin: gas[:], mutable: refs}, "appears twice")
 	if total := rig.balance(dst) + rig.balance(src); total != 1_010 {
 		t.Fatalf("1010 before the merge, %d after", total)
 	}
@@ -283,8 +298,8 @@ func TestFakeMoney_UndeclaredObjectIsOutOfReach(t *testing.T) {
 		rig.fund(gas, attacker, 100_000)
 		rig.fund(theirs, victim, 5_000)
 
-		rig.commit(t, rig.sign(rigTx{key: key, fn: "merge", gasCoin: gas[:], mutable: refAt(mine, 1),
-			objects: [][]byte{rig.st.GetObject(mine), rig.st.GetObject(theirs)}}))
+		rig.attack(t, rigTx{key: key, fn: "merge", gasCoin: gas[:], mutable: refAt(mine, 1),
+			objects: [][]byte{rig.st.GetObject(mine), rig.st.GetObject(theirs)}}, "not a mutable reference")
 		if got := rig.balance(theirs); got != 5_000 {
 			t.Fatalf("the victim's coin went from 5000 to %d, the attacker's holds %d", got, rig.balance(mine))
 		}
@@ -292,11 +307,14 @@ func TestFakeMoney_UndeclaredObjectIsOutOfReach(t *testing.T) {
 
 	t.Run("object", func(t *testing.T) {
 		rig := newCommitRig(t, true)
+		rig.fund(mine, attacker, 10)
 		rig.fund(gas, attacker, 100_000)
 		body := objectWithContent(theirs, victim, 3, []byte{4, 0, 0, 0, 'g', 'o', 'o', 'd'})
 		rig.store(body)
 
-		rig.commit(t, rig.sign(rigTx{key: key, fn: "set_object", args: setObjectArgs(theirs, []byte("evil")), gasCoin: gas[:], objects: [][]byte{body}}))
+		// Reading the object is anyone's right, and hands it to the pod.
+		rig.attack(t, rigTx{key: key, fn: "set_object", args: setObjectArgs(theirs, []byte("evil")), gasCoin: gas[:],
+			mutable: refAt(mine, 1), read: refAt(theirs, 1), objects: [][]byte{body}}, "not a mutable reference")
 		if got := types.GetRootAsObject(rig.st.GetObject(theirs), 0).ContentBytes(); !bytes.HasSuffix(got, []byte("good")) {
 			t.Fatalf("the victim's object now reads %q", got)
 		}
@@ -321,8 +339,8 @@ func TestNamedObjectIsStillItsOwners(t *testing.T) {
 			// The attacker's own coin is what makes every node execute the call.
 			rig.fund(mine, attacker, 10)
 
-			rig.commit(t, rig.sign(rigTx{key: key, fn: "set_object", args: setObjectArgs(theirs, []byte("evil")), gasCoin: gas[:],
-				mutable: append(refAt(mine, 1), genesis.ObjectRefData{Domain: "victim.app"}), objects: [][]byte{body}}))
+			rig.attack(t, rigTx{key: key, fn: "set_object", args: setObjectArgs(theirs, []byte("evil")), gasCoin: gas[:], read: refAt(theirs, 1),
+				mutable: append(refAt(mine, 1), genesis.ObjectRefData{Domain: "victim.app"}), objects: [][]byte{body}}, "not a mutable reference")
 			if got := types.GetRootAsObject(rig.st.GetObject(theirs), 0).ContentBytes(); !bytes.HasSuffix(got, []byte("good")) {
 				t.Fatalf("the victim's object now reads %q", got)
 			}
@@ -354,6 +372,30 @@ func TestFakeMoney_DepositMatchesWhatWasPaid(t *testing.T) {
 	paid := before - rig.balance(gas) - split.Epoch
 	if locked := rig.dag.tracker.getFees(id); locked > paid {
 		t.Fatalf("paid a deposit of %d, locked %d", paid, locked)
+	}
+}
+
+// A coin cannot be destroyed by the transaction it pays for, even when the fee leaves
+// nothing in it: the deposit of the deletion would be refunded to a coin that is gone.
+func TestFakeMoney_GasCoinIsNotDeletable(t *testing.T) {
+	key, owner := newAccount(t)
+	coin := Hash{0x83}
+	spec := rigTx{key: key, gasCoin: coin[:], mutable: refAt(coin, 1), ops: []genesis.DeclaredOp{{Kind: deleteOp, ObjectID: coin[:]}}}
+
+	// A first node says what the transaction costs, so that the second one's coin
+	// holds exactly that.
+	rich := newCommitRig(t, true)
+	rich.fund(coin, owner, 1_000_000)
+	rich.commit(t, rich.sign(spec))
+	fee := 1_000_000 - rich.balance(coin)
+
+	rig := newCommitRig(t, true)
+	rig.fund(coin, owner, fee)
+	if v := rig.commit(t, rig.sign(spec)); v.Success {
+		t.Fatal("the transaction deleted the coin that paid for it")
+	}
+	if rig.st.GetObject(coin) == nil || rig.balance(coin) != 0 {
+		t.Fatal("the coin is gone, or did not pay")
 	}
 }
 

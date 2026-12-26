@@ -87,8 +87,6 @@ func (n *Node) runResume() error {
 	n.snapManager.SetDomainExporter(n.state)
 	n.snapManager.Start()
 
-	go n.processCommitted()
-
 	events.NodeResumed(n.dag.LastCommittedRound())
 	events.NodeReady(n.dag.LastCommittedRound())
 
