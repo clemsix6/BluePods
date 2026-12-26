@@ -14,6 +14,7 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: pods
 
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +30,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # Several tests run real pod code and skip themselves without it.
+      - name: Download system pod
+        uses: actions/download-artifact@v4
+        with:
+          name: pod-wasm
+          path: pods/pod-system/build
+
       - name: Unit tests
-        run: go test ./internal/... ./pkg/... ./cmd/... -count=1 -timeout 15m
+        run: go test ./internal/... ./pkg/... ./cmd/... -race -count=1 -timeout 15m
 
   pods:
     runs-on: ubuntu-latest
@@ -75,7 +83,7 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: [unit, pods]
+    needs: unit
 
     steps:
       - uses: actions/checkout@v4
