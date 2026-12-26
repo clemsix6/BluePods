@@ -230,14 +230,13 @@ Freshness is the client's explicit choice. The anchored root covers committed st
 
 A proved read and an anchor bundle rarely name the same round, since the bundle serves the highest frontier a quorum has been observed for and a query answers at the serving node's own. What has to match is the root, not the round: most committed rounds change no index entry, so the two roots are usually the same 32 bytes, and the client waits only when the index has genuinely moved.
 
-### Bootstrap and convergence
+### Starting a network
 
-When the network starts or new validators join, a grace period relaxes the quorum requirements:
+A network is described by one file, written before any of its nodes starts (Section 10). It names the founding validators with their stakes, and those founders are the committee of the first epoch. Every node therefore knows the same committee before the first round, and no quorum is ever relaxed: the anchor rule, the designation of producers, and the stake-weighted quorum hold from round 0 as they do at any later round.
 
-- **Bootstrap mode**: the first validator produces vertices alone with a relaxed quorum of one producer. Its self-stake is seeded at genesis, so its weight is non-zero.
-- **Transition grace**: after reaching the minimum validator count, 20 rounds of relaxed quorum allow the network to converge.
-- **Transition buffer**: 10 additional rounds with relaxed quorum provide a safety margin.
-- **Strict regime**: the switch is deterministic, never a function of a node's local join timing. The committed round that crosses the minimum validator count fixes a strict-start round (that round plus the grace and buffer windows), persisted as a monotone latch and carried in sync snapshots, so every node relaxes and tightens at the same committed position. At the latch, the committed registration set is frozen with its stakes as the genesis holder snapshot that weighs anchor designation and quorums until the first epoch boundary. During relaxed rounds the anchor candidate is still selected by the votes, and an absent producer is never blamed; the strict blame rule applies from the strict-start round on.
+The chain starts once founders holding two thirds of the voting weight are online. Until then a founder produces its first vertex and announces it again, so the order in which the founders start does not matter. A founder that starts late does not synchronize: it begins from the same file and catches up as a node that was stopped at round 0 would.
+
+A founder must never sign its first rounds twice, which is what starting over an empty disk would do. Before it signs, accepts, or writes anything, a founder with an empty data directory asks each of the others for the last vertex it holds under this founder's key, and for the round its history goes back to. It refuses to start if one of them shows such a vertex, if one has a history that does not reach round 0, or if one is reached and gives no usable answer, since a broken answer is not an absence. The error names the peer and what it showed. The founder then joins as any other node does, through a snapshot. If no founder can be reached at all, it starts: this is what the first founder up sees. The case this leaves open is a founder that lost its disk while every other one was unreachable.
 
 ---
 
@@ -434,7 +433,7 @@ The system pod is the foundational smart contract of the network. It exposes fun
 
 There is no transfer entrypoint either, for coins or for objects. Handing an object to someone else is a reparent onto their key, which is a declared operation the client builds directly (Section 7), so a pure transfer executes no WASM at all and is faster and cheaper for it.
 
-There is no `mint`. Creating balance from nothing would be an unbacked supply printer; the only token creation is genesis seeding and protocol issuance (Section 10). The faucet on a test network is a `split` from a genesis-allocated reserve coin, not a mint.
+There is no `mint`. Creating balance from nothing would be an unbacked supply printer; the only token creation is genesis seeding and protocol issuance (Section 10). The faucet on a test network is a `split` from a starting coin of the network file that belongs to the node, not a mint. A node serves it only if its operator asked for it.
 
 Coins follow a minimal structure: a single `balance` field of type uint64, serialized in Borsh (8 bytes), in an object of kind coin (Section 2). There is no reason to put complex financial logic in the system pod. That is what application-level pods are for.
 
@@ -546,9 +545,11 @@ A sponsored transaction carries a `fee_payer` (the sponsor's public key), a `spo
 
 The network operates in epochs of configurable length (measured in consensus rounds). At each epoch boundary, the active validator set is frozen into a snapshot called `epochHolders`, which determines storage distribution and Rendezvous Hashing for the entire epoch. Changes to the validator set (additions, removals) only take effect at the next epoch boundary.
 
-Genesis is initial state, not transactions. The initial coin allocation, the founding validator set, and the founder's bonded self-stake are the ledger's starting state, seeded directly at chain creation rather than injected as fee-less transactions. The founder's self-stake is locked out of its genesis coin so its bonded weight has real backing, which the stake-weighted quorum needs to reach quorum from the very first round.
+Genesis is initial state, not transactions. It comes from the network file, which every node is given: the name and the birth date of the network, the hash of its system pod, the epoch length and the churn cap, the founders, and the starting coins. Settings that decide consensus are in the file rather than in the options of a node, because two honest nodes that ran different ones would freeze different committees and stop agreeing. The fingerprint of the file, the BLAKE3 hash of its bytes, identifies the network, and a data directory belongs to one fingerprint. The total supply is the sum of the stakes and of the coins, so the stake of a founder is backed like any other.
 
-The genesis epoch is the exception: no boundary precedes it, and its set is still forming as the founding validators register. Its snapshot is therefore built from committed registrations and rebuilt at each one, until every committed member is bonded; from then on it stays fixed until the first epoch boundary. It never reads the live validator set, where a node counts itself before its own registration commits: two nodes would then compute different holders, and different fees, for the same object.
+Each founder is described by its node key, its BLS key with the proof that it holds it, its address, its stake, and its owner. The owner is a second key, kept away from the machine that is always on, and the rewards of the founder go to its starting coin. The order of the list has no effect, and no founder has a privilege over the others.
+
+The committee of the first epoch is the founders of the file. Neither a registration, a bond, a restart, nor a snapshot changes it. A validator that registers during that epoch enters the committee at the first boundary, as it would in any other.
 
 ### Epoch transitions
 
@@ -564,7 +565,7 @@ At each epoch boundary, the protocol executes the following steps in order:
 
 Validators join by submitting a `register_validator` transaction containing their Ed25519 public key, QUIC address, BLS public key (48 bytes), and a proof of possession of that BLS key (96 bytes). The proof is a BLS signature over the Ed25519 public key followed by the BLS public key, made under the proof-of-possession domain tag of the ciphersuite, which is distinct from the tag attestation signatures use so neither can be replayed as the other. It is verified in the commit path on every node: a registration without a key, or claiming one without a valid proof, fails there and joins nothing (Section 12). A validator publishes only a QUIC address, of at most 260 bytes; there is no on-chain HTTP address. A registration whose address is empty or longer fails the same way. That verdict rests on the length alone, so that no two versions of the software can disagree on it. They are added to the active set and tracked in the epoch's additions for churn limiting.
 
-`register_validator` and `deregister_validator` are the one narrow exception to the rule that every value-bearing transaction needs a funded gas coin. They move no value and carry zero quorum weight until the validator bonds, and a node joining at genesis holds no coin yet, so requiring gas would be a chicken-and-egg. They are still authenticated (signed by the sender, verified at commit). The exemption is revisited once bonding lands: a registrant that must bond already needs a funded coin.
+`register_validator` and `deregister_validator` are the one narrow exception to the rule that every value-bearing transaction needs a funded gas coin. They move no value and carry zero quorum weight until the validator bonds, and a node that joins may hold no coin yet, so requiring gas would be a chicken-and-egg. They are still authenticated (signed by the sender, verified at commit). The exemption is revisited once bonding lands: a registrant that must bond already needs a funded coin.
 
 Deregistration is a two-phase process: a `deregister_validator` transaction places the validator in a pending removal list, but the validator remains active until the next epoch boundary. This ensures no disruption mid-epoch.
 
@@ -682,15 +683,15 @@ A connection that presents a validator certificate joins the trusted mesh; every
 New validators synchronize through state snapshots:
 
 1. The new validator buffers incoming vertices for a configurable period (default 12 seconds).
-2. It requests a snapshot from the bootstrap node, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, the hashes of the transactions already processed, and the last 100 rounds of committed vertices.
+2. It requests a snapshot from the node it was told to join through, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, the hashes of the transactions already processed, and the last 100 rounds of committed vertices.
 3. The snapshot is compressed with zstd and verified via a BLAKE3 checksum over canonically sorted data.
 4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the index it rebuilt is attested.
 
-Snapshots are created every 10 seconds. A 2-second delay after genesis prevents premature snapshot creation before the network has bootstrapped.
+Snapshots are created every 10 seconds, the first one once a round is decided. A snapshot cannot say that no round was, so a node that joined on an earlier one would skip round 0.
 
 **Nothing Merkle-shaped travels on the wire.** All four trees are derived from raw mappings the snapshot already carries, so the joining node rebuilds them locally and computes the root itself. Each replayed batch keeps them current, so at the tip its root matches the live attested one.
 
-**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a non-genesis join must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds the checkpointed epoch's validator tree from the holder snapshot it just imported and requires its root to equal the pinned one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails.
+**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a join is judged by a committee the source did not provide. While the network still holds its first epoch, the network file names that committee. Later, the joiner must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds that epoch's validator tree from the holder snapshot it just imported and requires its root to equal the expected one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails.
 
 **The attested root covers less than the snapshot carries.** It covers the domain registry, the parent edge of every object, and the epoch's validators with their capped stakes, keys, and status: a source that alters any of these is refused. It does not cover the content of the objects, their versions, replication factors, or storage deposits, the network addresses of the validators, the supply counters, the issuance rate, or the epoch settlement accumulators. The checksum does not close the gap, because the source computes it: it detects corruption, not a lie. For everything the root leaves out, a joining node takes its source's word, checkpoint or not. A dishonest source can hand it a false balance that every check accepts, after which the node judges the transactions touching that object differently from the rest of the network. Closing this is an open problem (Section 14).
 
