@@ -79,6 +79,7 @@ func (f attachedFixture) attachedCases() []attachedCase {
 	thief := Hash{0xBB}
 	stolen := replicatedBody(f.target, thief, 1, borshBytes("genuine"))
 	stale := replicatedBody(f.target, f.owner, 0, borshBytes("genuine"))
+	lone := objectBody(f.target, f.owner, 1, 1, borshBytes("genuine"))
 	richCoin := buildTestCoinObject(f.coin, 1<<40, f.owner, 0)
 	shardedCoin := buildTestCoinObject(f.coin, 500_000, f.owner, 10)
 	noProof, genuine := []rigProof{}, [][]byte{f.body}
@@ -91,6 +92,7 @@ func (f attachedFixture) attachedCases() []attachedCase {
 		{"proof of another object", with(set, genuineProofs(f.otherBody), f.body), genuine},
 		{"proof of another object, renamed", with(set, []rigProof{{id: f.target, signed: f.otherBody}}, f.body), genuine},
 		{"genuine copy of an older version", with(set, nil, stale), genuine},
+		{"copy that claims a single holder", with(set, nil, lone), genuine},
 		{"named object left out", with(set, nil), genuine},
 		{"named object left out of a bond", with(bond, nil), genuine},
 		{"unnamed object in its place", with(set, nil, f.otherBody), genuine},
@@ -101,6 +103,7 @@ func (f attachedFixture) attachedCases() []attachedCase {
 		{"singleton claiming to be replicated", with(split, noProof, shardedCoin), nil},
 		{"singleton under a proof", with(split, nil, f.coinBody), nil},
 		{"copies in another order", with(pair, nil, f.otherBody, f.body), both},
+		{"copies in another order, proofs in theirs", with(pair, genuineProofs(f.body, f.otherBody), f.otherBody, f.body), both},
 		{"proofs in another order", with(pair, genuineProofs(f.otherBody, f.body), f.body, f.otherBody), both},
 		{"read object left out", with(read, nil, f.body), both},
 		{"read object without a proof", with(read, genuineProofs(f.body), f.body, f.otherBody), both},
