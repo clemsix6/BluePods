@@ -33,9 +33,8 @@ func buildSilenceForkDAGs(t *testing.T) (well, starved *DAG, v2 Hash) {
 	}
 
 	build := func() *DAG {
-		dag := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
+		dag := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
 		t.Cleanup(func() { dag.Close() })
-		setEqualStake(dag, vals, 25)
 		return dag
 	}
 

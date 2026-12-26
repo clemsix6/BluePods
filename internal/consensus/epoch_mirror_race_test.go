@@ -28,10 +28,6 @@ func TestEpochMirror_ConcurrentReadersDuringTransitions(t *testing.T) {
 	)
 	defer dag.Close()
 
-	dag.InitEpochHolders()
-	dag.validators.SetSelfStake(validators[0].pubKey, 100)
-	freezeGenesis(dag) // freeze the genesis committee so the anchor path resolves epoch 0
-
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 

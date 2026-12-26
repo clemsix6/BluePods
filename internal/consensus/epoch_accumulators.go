@@ -77,8 +77,7 @@ func (d *DAG) appendEpochAccumulators(buf []byte) []byte {
 }
 
 // readEpochAccumulators decodes the settlement accumulators from the tail of a regime
-// blob into d. A truncated or absent tail leaves the empty buckets (an older blob, or a
-// genesis-epoch source that carried none). The caller holds commitMu.
+// blob into d. A truncated or absent tail leaves d's own buckets.
 func (d *DAG) readEpochAccumulators(data []byte) {
 	var raw []byte
 
@@ -159,15 +158,19 @@ func encodePerEpochCounters(m map[uint64]map[Hash]uint64) []byte {
 }
 
 // decodePerEpochCounters rebuilds map[uint64]map[Hash]uint64. An absent, truncated, or
-// count-0 record decodes as nil. An epoch whose inner counter set is empty is dropped,
-// matching the empty-bucket convention decodeCounterSet returns.
+// count-0 record decodes as nil, and so does one announcing more epochs than its bytes
+// can hold: the count comes from a peer and sizes the allocation.
 func decodePerEpochCounters(data []byte) map[uint64]map[Hash]uint64 {
 	if len(data) < 4 {
 		return nil
 	}
 
+	// The smallest record is an epoch and the length-prefixed set of one counter: a
+	// bucket exists from its first credit on, so an empty one is never written.
+	const minRecordSize = 8 + 4 + 4 + (32 + 8)
+
 	count := int(binary.BigEndian.Uint32(data))
-	if count == 0 {
+	if count == 0 || count > (len(data)-4)/minRecordSize {
 		return nil
 	}
 

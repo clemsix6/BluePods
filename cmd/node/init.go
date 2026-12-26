@@ -7,7 +7,6 @@ import (
 
 	"github.com/zeebo/blake3"
 
-	"BluePods/internal/aggregation"
 	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
@@ -83,12 +82,17 @@ func (n *Node) initNetwork() error {
 
 // initConsensus initializes the DAG consensus engine.
 func (n *Node) initConsensus() error {
-	validators := n.buildValidatorSet()
-	opts := append(n.buildConsensusOpts(), n.committedStateOpts()...)
+	opts := append(n.appendEpochOpts(n.governedConsensusOpts()), n.committedStateOpts()...)
+
+	// Restart: the live set is the one of the last committed round, or total_bonded
+	// and every stake and reward coin would fall back to what they were at genesis.
+	if live := consensus.LoadLiveValidators(n.storage); len(live) > 0 {
+		opts = append(opts, consensus.WithSyncedValidators(live))
+	}
 
 	n.dag = consensus.New(
 		n.storage,
-		validators,
+		n.founders(),
 		n.network,
 		n.systemPod,
 		0, // epoch
@@ -103,96 +107,48 @@ func (n *Node) initConsensus() error {
 	n.dag.SetVertexFetcher(n.newVertexFetcher())
 
 	n.setupValidatorCallback()
-	n.initAggregation(validators)
+	n.initAggregation()
 	n.seedGenesisState()
 	n.dag.Start()
 
 	return nil
 }
 
-// buildValidatorSet creates the initial validator set. On a restart over an existing
-// data directory it rebuilds the LIVE set from the durable snapshot persisted with the
-// commit cursor, so total_bonded and every validator's stake and reward-coin
-// designation survive; only a fresh start falls back to the bare local identity.
-func (n *Node) buildValidatorSet() *consensus.ValidatorSet {
-	pubKey := n.cfg.PrivateKey.Public().(ed25519.PublicKey)
-
-	var hash consensus.Hash
-	copy(hash[:], pubKey)
-
-	// Restart: rebuild the live validator set from durable state — the local
-	// equivalent of the sync path's buildValidatorSetFromSnapshot.
-	if restored := restoreValidatorSet(consensus.LoadLiveValidators(n.storage)); restored != nil {
-		return restored
+// founders returns the committee of epoch 0: the one the network file names. Without
+// a file, a bootstrap node founds a network of one, itself, with the stake and reward
+// coin its genesis seeds. A node that joins without a file has no founders to give,
+// and cannot follow epoch 0.
+func (n *Node) founders() *consensus.ValidatorSet {
+	if n.cfg.Network != nil {
+		return n.cfg.Network.Validators()
 	}
 
-	if n.cfg.Bootstrap {
-		// Bootstrap validator must be in set BEFORE first vertex for validation
-		return consensus.NewValidatorSet([]consensus.Hash{hash})
+	set := consensus.NewValidatorSet(nil)
+	if !n.cfg.Bootstrap {
+		return set
 	}
 
-	return consensus.NewValidatorSet(nil)
+	is := genesis.BuildInitialState(n.genesisConfig(), deriveOwner(n.cfg.PrivateKey))
+
+	var blsKey [48]byte
+	copy(blsKey[:], is.BLS)
+
+	set.AddWithStake(is.Pubkey, is.QUIC, blsKey, is.SelfStake, 0, false)
+	set.SetRewardCoin(is.Pubkey, is.CoinID)
+
+	return set
 }
 
-// restoreValidatorSet rebuilds a live validator set from validators persisted with the
-// commit cursor, or nil when none were persisted (a fresh chain). Each validator is
-// restored with every field the set carries, mirroring buildValidatorSetFromSnapshot:
-// RewardCoin is set explicitly because AddWithStake omits it, and dropping it — or any
-// other field — would fork the convergence fingerprint on restart.
-func restoreValidatorSet(infos []*consensus.ValidatorInfo) *consensus.ValidatorSet {
-	if len(infos) == 0 {
-		return nil
-	}
-
-	vs := consensus.NewValidatorSet(nil)
-	for _, v := range infos {
-		vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-		vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-	}
-
-	return vs
-}
-
-// buildConsensusOpts creates the consensus options for a DAG built from local
-// state: a genesis bootstrap, or a node resuming over committed state it owns
-// (resume.go). The governed parameters below belong to both — a resuming node
-// that dropped them would run a different production threshold, fanout and
-// epoch schedule from the network it is rejoining, which is a fork, not a
-// tuning difference.
-func (n *Node) buildConsensusOpts() []consensus.Option {
-	if n.cfg.Bootstrap {
-		return n.bootstrapConsensusOpts()
-	}
-
-	return n.appendEpochOpts(n.governedConsensusOpts())
-}
-
-// governedConsensusOpts returns the network-wide parameters every construction
-// path passes, mirroring initConsensusForValidator's own list.
+// governedConsensusOpts returns the parameters shared by every construction path
+// that produces.
 func (n *Node) governedConsensusOpts() []consensus.Option {
-	opts := []consensus.Option{consensus.WithMinValidators(n.cfg.MinValidators)}
+	var opts []consensus.Option
 
 	if n.cfg.GossipFanout > 0 {
 		opts = append(opts, consensus.WithGossipFanout(n.cfg.GossipFanout))
 	}
 
 	return opts
-}
-
-// bootstrapConsensusOpts adds what only the genesis node carries. Genesis is
-// seeded as state after the fee system is wired (seedGenesisState), not
-// injected as transactions, so the BLS key is derived here rather than waiting
-// for initAggregation: the seed needs it.
-func (n *Node) bootstrapConsensusOpts() []consensus.Option {
-	blsKey, err := aggregation.DeriveFromED25519(n.cfg.PrivateKey)
-	if err != nil {
-		logger.Warn("failed to derive BLS key for genesis", "error", err)
-		return nil
-	}
-
-	n.blsKey = blsKey
-
-	return n.appendEpochOpts(append(n.governedConsensusOpts(), consensus.WithBootstrap()))
 }
 
 // genesisConfig builds the genesis configuration for the bootstrap node.
@@ -222,10 +178,10 @@ func (n *Node) genesisConfig() genesis.Config {
 // a bootstrap node restarting over its own data directory must not re-seed it,
 // or it overwrites every balance change committed since genesis. The guard is
 // the genesis coin's presence in state. On a restart the live validator set is
-// rebuilt from durable state by buildValidatorSet, so SeedGenesisValidator runs
-// merge-safe: it back-fills the founder's address and committed membership but
-// leaves the restored self-stake and reward coin untouched, seeding their genesis
-// values only on a fresh chain where the founder has no live stake yet.
+// rebuilt from durable state by initConsensus, so SeedGenesisValidator runs
+// merge-safe: it back-fills the founder's address but leaves the restored self-stake
+// and reward coin untouched, seeding their genesis values only where the founder has
+// no live stake.
 func (n *Node) seedGenesisState() {
 	if !n.cfg.Bootstrap {
 		return
@@ -258,7 +214,7 @@ func deriveOwner(priv ed25519.PrivateKey) [32]byte {
 	return owner
 }
 
-// appendEpochOpts adds epoch and transition options if configured.
+// appendEpochOpts adds epoch options if configured.
 func (n *Node) appendEpochOpts(opts []consensus.Option) []consensus.Option {
 	if n.cfg.EpochLength > 0 {
 		opts = append(opts, consensus.WithEpochLength(n.cfg.EpochLength))
@@ -266,14 +222,6 @@ func (n *Node) appendEpochOpts(opts []consensus.Option) []consensus.Option {
 
 	if n.cfg.MaxChurnPerEpoch > 0 {
 		opts = append(opts, consensus.WithMaxChurnPerEpoch(n.cfg.MaxChurnPerEpoch))
-	}
-
-	if n.cfg.TransitionGrace > 0 {
-		opts = append(opts, consensus.WithTransitionGrace(n.cfg.TransitionGrace))
-	}
-
-	if n.cfg.TransitionBuffer > 0 {
-		opts = append(opts, consensus.WithTransitionBuffer(n.cfg.TransitionBuffer))
 	}
 
 	return opts

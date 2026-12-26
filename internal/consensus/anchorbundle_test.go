@@ -22,7 +22,6 @@ func newBundleDAG(t *testing.T) ([]testValidator, *DAG, Hash) {
 	vals, vs := newTestValidatorSet(4)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	mgr := index.NewManager()
 	mgr.ApplyEdge([32]byte{0x11}, index.KeyRootKind, [32]byte{0x01})

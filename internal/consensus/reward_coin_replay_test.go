@@ -66,7 +66,7 @@ func applyRegistrationRewardCoin(t *testing.T, sender Hash, gasCoin Hash, store 
 	defer dag.Close()
 
 	tx := buildRegisterTxWithGasCoin(t, sender, gasCoin)
-	dag.handleRegisterValidator(tx, 5)
+	dag.handleRegisterValidator(tx)
 
 	info := dag.validators.Get(sender)
 	if info == nil {

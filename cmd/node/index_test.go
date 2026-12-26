@@ -245,11 +245,11 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 }
 
 // syncedJoiner builds the cmd/node-level shape of a node that joins by sync:
-// its own storage, network handle and state, with the snapshot's domains
-// imported, and NO pre-existing DAG or index — NewNode skips initConsensus
+// its own storage, network handle and state, the founders of the source's network,
+// the snapshot's domains imported, and NO pre-existing DAG or index — NewNode skips initConsensus
 // entirely whenever BootstrapAddr is set, so everything the joiner runs on is
 // built by the sync-side construction paths.
-func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
+func syncedJoiner(t *testing.T, src syncSource) *Node {
 	t.Helper()
 
 	db, err := storage.New(t.TempDir())
@@ -273,7 +273,7 @@ func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
 		cfg: &Config{
 			PrivateKey:    privKey,
 			BootstrapAddr: "127.0.0.1:1",
-			MinValidators: 1,
+			Network:       networkOf(src.live.founders()),
 		},
 		storage:   db,
 		network:   net,
@@ -289,8 +289,8 @@ func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
 		t.Fatalf("init state: %v", err)
 	}
 
-	if len(result.domainEntries) > 0 {
-		n.state.ImportDomains(result.domainEntries)
+	if len(src.result.domainEntries) > 0 {
+		n.state.ImportDomains(src.result.domainEntries)
 	}
 
 	if err := n.initState(); err != nil {
@@ -349,7 +349,7 @@ func assertSyncedIndex(t *testing.T, n *Node, frontier uint64, wantRoot [32]byte
 func TestInitConsensusForValidator_RebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	if err := n.initConsensusForValidator(src.result); err != nil {
 		t.Fatalf("initConsensusForValidator: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestInitConsensusForValidator_RebuildsIndex(t *testing.T) {
 func TestInitConsensusForListener_RebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	if err := n.initConsensusForListener(src.result); err != nil {
 		t.Fatalf("initConsensusForListener: %v", err)
 	}
@@ -393,7 +393,9 @@ func TestInitConsensusForValidator_DomainOwnerMutationChangesRoot(t *testing.T) 
 	tampered.domainEntries = append([]state.DomainEntry(nil), src.result.domainEntries...)
 	tampered.domainEntries[0].Owner[0] ^= 0xFF
 
-	n := syncedJoiner(t, &tampered)
+	src.result = &tampered
+
+	n := syncedJoiner(t, src)
 	if err := n.initConsensusForValidator(&tampered); err != nil {
 		t.Fatalf("initConsensusForValidator: %v", err)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // initAggregation initializes the aggregation subsystem.
-func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
+func (n *Node) initAggregation() {
 	blsKey, err := aggregation.DeriveFromED25519(n.cfg.PrivateKey)
 	if err != nil {
 		logger.Warn("failed to derive BLS key, attestation handler disabled", "error", err)
@@ -18,10 +18,8 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 
 	n.blsKey = blsKey
 
-	// Initialize epoch holders and set epoch transition callback
+	// Set epoch transition callback
 	if n.dag != nil {
-		n.dag.InitEpochHolders()
-
 		n.dag.OnEpochTransition(func(epoch uint64) {
 			logger.Info("holders changed for epoch",
 				"epoch", epoch,
@@ -111,7 +109,7 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 	n.dag.SetATXProofBatchVerifier(atxVerifier.VerifyBatch)
 
 	// Set up fee system
-	n.initFeeSystem(validators)
+	n.initFeeSystem()
 
 	logger.Info("aggregation initialized")
 }
@@ -122,8 +120,9 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 // computation, which only exist once the DAG does. Both sides read the
 // SAME parameters — a second allocation here would let the deposit stamped on a
 // created object and the fee debited for it drift under any future change.
-func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
+func (n *Node) initFeeSystem() {
 	feeParams := n.feeParams()
+	live := n.dag.ValidatorSet()
 
 	// Wire into DAG for fee deduction at commit
 	n.dag.SetFeeSystem(n.state, feeParams, n.holdersOf)
@@ -133,13 +132,14 @@ func (n *Node) initFeeSystem(validators *consensus.ValidatorSet) {
 		feeParams.StorageFee,
 		feeParams.IndexEntryFee,
 		feeParams.StorageRefundBPS,
-		validators.Len(),
+		live.Len(),
 	)
 
 	// Bind the storage-deposit formula to the SAME live validator set consensus
 	// reads, so the deposit stamped on a created object always equals the storage
-	// fee debited at commit, across both validator-set growth and shrinkage.
-	n.state.SetValidatorCount(validators.Len)
+	// fee debited at commit, across both validator-set growth and shrinkage. Neither
+	// the founders nor the frozen holders would do: both miss whoever registered since.
+	n.state.SetValidatorCount(live.Len)
 }
 
 // holdersOf returns the validators that hold an object. Fees depend on it, so it

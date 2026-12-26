@@ -124,10 +124,9 @@ func (d *DAG) backfillIndex() {
 		return
 	}
 
-	// The tree rebuild needs SOME holder set even before anything is frozen
-	// (HoldersForEpoch(currentEpoch) fails during the unresolved genesis
-	// window), so it falls back to the live set like every other index-tree
-	// reader. The frozen-event publish below does NOT share that fallback.
+	// The current epoch's committee is frozen by now, the founders' in epoch 0.
+	// Should an adopted epoch state carry none, the trees fall back to the live
+	// set like every other index-tree reader. The frozen-event publish below does NOT share that fallback.
 	holders, frozen := d.HoldersForEpoch(d.currentEpoch)
 	if !frozen {
 		holders = d.EpochHolders()

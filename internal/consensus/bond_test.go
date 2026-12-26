@@ -62,7 +62,7 @@ func bondTestDAG(t *testing.T, balance uint64, opts ...Option) (*DAG, *mockCoinS
 	t.Helper()
 
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(1)
+	validators, vs := newUnstakedValidatorSet(1)
 	sender := validators[0].pubKey
 	coinID := [32]byte{0xC0}
 

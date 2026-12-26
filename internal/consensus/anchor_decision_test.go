@@ -4,19 +4,6 @@ import (
 	"testing"
 )
 
-// setEqualStake gives every validator the same self-stake, so a 2/3 capped-stake
-// quorum is a clean three-of-four majority under the default voting cap.
-func setEqualStake(dag *DAG, vals []testValidator, stake uint64) {
-	for _, v := range vals {
-		dag.validators.SetSelfStake(v.pubKey, stake)
-	}
-
-	// Freeze the epoch-0 genesis committee now that stakes are final, so the anchor
-	// path resolves epoch 0 from the frozen snapshot rather than the (removed) live-set
-	// fallback.
-	freezeGenesis(dag)
-}
-
 // addDagVertex builds a signed vertex for v at round with the given parents and
 // inserts it directly into the DAG store, returning its hash.
 func addDagVertex(t *testing.T, dag *DAG, v testValidator, round uint64, parents []Hash) Hash {
@@ -68,7 +55,6 @@ func newDecisionDAG(t *testing.T) ([]testValidator, *DAG) {
 	vals, vs := newTestValidatorSet(4)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	return vals, dag
 }
@@ -160,9 +146,8 @@ func TestAnchorStatusC1ForkRegression(t *testing.T) {
 	}
 
 	build := func() *DAG {
-		dag := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
+		dag := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
 		t.Cleanup(func() { dag.Close() })
-		setEqualStake(dag, vals, 25)
 		return dag
 	}
 
@@ -563,7 +548,6 @@ func TestAnchorStatusEpochTailResolves(t *testing.T) {
 	vals, vs := newTestValidatorSet(4)
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
 	defer dag.Close()
-	setEqualStake(dag, vals, 25)
 
 	// Simulate the state after the first epoch transition: epoch-1 holders frozen and
 	// a one-epoch-ahead proxy frozen, so round-9 producers (epoch 2) can be weighed.

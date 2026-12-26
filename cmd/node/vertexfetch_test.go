@@ -48,10 +48,9 @@ func newFetchTestNodeAt(t *testing.T, dir string, priv ed25519.PrivateKey) (n *N
 
 	n = &Node{
 		cfg: &Config{
-			PrivateKey:    priv,
-			QUICAddress:   "127.0.0.1:0",
-			InitialMint:   1_000_000,
-			MinValidators: 2,
+			PrivateKey:  priv,
+			QUICAddress: "127.0.0.1:0",
+			InitialMint: 1_000_000,
 		},
 		storage: db,
 		network: netNode,
@@ -139,6 +138,7 @@ func startServingNode(t *testing.T, producer ed25519.PrivateKey, vertex []byte) 
 	copy(prod[:], producer.Public().(ed25519.PublicKey))
 
 	vs := consensus.NewValidatorSet([]consensus.Hash{prod})
+	vs.SetSelfStake(prod, 25)
 	n.dag = consensus.New(n.storage, vs, nil, n.systemPod, 0, n.cfg.PrivateKey, n.state)
 	t.Cleanup(func() { n.dag.Close() })
 
@@ -165,9 +165,11 @@ func newListenerClient(t *testing.T, producer ed25519.PrivateKey) *Node {
 	var prod consensus.Hash
 	copy(prod[:], producer.Public().(ed25519.PublicKey))
 
-	result := &snapshotResult{
-		validators: []*consensus.ValidatorInfo{{Pubkey: prod}},
-	}
+	founders := consensus.NewValidatorSet(nil)
+	founders.AddWithStake(prod, "", [48]byte{}, 25, 0, false)
+	n.cfg.Network = networkOf(founders)
+
+	result := &snapshotResult{validators: founders.All()}
 
 	if err := n.initConsensusForListener(result); err != nil {
 		t.Fatalf("listener init: %v", err)

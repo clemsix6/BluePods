@@ -22,11 +22,11 @@ func TestHandleRegisterValidator_EpochAdditionsUniformAcrossSelfAdd(t *testing.T
 	founder := newTestValidator()
 	newVal := newTestValidator()
 
-	dagSelf := New(newTestStorage(t), NewValidatorSet([]Hash{founder.pubKey}), nil, testSystemPod, 0, founder.privKey, nil,
+	dagSelf := New(newTestStorage(t), stakedSet([]Hash{founder.pubKey}), nil, testSystemPod, 0, founder.privKey, nil,
 		WithEpochLength(100))
 	defer dagSelf.Close()
 
-	dagOther := New(newTestStorage(t), NewValidatorSet([]Hash{founder.pubKey}), nil, testSystemPod, 0, founder.privKey, nil,
+	dagOther := New(newTestStorage(t), stakedSet([]Hash{founder.pubKey}), nil, testSystemPod, 0, founder.privKey, nil,
 		WithEpochLength(100))
 	defer dagOther.Close()
 
@@ -39,8 +39,8 @@ func TestHandleRegisterValidator_EpochAdditionsUniformAcrossSelfAdd(t *testing.T
 	atxBytes := buildValidRegisterATX(t, newVal.pubKey, testSystemPod, "quic://new:9090")
 	tx := types.GetRootAsAttestedTransaction(atxBytes, 0).Transaction(nil)
 
-	dagSelf.handleRegisterValidator(tx, 5)
-	dagOther.handleRegisterValidator(tx, 5)
+	dagSelf.handleRegisterValidator(tx)
+	dagOther.handleRegisterValidator(tx)
 
 	t.Logf("dagSelf  epochAdditions: %x", dagSelf.epochAdditions)
 	t.Logf("dagOther epochAdditions: %x", dagOther.epochAdditions)

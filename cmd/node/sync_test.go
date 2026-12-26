@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
@@ -9,7 +10,9 @@ import (
 
 	"BluePods/internal/consensus"
 	"BluePods/internal/events"
+	"BluePods/internal/genesis"
 	"BluePods/internal/network"
+	"BluePods/internal/podvm"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/sync"
@@ -19,8 +22,9 @@ import (
 // snapshot, mirroring internal/sync's own manager_test.go provider: enough for
 // CreateSnapshot to collect a real (empty) consistent cut.
 type syncTestProvider struct {
-	round uint64
-	db    *storage.Storage
+	round  uint64           // round is the round the cut is taken at
+	regime []byte           // regime is the epoch state the cut carries
+	db     *storage.Storage // db is the storage the cut reads
 }
 
 // Round returns the mock provider's fixed round.
@@ -32,16 +36,85 @@ func (p *syncTestProvider) ExportConsistentCut(historyRounds uint64) consensus.C
 	return consensus.ConsistentCut{
 		Cursor:     p.round,
 		Round:      p.round,
+		Regime:     p.regime,
 		DBSnapshot: p.db.Snapshot(),
 	}
 }
 
-// TestRequestAndApplySnapshot_EmitsSnapshotApplied exercises requestAndApplySnapshot
-// end to end over a real QUIC connection: a server node serves its snapshot
-// manager's latest snapshot, the client node requests and applies it, and the
-// test asserts sync.snapshot.applied fires carrying the applied round, a
-// well-formed checksum, and the object count.
+// exportedRegime returns the epoch state a node in epoch 0 exports.
+func exportedRegime(t *testing.T) []byte {
+	t.Helper()
+
+	db, err := storage.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("storage: %v", err)
+	}
+	defer db.Close()
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	founders := consensus.NewValidatorSet([]consensus.Hash{{1}})
+	dag := consensus.New(db, founders, nil, consensus.Hash{}, 0, key, nil, consensus.WithDeferredStart())
+	defer dag.Close()
+
+	_, regime := dag.ExportRegimeState()
+
+	return regime
+}
+
+// TestRequestAndApplySnapshot_EmitsSnapshotApplied asserts sync.snapshot.applied fires
+// carrying the applied round, a well-formed checksum, and the object count.
 func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
+	buf := captureEvents(t)
+
+	result, err := applySnapshotOverTheWire(t, exportedRegime(t))
+	if err != nil {
+		t.Fatalf("requestAndApplySnapshot: %v", err)
+	}
+
+	recs := eventsNamed(t, buf, events.EvSnapshotApplied)
+	if len(recs) != 1 {
+		t.Fatalf("want 1 %s event, got %d", events.EvSnapshotApplied, len(recs))
+	}
+
+	if recs[0]["round"] != float64(result.lastCommittedRound) {
+		t.Errorf("round = %v, want %d", recs[0]["round"], result.lastCommittedRound)
+	}
+
+	checksum, ok := recs[0]["checksum"].(string)
+	if !ok || len(checksum) != 64 {
+		t.Errorf("checksum = %v, want 64-char hex string", recs[0]["checksum"])
+	}
+
+	if recs[0]["objects"] != float64(0) {
+		t.Errorf("objects = %v, want 0 (empty snapshot)", recs[0]["objects"])
+	}
+}
+
+// TestRequestAndApplySnapshot_RefusesBrokenRegime checks that a node does not go on with
+// a snapshot whose epoch state is absent or cut: it would decide its rounds against
+// another epoch's committee.
+func TestRequestAndApplySnapshot_RefusesBrokenRegime(t *testing.T) {
+	regime := exportedRegime(t)
+
+	for name, broken := range map[string][]byte{"absent": nil, "cut": regime[:len(regime)-1]} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := applySnapshotOverTheWire(t, broken); err == nil {
+				t.Fatal("the snapshot was accepted")
+			}
+		})
+	}
+}
+
+// applySnapshotOverTheWire runs requestAndApplySnapshot end to end over a real QUIC
+// connection: a server node serves its snapshot manager's latest snapshot, which carries
+// the given epoch state, and a client node requests and applies it.
+func applySnapshotOverTheWire(t *testing.T, regime []byte) (*snapshotResult, error) {
+	t.Helper()
+
 	serverDir, err := os.MkdirTemp("", "sync_test_server_*")
 	if err != nil {
 		t.Fatalf("temp dir: %v", err)
@@ -54,7 +127,7 @@ func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
 	}
 	defer serverDB.Close()
 
-	provider := &syncTestProvider{round: 5, db: serverDB}
+	provider := &syncTestProvider{round: 5, regime: regime, db: serverDB}
 	snapManager := sync.NewSnapshotManager(serverDB, provider)
 	snapManager.Start()
 	defer snapManager.Stop()
@@ -117,62 +190,107 @@ func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
 
 	n := &Node{storage: clientDB, state: state.New(clientDB, nil)}
 
-	buf := captureEvents(t)
+	return n.requestAndApplySnapshot(peer)
+}
 
-	result, err := n.requestAndApplySnapshot(peer)
-	if err != nil {
-		t.Fatalf("requestAndApplySnapshot: %v", err)
+// TestSyncedLiveSetIsTheSnapshots joins with a snapshot whose founder bonded since
+// genesis and whose second validator registered since. The live set must be the
+// snapshot's, reward coins included: a founder never registers again to repair its own,
+// so a node without it would skip credits every other node applies.
+func TestSyncedLiveSetIsTheSnapshots(t *testing.T) {
+	src := syncSnapshotFromLiveNode(t)
+	founder := *src.result.validators[0]
+	founder.SelfStake += 5_000
+	registrant := consensus.ValidatorInfo{
+		Pubkey: consensus.Hash{0xAA}, QUICAddr: "192.0.2.1:9000", BLSPubkey: [48]byte{3},
+		SelfStake: 1000, DelegatedTotal: 20, RewardCoin: consensus.Hash{0xBB},
 	}
+	src.result.validators = []*consensus.ValidatorInfo{&founder, &registrant}
 
-	recs := eventsNamed(t, buf, events.EvSnapshotApplied)
-	if len(recs) != 1 {
-		t.Fatalf("want 1 %s event, got %d", events.EvSnapshotApplied, len(recs))
-	}
+	for name, init := range map[string]func(*Node, *snapshotResult) error{
+		"validator": (*Node).initConsensusForValidator,
+		"listener":  (*Node).initConsensusForListener,
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := syncedJoiner(t, src)
+			if err := init(n, src.result); err != nil {
+				t.Fatalf("init consensus: %v", err)
+			}
+			n.dag.Close()
 
-	if recs[0]["round"] != float64(result.lastCommittedRound) {
-		t.Errorf("round = %v, want %d", recs[0]["round"], result.lastCommittedRound)
-	}
+			for _, want := range src.result.validators {
+				if got := n.dag.ValidatorSet().Get(want.Pubkey); got == nil || *got != *want {
+					t.Errorf("validator %x = %+v, want %+v", want.Pubkey[:4], got, want)
+				}
+			}
 
-	checksum, ok := recs[0]["checksum"].(string)
-	if !ok || len(checksum) != 64 {
-		t.Errorf("checksum = %v, want 64-char hex string", recs[0]["checksum"])
-	}
-
-	if recs[0]["objects"] != float64(0) {
-		t.Errorf("objects = %v, want 0 (empty snapshot)", recs[0]["objects"])
+			holders, ok := n.dag.HoldersForEpoch(0)
+			if !ok || holders.Len() != 1 || holders.Get(founder.Pubkey).SelfStake != founder.SelfStake-5_000 {
+				t.Error("the committee of epoch 0 is not the founders as the network started")
+			}
+		})
 	}
 }
 
-// TestBuildValidatorSetFromSnapshot_CarriesRewardCoin guards against a
-// fingerprint-forking regression: buildValidatorSetFromSnapshot calling only
-// vs.AddWithStake per validator, never vs.SetRewardCoin, so RewardCoin is silently
-// dropped rebuilding the live validator set from a synced snapshot, even
-// though the snapshot wire format carries it correctly. A non-founder's own
-// RewardCoin gets repaired later by its own register_validator replay, but
-// the founder never re-registers — so on every synced (non-bootstrap) node
-// the founder's RewardCoin stays zero forever, and any epoch-boundary credit
-// that targets it lands on the bootstrap node but is silently skipped
-// everywhere else, forking the fingerprint.
-func TestBuildValidatorSetFromSnapshot_CarriesRewardCoin(t *testing.T) {
-	n := &Node{}
+// TestStorageDepositFollowsTheLiveSet creates an object before and after a registration in
+// epoch 0. The deposit stamped on it is a share of the live validators, as the fee
+// debited at commit is, and not of the committee of the epoch.
+func TestStorageDepositFollowsTheLiveSet(t *testing.T) {
+	wasm, err := os.ReadFile("../../pods/pod-system/build/pod.wasm")
+	if err != nil {
+		t.Skip("instrumented pod.wasm not found, run: cd pods/pod-system && make release")
+	}
+	pool := podvm.New()
+	defer pool.Close()
 
-	var founder, rewardCoin consensus.Hash
-	founder[0] = 0xAA
-	rewardCoin[0] = 0xBB
+	n := newFetchTestNode(t)
+	n.cfg.Bootstrap = true
+	n.state = state.New(n.storage, pool)
+	if n.systemPod, err = pool.Load(wasm, nil); err != nil {
+		t.Fatalf("load system pod: %v", err)
+	}
+	if err := n.initConsensus(); err != nil {
+		t.Fatalf("initConsensus: %v", err)
+	}
+	n.dag.Close() // the test executes in place of the commit loop
 
-	synced := []*consensus.ValidatorInfo{
-		{Pubkey: founder, QUICAddr: "quic://founder:9000", SelfStake: 1000, RewardCoin: rewardCoin},
+	registrant := consensus.Hash{0xAA}
+	for _, live := range []int{1, 2} {
+		if live == 2 {
+			n.dag.ValidatorSet().AddWithStake(registrant, "192.0.2.1:9000", [48]byte{3}, 1000, 0, false)
+		}
+
+		want := consensus.StorageDeposit(1, live, n.feeParams().StorageFee, n.feeParams().IndexEntryFee)
+		if got := depositOfNewObject(t, n, byte(live)); got != want {
+			t.Errorf("%d live validators: deposit %d, want %d", live, got, want)
+		}
+	}
+}
+
+// depositOfNewObject executes the creation of an object kept by one holder and returns
+// the deposit stamped on it. The salt tells two creations apart.
+func depositOfNewObject(t *testing.T, n *Node, salt byte) uint64 {
+	t.Helper()
+
+	owner := deriveOwner(n.cfg.PrivateKey)
+	args := append(bytes.Clone(owner[:]), 1, 0) // one replica
+	args = append(args, 1, 0, 0, 0, salt)       // one byte of metadata
+	coin := genesis.GenesisCoinID(owner)
+
+	var deposit uint64
+	created := false
+	n.state.SetOnObjectCreated(func(_ [32]byte, _ uint64, _ uint16, fees uint64, _ byte, _ [32]byte) {
+		deposit, created = fees, true
+	})
+	atx := genesis.BuildAttestedTx(n.cfg.PrivateKey, n.systemPod, "create_object", args, []uint16{1}, 1000, coin[:])
+	if err := n.state.Execute(atx); err != nil {
+		t.Fatalf("create object: %v", err)
+	}
+	if !created {
+		t.Fatal("no object was created")
 	}
 
-	vs := n.buildValidatorSetFromSnapshot(synced)
-
-	got := vs.Get(founder)
-	if got == nil {
-		t.Fatal("founder missing from rebuilt validator set")
-	}
-	if got.RewardCoin != rewardCoin {
-		t.Errorf("RewardCoin dropped rebuilding validator set from snapshot: got %x, want %x", got.RewardCoin, rewardCoin)
-	}
+	return deposit
 }
 
 // TestSyncConstructionPaths_WireTheSharedStateSeams pins the symmetry between
@@ -190,8 +308,7 @@ func TestBuildValidatorSetFromSnapshot_CarriesRewardCoin(t *testing.T) {
 // It does NOT cover the seams the two paths wire asymmetrically by design:
 // the broadcaster (nil for a listener, n.network for a validator — the
 // distinction the two modes exist to make), WithGossipFanout (broadcast-only,
-// so meaningless without a broadcaster), WithMinValidators (validator-only
-// today), and the epoch options (the listener takes WithEpochLength directly,
+// so meaningless without a broadcaster), and the epoch options (the listener takes WithEpochLength directly,
 // the validator goes through appendEpochOpts) — none of those is a shared
 // state seam the aggregation wiring above depends on, so their asymmetry is
 // out of this test's scope, not a gap in it.
@@ -206,9 +323,10 @@ func TestSyncConstructionPaths_WireTheSharedStateSeams(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := syncSnapshotFromLiveNode(t).result
+			src := syncSnapshotFromLiveNode(t)
+			result := src.result
 
-			n := syncedJoiner(t, result)
+			n := syncedJoiner(t, src)
 
 			// A marker only the fee system's coin store can read back: the DAG
 			// reports 0 when none is wired.

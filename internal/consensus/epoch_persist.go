@@ -16,7 +16,6 @@ var (
 	epochHoldersKey     = metaKey("epochHolders")     // epochHoldersKey holds the current epoch's frozen snapshot
 	prevEpochHoldersKey = metaKey("prevEpochHolders") // prevEpochHoldersKey holds the grace-window previous snapshot
 	nextEpochHoldersKey = metaKey("nextEpochHolders") // nextEpochHoldersKey holds the one-epoch-ahead forward proxy
-	strictStartRoundKey = metaKey("strictStartRound") // strictStartRoundKey holds the strict-regime latch; its presence means latched
 
 	producedMembersKey = metaKey("producedMembers")     // producedMembersKey holds the live produced set (members with a committed vertex)
 	eligibleHoldersKey = metaKey("eligibleHolders")     // eligibleHoldersKey holds the eligible set frozen with the current snapshot
@@ -39,12 +38,10 @@ func metaKey(name string) []byte {
 }
 
 // epochStateKVs returns the persisted epoch/regime state as batch pairs: the epoch
-// counter, the issuance rate, the three holder snapshots, the committed member set,
-// and the strict latch (only when latched, so an unlatched node writes no latch key
-// and restores as unlatched). It is written atomically with the commit cursor both at an epoch
-// boundary and, during the genesis epoch, whenever the regime changes (a committed
-// registration refreezes the genesis snapshot or fires the latch), so a restart never
-// desyncs the cursor from the regime.
+// counter, the issuance rate, the three holder snapshots, the eligible sets and the
+// committed member set. It is written atomically with the commit cursor at an epoch
+// boundary and whenever the committed or produced members change, so a restart never
+// desyncs the cursor from them.
 func (d *DAG) epochStateKVs() []storage.KeyValue {
 	epoch := make([]byte, 8)
 	binary.BigEndian.PutUint64(epoch, d.currentEpoch)
@@ -67,12 +64,6 @@ func (d *DAG) epochStateKVs() []storage.KeyValue {
 		{Key: committedMembersKey, Value: encodeMemberSet(d.committedMembers)},
 	}
 
-	if d.strictLatched {
-		start := make([]byte, 8)
-		binary.BigEndian.PutUint64(start, d.strictStartRound)
-		kvs = append(kvs, storage.KeyValue{Key: strictStartRoundKey, Value: start})
-	}
-
 	// The settlement accumulators ride the same atomic batch, so a boundary or dirty
 	// write persists the reward-mint inputs together with the holder snapshots.
 	return append(kvs, d.accumulatorKVs()...)
@@ -82,13 +73,10 @@ func (d *DAG) epochStateKVs() []storage.KeyValue {
 // boot, BEFORE the commit loop can call anchorStatus or HoldersForEpoch. A node
 // restarted past the first epoch boundary thus serves its decided epochs from the
 // restored snapshots instead of wedging (HoldersForEpoch false for a future epoch)
-// or silently using the genesis live-set fallback. A fresh node has no persisted
-// state, so this is a no-op: currentEpoch stays 0 and the genesis epoch is
-// untouched. It is a clean seam the sync importer (Task 0.5b) can reuse to install
-// snapshot-carried epoch state on the sync path.
+// for good. A fresh node has no persisted state, so this is a no-op and
+// currentEpoch stays 0. Whatever it restores for epoch 0 is overridden by the
+// founders (see freezeFounders).
 func (d *DAG) restoreEpochState() {
-	d.restoreStrictLatch()
-
 	// Restore the settlement accumulators unconditionally: they advance every
 	// committed round, including within the genesis epoch that persists no epoch
 	// counter, so they must be restored even when currentEpochKey is absent.
@@ -119,30 +107,14 @@ func (d *DAG) restoreEpochState() {
 	d.prevEligibleHolders = decodeMemberSet(d.store.loadMetaBytes(prevEligibleKey))
 	d.nextEligibleHolders = decodeMemberSet(d.store.loadMetaBytes(nextEligibleKey))
 
-	// Rebuild the committed member set from the restored genesis snapshot so a node
-	// restarted mid-bootstrap keeps refreezing from the full committed committee.
-	d.restoreCommittedMembers()
+	// The committed members drive every boundary's committee freeze, so a node
+	// restarted at any epoch must hold the same set as the rest of the network.
+	d.committedMembers = decodeMemberSet(d.store.loadMetaBytes(committedMembersKey))
 
 	logger.Info("restored epoch state at boot",
 		"epoch", epoch,
 		"epochHolders", holderLen(d.epochHolders),
-		"strictLatched", d.strictLatched,
-		"strictStartRound", d.strictStartRound,
 	)
-}
-
-// restoreStrictLatch restores the strict-regime latch: its persisted key is present
-// only when the latch has fired, so a present key means latched at the stored round
-// and an absent key leaves the node unlatched (fully relaxed). It runs even when no
-// epoch boundary was ever crossed, since the latch fires within the genesis epoch.
-func (d *DAG) restoreStrictLatch() {
-	start, ok := d.store.loadMetaUint64(strictStartRoundKey)
-	if !ok {
-		return
-	}
-
-	d.strictLatched = true
-	d.strictStartRound = start
 }
 
 // loadHolderSnapshot decodes a persisted holder snapshot, or nil when the key is
@@ -150,7 +122,7 @@ func (d *DAG) restoreStrictLatch() {
 // not as a non-nil empty set: the codec encodes a nil snapshot as a count-0 record,
 // and a non-nil empty set would read as "resolved with zero holders" and misroute
 // HoldersForEpoch (an epoch-1 proxy would resolve to an empty committee instead of
-// falling through to the frozen genesis set). Restoring empty as nil closes that
+// falling through to the founders). Restoring empty as nil closes that
 // absent-vs-empty asymmetry.
 func (d *DAG) loadHolderSnapshot(key []byte) *ValidatorSet {
 	data := d.store.loadMetaBytes(key)
@@ -298,7 +270,8 @@ func encodeLiveValidators(set *ValidatorSet) []byte {
 // LoadLiveValidators decodes the live validator set persisted with the commit cursor,
 // or nil when none was persisted (a fresh chain). A restarting node rebuilds its live
 // validator set from this — stake, delegated total, jail flag, BLS key, QUIC address,
-// and reward coin — the local equivalent of the sync path's buildValidatorSetFromSnapshot.
+// and reward coin — the local equivalent of the set a snapshot carries (see
+// WithSyncedValidators).
 func LoadLiveValidators(db *storage.Storage) []*ValidatorInfo {
 	data, err := db.Get(liveValidatorsKey)
 	if err != nil || len(data) == 0 {

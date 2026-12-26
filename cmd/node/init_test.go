@@ -24,15 +24,15 @@ import (
 func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
 	t.Helper()
 
-	var pubHash consensus.Hash
-	copy(pubHash[:], privKey.Public().(ed25519.PublicKey))
+	n, db := unstartedTestNode(t, dir, privKey)
+	n.dag.Start()
 
-	return bootstrapTestNodeWith(t, dir, privKey, consensus.NewValidatorSet([]consensus.Hash{pubHash}))
+	return n, db
 }
 
-// bootstrapTestNodeWith is bootstrapTestNode with a chosen initial validator set.
-// Given an empty one, the node produces nothing until its genesis is seeded.
-func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey, validators *consensus.ValidatorSet) (*Node, *storage.Storage) {
+// unstartedTestNode is bootstrapTestNode before Start: the node produces and commits
+// nothing yet.
+func unstartedTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
 	t.Helper()
 
 	db, err := storage.New(dir)
@@ -66,15 +66,61 @@ func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey,
 	// Mirror initConsensus: every consensus-visible seam — the domain registry,
 	// the governed fee parameters and the index manager — is installed as a
 	// construction option, before New starts the commit loop.
-	opts := append([]consensus.Option{consensus.WithBootstrap()}, n.committedStateOpts()...)
-	n.dag = consensus.New(db, validators, nil, systemPod, 0, privKey, nil, opts...)
+	n.dag = consensus.New(db, n.founders(), nil, systemPod, 0, privKey, nil, n.committedStateOpts()...)
 
 	// The coin store the genesis ledger seed writes through. The parameters are
 	// the same allocation the option above carries.
 	n.dag.SetFeeSystem(st, n.feeParams(), nil)
-	n.dag.Start()
 
 	return n, db
+}
+
+// networkOf describes a network whose founders are the given validators, for a node that
+// joins them.
+func networkOf(founders *consensus.ValidatorSet) *genesis.Network {
+	network := &genesis.Network{}
+	for _, v := range founders.All() {
+		network.Founders = append(network.Founders, genesis.Founder{
+			Key:     genesis.Hex32(v.Pubkey),
+			Address: v.QUICAddr,
+			BLSKey:  v.BLSPubkey,
+			Stake:   v.SelfStake,
+		})
+	}
+
+	return network
+}
+
+// TestFoundersComeFromTheFile checks who a node takes for the committee of epoch 0: the
+// founders of its file whatever else it is told, itself when it founds a network of one,
+// and nobody when it was given neither.
+func TestFoundersComeFromTheFile(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := deriveOwner(key)
+
+	alone := (&Node{cfg: &Config{Bootstrap: true, PrivateKey: key, InitialMint: 1_000, QUICAddress: "192.0.2.1:9000"}}).founders()
+	info := alone.Get(self)
+	if alone.Len() != 1 || info == nil {
+		t.Fatalf("a bootstrap node founds with %d validators, want itself alone", alone.Len())
+	}
+	if info.SelfStake == 0 || info.QUICAddr == "" || info.BLSPubkey == [48]byte{} || info.RewardCoin != genesis.GenesisCoinID(self) {
+		t.Errorf("the lone founder is incomplete: %+v", info)
+	}
+
+	listed := consensus.NewValidatorSet(nil)
+	listed.AddWithStake(consensus.Hash{1}, "192.0.2.2:9000", [48]byte{1}, 70, 0, false)
+	listed.AddWithStake(consensus.Hash{2}, "192.0.2.3:9000", [48]byte{2}, 30, 0, false)
+	fromFile := (&Node{cfg: &Config{Bootstrap: true, PrivateKey: key, Network: networkOf(listed)}}).founders()
+	if fromFile.Len() != 2 || fromFile.Contains(self) || fromFile.Get(consensus.Hash{1}).SelfStake != 70 {
+		t.Errorf("the founders are not those of the file: %d validators", fromFile.Len())
+	}
+
+	if got := (&Node{cfg: &Config{PrivateKey: key}}).founders().Len(); got != 0 {
+		t.Errorf("a node without a file joins with %d founders, want none", got)
+	}
 }
 
 // coinBalanceFor reads a coin object's little-endian balance directly, mirroring

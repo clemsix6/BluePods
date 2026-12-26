@@ -115,7 +115,7 @@ func TestValidateTrustAnchor_RejectsBothAtOnce(t *testing.T) {
 func joinedNode(t *testing.T, src syncSource) *Node {
 	t.Helper()
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	if err := n.initConsensusForValidator(src.result); err != nil {
 		t.Fatalf("initConsensusForValidator: %v", err)
 	}

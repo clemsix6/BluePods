@@ -30,7 +30,7 @@ func seededValidatorSet(n int) ([]testValidator, *ValidatorSet) {
 		pubkeys[i] = pub
 	}
 
-	return vals, NewValidatorSet(pubkeys)
+	return vals, stakedSet(pubkeys)
 }
 
 // newPersistDAG builds a listener-mode DAG (no production, so the committed log is
@@ -41,7 +41,6 @@ func newPersistDAG(t *testing.T, db *storage.Storage, vals []testValidator, vs *
 
 	all := append([]Option{WithListenerMode()}, opts...)
 	dag := New(db, vs, nil, testSystemPod, 0, vals[0].privKey, nil, all...)
-	setEqualStake(dag, vals, 25)
 	disableTxAuth(dag)
 
 	return dag

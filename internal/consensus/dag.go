@@ -96,14 +96,14 @@ type DAG struct {
 
 	// Mode flags
 	listenerMode   bool   // listenerMode disables vertex production
-	isBootstrap    bool   // isBootstrap allows producing even with few validators
-	minValidators  int    // minValidators is the threshold before non-bootstrap nodes produce
+	isBootstrap    bool   // isBootstrap is read by production only, and never set: no node produces under a looser rule than the others
+	minValidators  int    // minValidators is read by validation and production, and never set: zero means every round is strict
 	minStake       uint64 // minStake is the minimum self-stake a bond must leave (0 = no minimum)
 	commissionBPS  uint64 // commissionBPS is the fixed, governed delegation commission in basis points (1000 = 10%)
 	votingCapMille uint64 // votingCapMille is the per-validator voting cap in per-mille of total stake (100 = 10%)
 	gossipFanout   int    // gossipFanout is the number of peers to send each vertex to
-	graceRounds    int    // graceRounds is the transition grace period (0 = use default 20)
-	bufferRounds   int    // bufferRounds is the transition buffer period (0 = use default 10)
+	graceRounds    int    // graceRounds is the transition grace period (0 = use the default)
+	bufferRounds   int    // bufferRounds is the transition buffer period (0 = use the default)
 
 	// Sync mode: after sync, only reference trusted producers (from snapshot) until
 	// we've produced our first vertex. This prevents referencing vertices from other
@@ -112,18 +112,16 @@ type DAG struct {
 	syncModeActive   bool          // syncModeActive is true after importing snapshot
 	trustedProducers map[Hash]bool // trustedProducers are validators from the snapshot
 
-	// Transition: when minValidators is reached, quorum check is relaxed for
-	// transitionGraceRounds to let the network converge.
-	transitionRound    atomic.Int64 // round when minValidators was reached (-1 = not yet)
+	// Transition: production relaxes its quorum check from transitionRound on. It
+	// stays at "never", so the check is never relaxed; its zero value would relax
+	// the first rounds.
+	transitionRound    atomic.Int64 // transitionRound is the round the transition started at (-1 = never)
 	fullQuorumAchieved atomic.Bool  // fullQuorumAchieved is set when BFT quorum is first observed
 
-	// Regime latch (regime.go): the strict-regime boundary, a pure function of
-	// committed history. Round R runs the relaxed bootstrap certificate iff the
-	// latch is unset or R < strictStartRound. Guarded by commitMu.
-	strictLatched    bool          // strictLatched reports whether the strict latch has fired
-	strictStartRound uint64        // strictStartRound is the first strict-regime round (valid iff strictLatched)
-	committedMembers map[Hash]bool // committedMembers are validators admitted by COMMITTED registrations or genesis, never by an optimistic self-add
-	regimeDirty      bool          // regimeDirty flags that the latch or genesis snapshot changed and must be persisted with the cursor
+	// Committed membership (regime.go), the input to every boundary's committee
+	// freeze. Guarded by commitMu.
+	committedMembers map[Hash]bool // committedMembers are the founders and the validators admitted by COMMITTED registrations, never by an optimistic self-add
+	regimeDirty      bool          // regimeDirty flags that the committed members or an adopted epoch state must be persisted with the cursor
 
 	// Anchor-designation eligibility (eligible.go): the live produced set and the
 	// eligible sets frozen with the holder snapshots. Guarded by commitMu.
@@ -248,22 +246,6 @@ func WithListenerMode() Option {
 	}
 }
 
-// WithBootstrap marks this node as the bootstrap validator.
-// Bootstrap nodes always produce vertices regardless of minValidators.
-func WithBootstrap() Option {
-	return func(d *DAG) {
-		d.isBootstrap = true
-	}
-}
-
-// WithMinValidators sets the minimum validators before producing.
-// Non-bootstrap nodes wait until this threshold is reached.
-func WithMinValidators(n int) Option {
-	return func(d *DAG) {
-		d.minValidators = n
-	}
-}
-
 // WithMinStake sets the minimum self-stake a bond must leave a validator with.
 // A bond that would leave self-stake below this value is rejected. 0 disables it.
 func WithMinStake(stake uint64) Option {
@@ -320,23 +302,6 @@ func WithGossipFanout(n int) Option {
 	}
 }
 
-// WithTransitionGrace sets the number of grace rounds after minValidators is reached.
-// During grace, quorum is relaxed to let the network converge.
-// 0 means use the default (20 rounds).
-func WithTransitionGrace(rounds int) Option {
-	return func(d *DAG) {
-		d.graceRounds = rounds
-	}
-}
-
-// WithTransitionBuffer sets the extra buffer rounds after the grace period.
-// 0 means use the default (10 rounds).
-func WithTransitionBuffer(rounds int) Option {
-	return func(d *DAG) {
-		d.bufferRounds = rounds
-	}
-}
-
 // WithEpochLength sets the number of rounds per epoch.
 // Object holding uses a frozen ValidatorSet snapshotted at epoch boundaries.
 // 0 means epochs are disabled.
@@ -357,18 +322,10 @@ func WithMaxChurnPerEpoch(n int) Option {
 // WithImportData imports vertices and tracker entries from a snapshot BEFORE
 // the background goroutines start. This eliminates the race where commitLoop
 // and livenessLoop operate on incomplete state during import.
-// Also triggers transition if the validator set already meets minValidators,
-// since the synced node missed the original transition event.
 func WithImportData(vertices []VertexEntry, trackerEntries []ObjectTrackerEntry) Option {
 	return func(d *DAG) {
 		d.importVerticesLocked(vertices)
 		d.importTrackerEntriesLocked(trackerEntries)
-
-		// If this node joins a network that already reached minValidators,
-		// fire the transition so quorum relaxation kicks in.
-		if d.minValidators > 0 && d.validators.Len() >= d.minValidators {
-			d.enterTransition(d.lastCommitted)
-		}
 	}
 }
 
@@ -421,14 +378,18 @@ func WithDeferredStart() Option {
 
 // New creates a DAG with the given parameters.
 // Options are applied before starting the background goroutines.
-func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster, systemPod Hash, epoch uint64, privKey ed25519.PrivateKey, executor Executor, opts ...Option) *DAG {
+//
+// founders is the committee of epoch 0, frozen here for good whatever the disk
+// or a snapshot claims (see freezeFounders). It also serves as the live validator
+// set unless WithSyncedValidators gives another, so New takes ownership of it.
+func New(db *storage.Storage, founders *ValidatorSet, broadcaster Broadcaster, systemPod Hash, epoch uint64, privKey ed25519.PrivateKey, executor Executor, opts ...Option) *DAG {
 	var pubKey Hash
 	copy(pubKey[:], privKey.Public().(ed25519.PublicKey))
 
 	d := &DAG{
 		store:               newStore(db),
 		tracker:             newObjectTracker(db),
-		validators:          validators,
+		validators:          founders,
 		executor:            executor,
 		broadcaster:         broadcaster,
 		systemPod:           systemPod,
@@ -461,14 +422,18 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 	// Restore currentEpoch and the holder snapshots BEFORE any commit decision (the
 	// commitLoop below is the first caller of anchorStatus/HoldersForEpoch), so a
 	// restart past the first epoch boundary resolves anchors and quorums against the
-	// same holder set it decided under instead of wedging or falling back to the
-	// genesis live set. A fresh (never-restarted) node has no persisted epoch state,
-	// so this is a no-op; the sync options below install their own state as before.
+	// same holder set it decided under instead of wedging. A fresh (never-restarted)
+	// node has no persisted epoch state, so this is a no-op; the sync options below
+	// install their own state.
 	d.restoreEpochState()
 
 	for _, opt := range opts {
 		opt(d)
 	}
+
+	// The founders have the last word on epoch 0: after everything that could have
+	// installed another committee, and before the index is rebuilt from it.
+	d.freezeFounders(founders)
 
 	// Rebuild the wired index from the committed state the options above just
 	// installed, and anchor it at the round that state describes. It runs here,
@@ -665,15 +630,8 @@ func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
 
 // AddValidator adds a validator to the local validator set.
 // Used for self-registration to allow immediate vertex production.
-// Also triggers transition if this addition reaches minValidators threshold.
 func (d *DAG) AddValidator(pubkey Hash, quicAddr string, blsPubkey [48]byte) {
 	d.validators.Add(pubkey, quicAddr, blsPubkey)
-
-	// Fire transition when the threshold is reached (same logic as handleRegisterValidator).
-	// For synced nodes, the self-add may be what pushes the count to minValidators.
-	if d.minValidators > 0 && d.validators.Len() >= d.minValidators {
-		d.enterTransition(d.round.Load())
-	}
 }
 
 // SetIsHolder sets the holder check function for execution/storage sharding.
@@ -874,8 +832,8 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 		copy(parent[:], ownerBytes)
 	}
 
-	// Under commitMu, like SeedGenesisValidator below and for the same reason:
-	// the commit loop may already be running by the time genesis is seeded, and
+	// Under commitMu: the commit loop may already be running by the time genesis
+	// is seeded, and
 	// TrackObject feeds the index trees — which the loop reads whenever it
 	// records a committed frontier. Every other writer of those trees is the
 	// commit path itself, so this lock is what keeps the genesis seed from
@@ -889,19 +847,17 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 // its network address, its bonded self-stake, and its reward coin (its own
 // genesis coin — without a designation the founder's liquid epoch reward share
 // has nowhere to land and silently vanishes at every boundary with a non-zero
-// pool). It then admits the founder to the committed member set, which refreezes
-// the genesis holder snapshot so the anchor path resolves epoch 0 without ever
-// reading the live set.
+// pool). It touches the live set only: the committee of epoch 0 and the committed
+// members come from the founders given to New.
 //
 // It runs on every bootstrap start, restart included, and is merge-safe: the
 // self-stake and reward-coin seed fires ONLY on a fresh chain, when the founder
 // has no live self-stake yet. On a restart the live validator set is already
-// rebuilt from durable state (LoadLiveValidators, via buildValidatorSet) with the
-// founder's post-genesis self-stake and reward coin, so overwriting them here
+// rebuilt from durable state (LoadLiveValidators) with the founder's
+// post-genesis self-stake and reward coin, so overwriting them here
 // would regress total_bonded and the reward-coin designation to their genesis
 // values while the coin debits that funded the divergence persist in the ledger.
-// Address back-fill and committed-member admission stay idempotent, so they run
-// unconditionally.
+// Address back-fill is idempotent, so it runs unconditionally.
 func (d *DAG) SeedGenesisValidator(is genesis.InitialState) {
 	var bls [48]byte
 	copy(bls[:], is.BLS)
@@ -915,11 +871,6 @@ func (d *DAG) SeedGenesisValidator(is genesis.InitialState) {
 		d.validators.SetSelfStake(is.Pubkey, is.SelfStake)
 		d.validators.SetRewardCoin(is.Pubkey, is.CoinID)
 	}
-
-	// Under commitMu because the commit loop may already be running.
-	d.commitMu.Lock()
-	d.recordCommittedMember(is.Pubkey, d.lastCommitted)
-	d.commitMu.Unlock()
 }
 
 // ValidatorSet returns the underlying validator set.
@@ -928,8 +879,8 @@ func (d *DAG) ValidatorSet() *ValidatorSet {
 	return d.validators
 }
 
-// EpochHolders returns the frozen validator set used for Rendezvous.
-// Returns the current validators if epochs are not initialized yet. It reads
+// EpochHolders returns the frozen validator set used for Rendezvous, the
+// founders during epoch 0. It reads
 // the atomic epochMirror (see publishEpochMirror), not epochHolders directly:
 // callers outside the commit loop (a status handler, the onEpochTransition
 // callback) never take commitMu, and this keeps the value they see
@@ -966,7 +917,6 @@ func (d *DAG) EpochLength() uint64 {
 }
 
 // EpochHoldersCount returns the number of validators in the frozen epoch set.
-// Falls back to the active validator count if epochs are not initialized.
 func (d *DAG) EpochHoldersCount() int {
 	return d.EpochHolders().Len()
 }
@@ -1066,16 +1016,12 @@ func (d *DAG) onVertexAdded(round uint64) {
 	}
 }
 
-// shouldTriggerProduction returns true if vertex-triggered production is allowed.
-// In multi-validator mode, always returns false to force production via the liveness
-// loop (500ms). Without this, each received vertex triggers production which gossips
-// and triggers more production on other nodes, creating a cascading runaway on
-// low-latency networks.
+// shouldTriggerProduction reports whether a received vertex may trigger production.
+// It never may: production is paced by the liveness loop. Otherwise each received
+// vertex would trigger production, which gossips and triggers more production on
+// other nodes, a cascading runaway on low-latency networks.
 func (d *DAG) shouldTriggerProduction() bool {
-	if d.minValidators > 0 {
-		return false
-	}
-	return true
+	return false
 }
 
 // updateRound advances the local round if needed.
@@ -1307,19 +1253,6 @@ func (d *DAG) isRoundInTransitionOrBuffer(round uint64) bool {
 	}
 
 	return false
-}
-
-// enterTransition records that minValidators has been reached at the given round.
-// The round parameter is the commit round (deterministic) or the current round
-// (for optimistic self-add). Only fires once via CAS.
-func (d *DAG) enterTransition(atRound uint64) {
-	if d.transitionRound.CompareAndSwap(-1, int64(atRound)) {
-		logger.Info("transition started",
-			"commitRound", atRound,
-			"graceRounds", d.effectiveGrace(),
-			"bufferRounds", d.effectiveBuffer(),
-		)
-	}
 }
 
 // addOwnVertex validates and stores a locally produced vertex.

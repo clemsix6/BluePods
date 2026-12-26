@@ -241,7 +241,7 @@ type crashNode struct {
 }
 
 // openCrashNode boots a node over dir the way cmd/node does: the live validator
-// set comes from disk when a round was ever committed there, else from genesis.
+// set comes from disk when a round was ever committed there, else from the founders.
 func openCrashNode(t *testing.T, w *crashWorld, dir string) *crashNode {
 	t.Helper()
 
@@ -251,24 +251,21 @@ func openCrashNode(t *testing.T, w *crashWorld, dir string) *crashNode {
 	}
 
 	n := &crashNode{world: w, db: db, st: state.New(db, nil), idx: index.NewManager()}
-	n.dag = New(db, w.liveValidators(db), &mockBroadcaster{}, testSystemPod, 0, newTestValidator().privKey, &crashPod{node: n},
+
+	opts := []Option{
 		WithListenerMode(), WithEpochLength(crashEpochLength), WithFeeParams(&w.params),
 		WithDomainStore(n.st), WithIndexer(n.idx), WithThermostat(testThermostatParams()),
 		WithDeferredStart(),
-	)
+	}
+	if live := LoadLiveValidators(db); live != nil {
+		opts = append(opts, WithSyncedValidators(live))
+	}
+	n.dag = New(db, w.founders(), &mockBroadcaster{}, testSystemPod, 0, newTestValidator().privKey, &crashPod{node: n}, opts...)
 
 	n.st.SetEpochSource(n.dag.LiveEpoch)
 	n.dag.SetFeeSystem(n.st, &w.params, nil)
 	n.dag.SetOnObjectDeleted(n.st.DeleteObject)
 	n.dag.SetOnObjectReparented(n.st.ReparentObject)
-
-	if _, resumed := n.dag.store.loadCommitCursor(); !resumed {
-		n.dag.commitMu.Lock()
-		for _, v := range w.committee {
-			n.dag.recordCommittedMember(v.pubKey, 0)
-		}
-		n.dag.commitMu.Unlock()
-	}
 
 	return n
 }
@@ -283,18 +280,9 @@ func (n *crashNode) close(t *testing.T) {
 	}
 }
 
-// liveValidators restores the validator set persisted in db, or builds the
-// genesis committee when no round was committed yet.
-func (w *crashWorld) liveValidators(db *storage.Storage) *ValidatorSet {
+// founders builds the committee of epoch 0, each member with its reward coin.
+func (w *crashWorld) founders() *ValidatorSet {
 	vs := NewValidatorSet(nil)
-
-	if infos := LoadLiveValidators(db); infos != nil {
-		for _, v := range infos {
-			vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-			vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-		}
-		return vs
-	}
 
 	for i, v := range w.committee {
 		vs.AddWithStake(v.pubKey, "", [48]byte{}, crashStake, 0, false)

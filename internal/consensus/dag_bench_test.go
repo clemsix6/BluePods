@@ -318,7 +318,7 @@ func newBenchValidatorSet(n int) ([]testValidator, *ValidatorSet) {
 		pubkeys[i] = pubHash
 	}
 
-	return validators, NewValidatorSet(pubkeys)
+	return validators, stakedSet(pubkeys)
 }
 
 // buildBenchVertex creates a vertex without t.Helper for benchmarks.

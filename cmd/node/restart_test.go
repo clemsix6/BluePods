@@ -9,7 +9,6 @@ import (
 
 	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
-	"BluePods/internal/storage"
 )
 
 // waitForCommit blocks until the DAG advances its commit cursor at least minRound
@@ -30,15 +29,13 @@ func waitForCommit(t *testing.T, dag *consensus.DAG, start uint64, minRounds uin
 		start+minRounds, dag.LastCommittedRound())
 }
 
-// TestBuildValidatorSetRestoresLiveSetOnRestart is co-factor (a) of the bootstrap
-// restart bug at the init seam. A bootstrap node seeds genesis, the founder bonds extra
+// TestRestartRestoresLiveSet restarts a node through initConsensus. A bootstrap node seeds genesis, the founder bonds extra
 // self-stake above its genesis figure, a second validator joins the live set, and the
-// node commits a round — persisting that live set with the commit cursor. On restart,
-// buildValidatorSet over the same data directory must rebuild the full live set: the
-// founder with its bonded (not genesis) self-stake and the second validator with its
-// own stake and reward coin. Before the fix the restart started from the bare local
-// identity, collapsing total_bonded to the founder's genesis self-stake.
-func TestBuildValidatorSetRestoresLiveSetOnRestart(t *testing.T) {
+// node commits a round — persisting that live set with the commit cursor. A restart over
+// the same data directory must rebuild the full live set: the founder with its bonded
+// (not genesis) self-stake and the second validator with its own stake and reward coin.
+// Starting from the founders would collapse total_bonded to their genesis self-stake.
+func TestRestartRestoresLiveSet(t *testing.T) {
 	dir := t.TempDir()
 	_, privKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -75,15 +72,15 @@ func TestBuildValidatorSetRestoresLiveSetOnRestart(t *testing.T) {
 		t.Fatalf("close first session storage: %v", err)
 	}
 
-	// Session 2: fresh buildValidatorSet over the same data directory.
-	db2, err := storage.New(dir)
-	if err != nil {
-		t.Fatalf("reopen storage: %v", err)
+	// Session 2: the node starts again over the same data directory.
+	n2, free := newFetchTestNodeAt(t, dir, privKey)
+	defer free()
+	n2.cfg.Bootstrap = true
+	if err := n2.initConsensus(); err != nil {
+		t.Fatalf("initConsensus: %v", err)
 	}
-	defer db2.Close()
-
-	n2 := &Node{cfg: &Config{Bootstrap: true, PrivateKey: privKey}, storage: db2}
-	vs := n2.buildValidatorSet()
+	defer n2.dag.Close()
+	vs := n2.dag.ValidatorSet()
 
 	if vs.Len() != 2 {
 		t.Fatalf("restored %d validators, want 2 (validator-set membership lost on restart)", vs.Len())
@@ -123,7 +120,7 @@ func TestHoldersSurviveARestart(t *testing.T) {
 
 	open := func() (*Node, func()) {
 		n, free := newFetchTestNodeAt(t, dir, key)
-		n.cfg.Bootstrap, n.cfg.MinValidators, n.cfg.EpochLength = true, 1, epochLength
+		n.cfg.Bootstrap, n.cfg.EpochLength = true, epochLength
 		if err := n.initConsensus(); err != nil {
 			t.Fatalf("initConsensus: %v", err)
 		}

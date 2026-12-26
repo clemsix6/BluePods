@@ -55,9 +55,16 @@ func TestCommitLargerThanTheStreamBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, db := bootstrapTestNodeWith(t, t.TempDir(), key, consensus.NewValidatorSet(nil))
+	n, db := unstartedTestNode(t, t.TempDir(), key)
 	defer db.Close()
 	defer n.dag.Close()
+
+	n.seedGenesisState()
+
+	// Out of the live set the node produces nothing, so every submission waits.
+	live := n.dag.ValidatorSet()
+	self := live.Get(deriveOwner(key))
+	live.Remove(self.Pubkey)
 
 	stream := cap(n.dag.Committed())
 	hashes := make([]consensus.Hash, stream+stream/2)
@@ -67,9 +74,10 @@ func TestCommitLargerThanTheStreamBuffer(t *testing.T) {
 		n.dag.SubmitTx(tx)
 	}
 
-	// Seeding the genesis lets the node produce: its first vertex takes them all.
+	// Back in it, its next vertex takes them all.
 	go n.processCommitted()
-	n.seedGenesisState()
+	live.AddWithStake(self.Pubkey, self.QUICAddr, self.BLSPubkey, self.SelfStake, 0, false)
+	n.dag.Start()
 	waitForOutcomes(t, n, hashes)
 
 	n.txIndex.mu.RLock()
@@ -87,7 +95,6 @@ func TestCommitLargerThanTheStreamBuffer(t *testing.T) {
 func TestCommittedStreamIsReadFromTheStart(t *testing.T) {
 	n := newFetchTestNode(t)
 	n.cfg.Bootstrap = true
-	n.cfg.MinValidators = 1
 	if err := n.initConsensus(); err != nil {
 		t.Fatalf("initConsensus: %v", err)
 	}

@@ -78,7 +78,7 @@ func TestLiveValidatorSetRestoredOnRestart(t *testing.T) {
 	dag1.Close()
 	db1.Close()
 
-	// Restart: reopen the storage and rebuild the live set the way buildValidatorSet does.
+	// Restart: reopen the storage and rebuild the live set the way a restarting node does.
 	db2, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("reopen storage: %v", err)
@@ -132,8 +132,8 @@ func TestSeedGenesisValidatorMergesOnRestart(t *testing.T) {
 
 	newDAG := func(t *testing.T) (*DAG, Hash) {
 		t.Helper()
-		vals, vs := seededValidatorSet(1)
-		dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithListenerMode())
+		vals, _ := seededValidatorSet(1)
+		dag := New(newTestStorage(t), NewValidatorSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil, WithListenerMode())
 		t.Cleanup(dag.Close)
 		return dag, vals[0].pubKey
 	}

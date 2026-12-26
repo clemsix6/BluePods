@@ -364,7 +364,6 @@ func TestWithLastCommittedRound_SeedsLastAnnouncedRound(t *testing.T) {
 	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithLastCommittedRound(restoredRound))
 	t.Cleanup(func() { dag.Close() })
-	setEqualStake(dag, vals, 25)
 
 	// Jump production ahead, as a synced or restarted node's round quickly does
 	// once vertices start arriving again.

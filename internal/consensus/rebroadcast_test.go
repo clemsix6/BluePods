@@ -86,7 +86,6 @@ func newFrozenHalf(t *testing.T, vals []testValidator, vs *ValidatorSet, self te
 
 	dag := New(newTestStorage(t), vs, g, testSystemPod, 0, self.privKey, nil)
 	dag.Close() // stop the background commit/liveness loops; the test drives production directly
-	setEqualStake(dag, vals, 25)
 
 	// Shared certified spine, rounds 0..frontier-1 in full.
 	for i := 0; i < int(frontier)*len(vals); i++ {

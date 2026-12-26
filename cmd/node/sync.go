@@ -24,7 +24,7 @@ type snapshotResult struct {
 	trackerEntries     []consensus.ObjectTrackerEntry // trackerEntries is the set of object tracker entries
 	domainEntries      []state.DomainEntry            // domainEntries is the set of domain mappings from the snapshot
 	issuanceRateMicro  uint64                         // issuanceRateMicro is the restored thermostat rate, applied via a DAG construction Option
-	regimeState        []byte                         // regimeState is the consensus epoch/latch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
+	regimeState        []byte                         // regimeState is the consensus epoch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
 }
 
 // runValidator runs the node as a new validator: sync then participate.
@@ -245,6 +245,12 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 		regimeState:        sync.ExtractRegimeState(snapshot),
 	}
 
+	// Refused before anything is built on it: a node that ran without the epoch state
+	// of its snapshot would weigh its rounds against another epoch's committee.
+	if err := consensus.CheckRegimeState(result.regimeState); err != nil {
+		return nil, fmt.Errorf("check snapshot regime state:\n%w", err)
+	}
+
 	// Import domain entries into state
 	if len(result.domainEntries) > 0 {
 		n.state.ImportDomains(result.domainEntries)
@@ -274,14 +280,13 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 
 // initConsensusForListener initializes the DAG in listener mode (observe only).
 func (n *Node) initConsensusForListener(result *snapshotResult) error {
-	validators := n.buildValidatorSetFromSnapshot(result.validators)
-
 	opts := []consensus.Option{
 		consensus.WithLastCommittedRound(result.lastCommittedRound),
 		consensus.WithListenerMode(),
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
+		consensus.WithSyncedValidators(result.validators),
 	}
 
 	if n.cfg.EpochLength > 0 {
@@ -295,7 +300,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 
 	n.dag = consensus.New(
 		n.storage,
-		validators,
+		n.founders(),
 		nil, // no broadcaster for listener
 		n.systemPod,
 		0, // epoch
@@ -321,7 +326,7 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 	// (requestAndApplySnapshot dereferences a nil n.state in listener mode, which
 	// is out of this task's scope), so the point of wiring it symmetrically is
 	// that fixing that panic cannot silently resurrect a divergent node class.
-	n.initAggregation(validators)
+	n.initAggregation()
 	n.dag.Start()
 
 	return nil
@@ -330,15 +335,13 @@ func (n *Node) initConsensusForListener(result *snapshotResult) error {
 // initConsensusForValidator initializes the DAG for active participation.
 func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
-	validators := n.buildValidatorSetFromSnapshot(result.validators)
-	logger.Info("validator set created", "size", validators.Len())
 
 	opts := []consensus.Option{
 		consensus.WithLastCommittedRound(result.lastCommittedRound),
-		consensus.WithMinValidators(n.cfg.MinValidators),
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
+		consensus.WithSyncedValidators(result.validators),
 	}
 
 	if n.cfg.GossipFanout > 0 {
@@ -357,7 +360,7 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 
 	n.dag = consensus.New(
 		n.storage,
-		validators,
+		n.founders(),
 		n.network, // broadcaster for active participation
 		n.systemPod,
 		0, // epoch
@@ -373,52 +376,13 @@ func (n *Node) initConsensusForValidator(result *snapshotResult) error {
 	logger.Info("DAG created for validator mode",
 		"validators", n.dag.ValidatorsInfo(),
 		"round", n.dag.Round(),
-		"minValidators", n.cfg.MinValidators,
 	)
 
 	n.setupValidatorCallback()
-	n.initAggregation(validators)
+	n.initAggregation()
 	n.dag.Start()
 
 	return nil
-}
-
-// buildValidatorSetFromSnapshot creates a ValidatorSet from snapshot validators.
-// It preserves both pubkeys and network addresses from the snapshot.
-func (n *Node) buildValidatorSetFromSnapshot(validators []*consensus.ValidatorInfo) *consensus.ValidatorSet {
-	// Create empty validator set
-	vs := consensus.NewValidatorSet(nil)
-
-	logger.Info("building validator set from snapshot",
-		"count", len(validators),
-	)
-
-	// Add each validator with their full info: pubkey, QUIC address, BLS key AND
-	// stake. The stake must be carried, not dropped: the genesis holder snapshot is
-	// refrozen from this live set whenever a registration commits during the genesis
-	// epoch (freezeGenesisHolders reads d.validators), so a stake-less founder here
-	// would refreeze a zero-stake committee — its capped stake total collapses to zero
-	// and the joiner can never reach the production or strict-commit quorum, wedging
-	// the relaxed bootstrap on a committed member that can never produce.
-	//
-	// RewardCoin must also be carried explicitly: AddWithStake doubles as the
-	// epoch-holder-snapshot constructor, which intentionally omits RewardCoin (see
-	// epoch_persist.go), so dropping it here would zero the founder's reward-coin
-	// designation on every syncing node forever — the founder never re-registers to
-	// repair it the way a non-founder does, so any epoch credit targeting it lands
-	// on the bootstrap node but is silently skipped everywhere else, forking the
-	// state fingerprint.
-	for _, v := range validators {
-		vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-		vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-		logger.Debug("added validator from snapshot",
-			"pubkey", hex.EncodeToString(v.Pubkey[:8]),
-			"quic", v.QUICAddr,
-			"selfStake", v.SelfStake,
-		)
-	}
-
-	return vs
 }
 
 // connectToExistingValidators connects to all validators from the snapshot.

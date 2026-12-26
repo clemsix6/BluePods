@@ -6,65 +6,39 @@ import (
 	"BluePods/internal/index"
 )
 
-// TestGenesisValidatorTreeRestartInvariant_Critical is the regression for the
-// critical genesis-epoch fork: the index's validator tree must observe a
-// committed registration or bond the moment it commits, not only at the first
-// epoch boundary (transitionEpoch's RebuildValidators call, which epoch 0
-// never reaches until it ends). Before the fix, a node's index tree built
-// once at boot (the composition root's index rebuild) stayed frozen at that
-// snapshot for the rest of epoch 0, while a restarted twin (or any node fed
-// the committed stream directly) rebuilds it from the CURRENT committed
-// holders -- a different root the moment a genesis registration or bond
-// commits, forking the anchored root across the network the instant batch 3
-// anchors it. The existing restart tests (cmd/node/index_test.go) never
-// mutated a validator between boot and restart, which is exactly why this
-// slipped through.
-func TestGenesisValidatorTreeRestartInvariant_Critical(t *testing.T) {
-	founder := newTestValidator()
-	second := newTestValidator()
+// newIndexedDAG builds a DAG over the given founders with a real index manager wired at
+// construction, as the node does.
+func newIndexedDAG(t *testing.T, founders *ValidatorSet, opts ...Option) (*DAG, *index.Manager) {
+	t.Helper()
 
-	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, founder.privKey, nil)
+	idx := index.NewManager()
+	opts = append(opts, WithIndexer(idx), WithDomainStore(newMockDomainStore()), WithDeferredStart())
+	dag := New(newTestStorage(t), snapshotOf(founders), nil, testSystemPod, 0, newTestValidator().privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
 
-	// Genesis: the founder registers and bonds, exactly as SeedGenesisValidator
-	// does at boot.
-	dag.validators.AddWithStake(founder.pubKey, "", [48]byte{}, 25, 0, false)
-	dag.commitMu.Lock()
-	dag.recordCommittedMember(founder.pubKey, 0)
-	dag.commitMu.Unlock()
+	return dag, idx
+}
 
-	// The construction-time build: a validator-tree snapshot taken once at boot
-	// from the frozen genesis holders -- what backfillIndex does for a DAG
-	// built with WithIndexer, driven here through the test seam so this test
-	// keeps control of the DAG it already built.
-	live := index.NewManager()
-	live.BuildFromState(nil, nil, dag.ValidatorLeaves(dag.epochHolders.All()))
-	dag.SetIndexer(live)
+// TestValidatorTreeUnchangedByEpoch0Registration_Critical guards the validator tree of
+// the index against a fork inside epoch 0: a registration and a bond committed there
+// leave the root of a running node equal to the one a restarted node rebuilds. Both
+// must read the founders. A running node that kept its boot tree while a restarted one
+// rebuilt from the live set would anchor another root than the rest of the network.
+func TestValidatorTreeUnchangedByEpoch0Registration_Critical(t *testing.T) {
+	_, founders := newTestValidatorSet(2)
+	registrant := newTestValidator()
 
-	// A second validator registers mid-genesis (epoch 0), AFTER the initial
-	// index build -- exactly the case the existing restart tests never
-	// exercised.
-	dag.validators.Add(second.pubKey, "", [48]byte{})
-	dag.commitMu.Lock()
-	dag.recordCommittedMember(second.pubKey, 5)
-	dag.commitMu.Unlock()
+	running, live := newIndexedDAG(t, founders)
+	atBoot := live.Root()
 
-	// ...then bonds, a separate committed event (mirroring the registration vs.
-	// bond split handleRegisterValidator / the bond path each commit).
-	dag.validators.SetSelfStake(second.pubKey, 10)
-	dag.commitMu.Lock()
-	dag.refreezeGenesisRegime(6)
-	dag.commitMu.Unlock()
+	admitCommittedMember(running, registrant, testStake)
 
-	// The "restarted twin": rebuilds fresh from the CURRENT committed holders --
-	// exactly what a restart (or any node fed the committed stream directly)
-	// observes. It never saw the live feed calls above.
-	restarted := index.NewManager()
-	restarted.BuildFromState(nil, nil, dag.ValidatorLeaves(dag.epochHolders.All()))
+	if live.Root() != atBoot {
+		t.Fatal("a registration in epoch 0 moved the validator tree of a running node")
+	}
 
-	if got, want := live.Root(), restarted.Root(); got != want {
-		t.Fatalf("live (never-restarted) index root %x != restarted-twin root %x: "+
-			"the genesis validator tree did not observe the mid-genesis registration+bond",
-			got[:4], want[:4])
+	_, rebuilt := newIndexedDAG(t, founders, WithSyncedValidators(running.validators.All()))
+	if rebuilt.Root() != atBoot {
+		t.Fatalf("a restarted node rebuilds root %x, the running one holds %x", rebuilt.Root(), atBoot)
 	}
 }
