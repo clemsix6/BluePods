@@ -178,7 +178,7 @@ func countHolders(t *testing.T, c *harness.Cluster, id [32]byte) int {
 func waitHolders(ctx context.Context, t *testing.T, c *harness.Cluster, id [32]byte, min int) {
 	t.Helper()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {

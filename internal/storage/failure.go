@@ -6,8 +6,12 @@ import (
 
 	"github.com/cockroachdb/pebble"
 
+	"BluePods/internal/events"
 	"BluePods/internal/logger"
 )
+
+// reasonStorageFailed is the reason a node gives when its own disk stops it.
+const reasonStorageFailed = "storage_failed"
 
 // stopOnFailure ends the process when err is set. A node whose disk failed holds
 // a memory its storage no longer matches: carrying on would let it compute, and
@@ -19,6 +23,7 @@ func stopOnFailure(operation string, err error) {
 	}
 
 	logger.Error("storage failed, stopping the node", "operation", operation, "error", err)
+	events.NodeStopping(reasonStorageFailed)
 	os.Exit(1)
 }
 

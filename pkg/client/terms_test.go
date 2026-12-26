@@ -1,0 +1,140 @@
+package client
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"sync"
+	"testing"
+
+	"BluePods/internal/genesis"
+	"BluePods/internal/network"
+	"BluePods/internal/types"
+)
+
+// recordingNode is a node that announces an epoch of its choice and keeps every
+// transaction it is handed.
+type recordingNode struct {
+	mu   sync.Mutex // mu guards kept
+	kept [][]byte   // kept are the submitted transactions, in order
+}
+
+// newRecordingNode starts a node announcing the given epoch, and a client talking to it.
+func newRecordingNode(t *testing.T, epoch uint64) (*recordingNode, *Client) {
+	t.Helper()
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	server, err := network.NewNode(network.Config{PrivateKey: key, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("start node: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	node := &recordingNode{}
+	server.OnRequest(func(_ *network.Peer, data []byte) ([]byte, error) { return node.answer(epoch, data) })
+
+	cli, err := NewClient(server.Addr(), testPod())
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+
+	return node, cli
+}
+
+// answer serves the three requests a submission makes.
+func (n *recordingNode) answer(epoch uint64, data []byte) ([]byte, error) {
+	tag, err := network.MessageTag(data)
+	if err != nil {
+		return nil, err
+	}
+
+	switch tag {
+	case network.MsgTagStatus:
+		return network.EncodeStatusResp(&network.StatusResponse{Epoch: epoch}), nil
+	case network.MsgTagGetValidators:
+		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{Epoch: epoch}), nil
+	}
+
+	req, err := network.DecodeSubmitTx(data)
+	if err != nil {
+		return nil, err
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.kept = append(n.kept, bytes.Clone(req.Body))
+
+	return network.EncodeSubmitTxResp(&network.SubmitTxResponse{Hash: make([]byte, 32)}), nil
+}
+
+// received returns the i-th transaction handed to the node.
+func (n *recordingNode) received(t *testing.T, i int) *types.Transaction {
+	t.Helper()
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if i >= len(n.kept) {
+		t.Fatalf("the node received %d transactions, want at least %d", len(n.kept), i+1)
+	}
+
+	return types.GetRootAsTransaction(n.kept[i], 0)
+}
+
+// TestSubmit_LifetimeStartsAtTheNodesEpoch sends the same request twice to a node far
+// from the first epoch. Signed for the first one, a transaction would be over before it
+// was sent.
+func TestSubmit_LifetimeStartsAtTheNodesEpoch(t *testing.T) {
+	const epoch = 300
+
+	node, cli := newRecordingNode(t, epoch)
+	wallet := NewWallet()
+
+	for range 2 {
+		if _, err := wallet.DomainDelete(cli, "shop", [32]byte{0xEE}); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+	}
+
+	first, second := node.received(t, 0), node.received(t, 1)
+	if want := genesis.NewTerms(epoch).ValidUntil; first.ValidUntil() != want || second.ValidUntil() != want {
+		t.Errorf("valid until epochs %d and %d, want %d", first.ValidUntil(), second.ValidUntil(), want)
+	}
+	if bytes.Equal(first.HashBytes(), second.HashBytes()) {
+		t.Error("the same request signed twice is one transaction: the second would be skipped")
+	}
+}
+
+// TestSubmitSponsored_KeepsWhatTheSenderSigned has a sponsor co-sign two identical
+// operations. Each must reach the node under the sender's own nonce and last epoch, or
+// the sender's signature no longer covers it, and the two must stay distinct.
+func TestSubmitSponsored_KeepsWhatTheSenderSigned(t *testing.T) {
+	node, cli := newRecordingNode(t, 0)
+	sender, sponsor := NewWallet(), NewWallet()
+	op := SponsoredOp{Pod: testPod(), FuncName: "create_object", CreatedReps: []uint16{1}}
+
+	for i := range 2 {
+		signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), [32]byte{0xAB}, 7)
+		hash, err := sponsor.SubmitSponsored(cli, signed)
+		if err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+
+		tx := node.received(t, i)
+		if tx.Nonce() != signed.Nonce || tx.ValidUntil() != 7 || !bytes.Equal(tx.HashBytes(), hash[:]) {
+			t.Errorf("sent nonce %d until epoch %d as %x, signed nonce %d until epoch 7 as %x", tx.Nonce(), tx.ValidUntil(), tx.HashBytes(), signed.Nonce, hash)
+		}
+		if !ed25519.Verify(sender.pubKey, hash[:], tx.SignatureBytes()) || !ed25519.Verify(sponsor.pubKey, hash[:], tx.SponsorSignatureBytes()) {
+			t.Error("a signature does not cover the transaction sent")
+		}
+	}
+
+	if bytes.Equal(node.received(t, 0).HashBytes(), node.received(t, 1).HashBytes()) {
+		t.Error("two identical operations make one transaction: the second would be skipped")
+	}
+}

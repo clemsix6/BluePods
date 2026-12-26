@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -77,12 +76,8 @@ func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
 	}
 	defer server.Close()
 
-	server.OnRequest(func(p *network.Peer, data []byte) ([]byte, error) {
-		if sync.IsSnapshotRequest(data) {
-			return sync.HandleSnapshotRequest(data, snapManager)
-		}
-		return nil, fmt.Errorf("unexpected request")
-	})
+	serving := &Node{network: server, snapManager: snapManager}
+	serving.setupRequestHandlers()
 
 	if err := server.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
@@ -226,9 +221,6 @@ func TestSyncConstructionPaths_WireTheSharedStateSeams(t *testing.T) {
 
 			if n.idxManager == nil {
 				t.Error("no index manager: this node anchors (0, zero root) in everything it produces or serves")
-			}
-			if n.rendezvous == nil {
-				t.Error("no rendezvous: the fee system's holder computation and the epoch scan are unwired")
 			}
 			if n.isHolder == nil {
 				t.Error("no isHolder: execution and storage sharding are unwired")

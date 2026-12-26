@@ -119,11 +119,11 @@ type HolderFunc func(objectID [32]byte, replication int) []Hash
 
 // ReplicationRatio computes the proportion of validators that execute the tx.
 // Returns numerator and denominator to avoid floating-point arithmetic.
-// If any mutable is singleton or tx creates objects: ratio = 1/1. Domain
-// creation used to force the same (a pod-executed registration needed every
-// node to observe it), but the pod domain write path is retired: domain
-// registration is a declared operation, priced by declaredOpsFee instead of
-// this ratio, so no term for it remains here.
+// If any mutable is singleton, the tx creates objects or it names no mutable
+// object by ID: ratio = 1/1. Domain creation used to force the same (a
+// pod-executed registration needed every node to observe it), but the pod domain
+// write path is retired: domain registration is a declared operation, priced by
+// declaredOpsFee instead of this ratio, so no term for it remains here.
 func ReplicationRatio(
 	mutableRefs []ObjectRef,
 	createdObjectsCount int,
@@ -139,9 +139,9 @@ func ReplicationRatio(
 		return 1, 1
 	}
 
-	// No mutable refs: ratio is 0 (read-only tx still pays transit)
+	// No holder to pick, so nothing narrows the price.
 	if len(mutableRefs) == 0 {
-		return 0, 1
+		return 1, 1
 	}
 
 	// Check for singletons: if any mutable is singleton, all validators execute

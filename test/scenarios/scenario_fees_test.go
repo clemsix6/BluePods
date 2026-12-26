@@ -18,7 +18,8 @@ import (
 // pooled and the per-node supply identity asserted right after, the
 // three gas-coin validation rejections (missing, not owned, not a
 // singleton), and the declared gas budget, which stops a pod that exceeds
-// it and is refused when it is out of bounds.
+// it, is refused when it is out of bounds and is paid in full by a call
+// that names no object, since every node runs it.
 //
 // The execution_error step's before/after Fingerprint delta holds, because a
 // failed created-object transaction pools its already-debited storage
@@ -359,5 +360,14 @@ func testGasBudget(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *
 		create.maxGas = tc.budget
 		hash := submitHostile(t, node0, create)
 		requireVerdictAll(stepCtx(t), t, c, hash, tc.reason == "", tc.reason)
+	}
+
+	// A call that names no object runs on every node, so it pays its whole budget.
+	hash := submitHostile(t, node0, hostileTx{key: key, pod: cli.SystemPod(), fn: "no_such_function", gasCoin: gas[:], maxGas: params.MaxGas})
+	requireVerdictAll(stepCtx(t), t, c, hash, false, "execution_error")
+	for _, n := range c.Alive() {
+		_, err := n.WaitEvent(stepCtx(t), "fees.deducted", harness.Attr("tx", hex.EncodeToString(hash[:])),
+			harness.Attr("amount", params.MaxGas*params.GasPrice), harness.Attr("covered", true))
+		requireNoErr(t, err)
 	}
 }

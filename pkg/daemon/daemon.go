@@ -168,7 +168,7 @@ func (d *Daemon) roundTripAddr(addr string, request []byte) ([]byte, error) {
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer dialCancel()
 
-	conn, err := quic.DialAddr(dialCtx, addr, d.tlsConfig, d.quicConfig)
+	conn, err := network.Dial(dialCtx, addr, d.tlsConfig, d.quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s:\n%w", addr, err)
 	}

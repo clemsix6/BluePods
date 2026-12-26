@@ -267,11 +267,13 @@ func TestLedgerConcurrentReaders(t *testing.T) {
 	read := func(check func()) {
 		readers.Go(func() {
 			for {
+				// Checked first: the rounds can all be over before this starts.
+				check()
+
 				select {
 				case <-stop:
 					return
 				default:
-					check()
 				}
 			}
 		})
@@ -402,4 +404,49 @@ func TestLedgerRefusesMisuse(t *testing.T) {
 	l.Begin()
 	requirePanic("opening a second round", l.Begin)
 	l.Commit()
+}
+
+// TestLedgerDeletePrefix drops more keys than a scan reads at once, inside a round and
+// outside one. The round must see them gone at once, the disk only once it is committed,
+// and the neighbours on both sides must stay.
+func TestLedgerDeletePrefix(t *testing.T) {
+	const count = 2*scanChunk + 1
+
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	l := s.Ledger()
+
+	left := func(read func([]byte, func(_, _ []byte) error) error, prefix string) (keys int) {
+		_ = read([]byte(prefix), func(_, _ []byte) error { keys++; return nil })
+		return keys
+	}
+
+	for _, prefix := range []string{"a", "b", "c", "d"} {
+		pairs := make([]KeyValue, count)
+		for i := range pairs {
+			pairs[i] = KeyValue{Key: fmt.Appendf(nil, "%s%05d", prefix, i), Value: []byte{1}}
+		}
+		_ = l.SetBatch(pairs)
+	}
+
+	l.Begin()
+	_ = l.DeletePrefix([]byte("b"))
+	if inRound, onDisk := left(l.IteratePrefix, "b"), left(s.IteratePrefix, "b"); inRound != 0 || onDisk != count {
+		t.Errorf("before the commit: %d keys in the round, %d on disk, want 0 and %d", inRound, onDisk, count)
+	}
+	if value, _ := l.Get([]byte("b00000")); value != nil {
+		t.Error("the round still reads a key it dropped")
+	}
+	l.Commit()
+
+	_ = l.DeletePrefix([]byte("c"))
+
+	for prefix, want := range map[string]int{"a": count, "b": 0, "c": 0, "d": count} {
+		if got := left(s.IteratePrefix, prefix); got != want {
+			t.Errorf("%d keys left under %q, want %d", got, prefix, want)
+		}
+	}
 }

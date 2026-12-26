@@ -3,6 +3,8 @@ package consensus
 import (
 	"strings"
 	"testing"
+
+	"BluePods/internal/genesis"
 )
 
 // TestGasBudget_StopsThePod runs the same call under a budget it exceeds and under
@@ -47,11 +49,12 @@ func TestGasBudget_OutOfBoundsRefused(t *testing.T) {
 	params := DefaultFeeParams()
 	key, owner := newAccount(t)
 	coin, gas := Hash{0xF2}, Hash{0xF3}
+	bls := testRegistrationBLSKey(t, owner)
 
 	calls := map[string]rigTx{
 		"paid call": {key: key, fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, gasCoin: gas[:], mutable: refAt(coin, 1)},
 		"free registration": {key: key, fn: "register_validator", reps: []uint16{0},
-			args: encodeRegisterValidatorArgsBorsh([]byte("127.0.0.1:9000"), nil, nil)},
+			args: encodeRegisterValidatorArgsBorsh([]byte("127.0.0.1:9000"), bls.PublicKeyBytes(), bls.ProveKeyPossession(owner))},
 	}
 
 	for name, call := range calls {
@@ -80,6 +83,34 @@ func TestGasBudget_OutOfBoundsRefused(t *testing.T) {
 				if verdict := rig.commit(t, rig.sign(call)); !verdict.Success {
 					t.Fatalf("max_gas %d is within bounds, got %+v", budget, verdict)
 				}
+			}
+		})
+	}
+}
+
+// TestGasBudget_CallWithoutObjectsPaysForEveryNode sends calls whose references say
+// nothing of who runs them: none at all, or only a domain name. The first runs on every
+// node, holder or not, so it pays its whole budget like any call that does.
+func TestGasBudget_CallWithoutObjectsPaysForEveryNode(t *testing.T) {
+	const funded, budget = 500_000, 2000
+
+	key, owner := newAccount(t)
+	gas := Hash{0xF4}
+
+	for name, mutable := range map[string][]genesis.ObjectRefData{
+		"no reference":  nil,
+		"a domain name": {{Domain: "some.name"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, holds := range []bool{true, false} {
+				rig := newCommitRig(t, holds)
+				rig.fund(gas, owner, funded)
+
+				rig.commit(t, rig.sign(rigTx{key: key, fn: "nothing", gasCoin: gas[:], mutable: mutable, maxGas: budget}))
+				if paid := funded - rigBalance(t, rig, gas); paid != budget*DefaultFeeParams().GasPrice {
+					t.Errorf("holder=%v: paid %d for a budget of %d", holds, paid, budget)
+				}
+				rig.requireConserved(t, funded, gas)
 			}
 		})
 	}

@@ -85,31 +85,22 @@ func (ot *objectTracker) markCommitted(validUntil uint64, txHash Hash) {
 // forgetCommitted drops the processed transactions that could commit until the given
 // epoch. It is only safe once no round of that epoch is left to commit.
 func (ot *objectTracker) forgetCommitted(epoch uint64) {
-	var keys [][]byte
-
-	_ = ot.db.IteratePrefix(committedEpochPrefix(epoch), func(key, _ []byte) error {
-		keys = append(keys, bytes.Clone(key))
-		return nil
-	})
-
-	for _, key := range keys {
-		_ = ot.db.Delete(key)
-	}
+	_ = ot.db.DeletePrefix(committedEpochPrefix(epoch))
 }
 
 // lifetimeRefusal returns why a transaction may not commit at the given round because
-// of its last epoch, or nothing when it may. The epoch is the round's own, never the
+// of its last epoch, or FailNone when it may. The epoch is the round's own, never the
 // one this node believes it is in, so every node answers alike. A date too far ahead is
 // refused too: it is what bounds how long a processed transaction is remembered.
-func (d *DAG) lifetimeRefusal(tx *types.Transaction, commitRound uint64) string {
+func (d *DAG) lifetimeRefusal(tx *types.Transaction, commitRound uint64) FailReason {
 	epoch, validUntil := d.commitEpochForRound(commitRound), tx.ValidUntil()
 
 	switch {
 	case validUntil < epoch:
-		return "expired"
+		return FailExpired
 	case validUntil-epoch > genesis.MaxTxLifetime:
-		return "valid_until_too_far"
+		return FailTooFar
 	default:
-		return ""
+		return FailNone
 	}
 }

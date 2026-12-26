@@ -47,7 +47,7 @@ Why 4 KB? Because almost everything fits. A wallet with metadata is a few hundre
 
 Objects form a forest. Every object hangs off a parent, and following the parent chain upward always ends at a key, because only a `KeyRoot` edge terminates a walk. That terminal key is the object's **controller**, and controlling it means controlling everything beneath it: if you control an object, you control its children, recursively. This is the Sui object-owns-object model, and it is what makes "my objects" a structure rather than a list a client has to keep for itself.
 
-Creation is permissioned, asymmetrically. A `KeyRoot` parent may be any key: the creator pays the deposit, so rooting a new object at someone else's key is a gift, the same consent-free attach a transfer already performs, and one-transaction payments depend on it. An `ObjectParent` is restricted, because without a rule anyone could hang junk inside another controller's subtree: the parent object must be one the sender controls, one created earlier in the same transaction, or one this transaction reaches through a domain reference (the existing shared-access exemption). The check runs at commit, where every node executes it. The rule covers whichever parent a created object declares, though the Rust SDK exposes only the key form, so a pod creates roots and an object becomes nested through a reparent.
+Creation is permissioned, asymmetrically. A `KeyRoot` parent may be any key: the creator pays the deposit, so rooting a new object at someone else's key is a gift, the same consent-free attach a transfer already performs, and one-transaction payments depend on it. An `ObjectParent` is restricted, because without a rule anyone could hang junk inside another controller's subtree: the parent object must be one the transaction does not delete, and one the sender controls, one created earlier in the same transaction, or one this transaction reaches through a domain reference (the existing shared-access exemption). The check runs at commit, where every node executes it. The rule covers whichever parent a created object declares, though the Rust SDK exposes only the key form, so a pod creates roots and an object becomes nested through a reparent.
 
 Resolving control is a walk over global metadata, not a sharded traversal. Every node holds every object's parent reference in the object tracker, exactly as it already holds every object's version, so any node answers "who controls X" from local metadata without the bodies of the ancestors, which live on their own holders. Permission resolution touches metadata; execution touches the body and stays on the holders. The walk is bounded by a depth cap, a denial-of-service guard against an adversarially deep chain rather than a functional limit, and it fails closed: a chain that cannot be resolved to a terminal key confers no control on anyone.
 
@@ -80,7 +80,7 @@ A transaction declares its object dependencies through two lists:
 - **ReadRefs**: objects read but not modified. Their version is checked but not incremented.
 - **MutableRefs**: objects that may be modified. Their version is incremented once the transaction passes the protocol checks.
 
-A transaction may reference up to 40 objects total across both lists. References can use either a 32-byte object ID or a human-readable domain name (see Section 3). Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
+A transaction may reference up to 40 objects total across both lists. Each reference names its object one way, by a 32-byte object ID or by a human-readable domain name (see Section 3), never both, and no ID or name may appear twice across the two lists. A transaction that breaks one of these rules is refused at submission and again at commit, on every node and with no fee. Domain references are resolved at execution time and are exempt from ownership validation on MutableRefs, enabling shared-access patterns.
 
 ---
 
@@ -290,11 +290,15 @@ Because forwarding places a transaction in several validators' pending sets, the
 
 That record does not grow forever, because every transaction has an end. `valid_until` names the last epoch it may commit in, at most 256 epochs ahead. Both bounds are checked against the epoch of the round that commits the transaction, never against the epoch a node believes it is in, so every node gives the same verdict; the round that closes an epoch still belongs to it. Outside its window a transaction has no effect and pays nothing, and its hash is not recorded: charging for it would let anyone who kept a copy charge its sender again and again. When an epoch closes, each node forgets the transactions that could commit until then, in the same write as the round that closes it. From there on their date refuses them. The limit is a protocol constant, long enough for a slow sponsor or an offline signer, and it bounds what a node must remember; a client that is told nothing signs for the next 10 epochs.
 
+The two refusals do not mean the same thing to a wallet. Past its last epoch a transaction is dead: it can never commit again. One whose last epoch is too far ahead is only early, and the same bytes commit once that epoch comes within reach. The difference matters because a client signs from the epoch its node announces, and one node's word is not a proof. A node that announces an epoch far ahead obtains a transaction the network refuses at first, keeps it, and can submit it long after its sender has given up on it. A wallet told that its transaction is early must therefore not sign the same payment again as if the first were void, unless both name the same object version, which lets only one of them through.
+
 ### Attached objects
 
-A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in the order the references list them, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
+A proof that verifies says that a copy is genuine, not that it belongs in the transaction. At commit, every node therefore checks that a transaction carries exactly the replicated objects it names in MutableRefs and ReadRefs: each one once, in reference order with MutableRefs before ReadRefs, at the version they declare, and under its own proof. Which objects are replicated is read from the object tracker, which every node holds for every object, never from the copies. A missing object, an unproven one, one the transaction does not name, or a singleton, which every node reads from its own store, all fail the transaction with no fee and no effect.
 
 The order counts because a pod addresses its inputs by position, while the sender signs the references and not the copies: a free order would let whoever wraps a transaction choose which object it writes. The wrapper being unsigned also decides what a failure costs. Anyone can wrap someone else's transaction badly, so a proof or attachment failure never records the transaction's hash, and the sender can submit the same signed transaction again under an honest wrapper.
+
+Since such a failure is free, it must also be cheap. Checking a signature is the most expensive thing a node does for a refused transaction, while an entry repeated in a wrapper weighs a few bytes. A transaction with malformed references, or a wrapper with more copies or proofs than the transaction has references, is therefore refused before any proof is verified.
 
 ### Attestation epoch validity
 
@@ -442,9 +446,9 @@ Where:
 - **Compute**: proportional to the declared gas budget and the fraction of validators that execute. A transaction that carries only declared operations runs no metered code, so it pays a flat `min_gas × gas_price` instead of its declared budget, and its operations are priced individually below.
 - **Transit**: a flat fee per standard object included in the transaction body (singletons excluded).
 - **Storage**: per created object, a share of the flat 4 KB rate weighted by replication, plus the flat `index_entry_fee` its hierarchy-index entry costs every node.
-- **Operations**: per declared operation. Reparent and delete pay a flat fee, since each grows or shrinks global state by a fixed amount. Register and renew pay `rental_rate × term_epochs`, the rent for the lease. The remaining domain kinds rewrite a leaf that already exists and pay nothing beyond the compute floor.
+- **Operations**: per declared operation. Reparent and delete pay a flat fee, since each grows or shrinks global state by a fixed amount. Register and renew pay `rental_rate × term_epochs`, the rent for the lease. Updating, transferring, and deleting a name pay a flat fee as well: the lease pays for the epochs a name is held, not for the writes made during it, and each of these rewrites a leaf that every node hashes again into the anchored root.
 
-`effective_rep(r)` equals `total_validators` for singletons (r=0) and `r` for standard objects. `replication_ratio` is the fraction of validators that execute the transaction, computed as the union of holders across all mutable objects.
+`effective_rep(r)` equals `total_validators` for singletons (r=0) and `r` for standard objects. `replication_ratio` is the fraction of validators that execute the transaction, computed as the union of holders across all mutable objects. It is 1 when a singleton is among them, when the transaction creates objects, and when it names no mutable object by ID, since nothing then narrows the set of validators. A call with no mutable reference at all is run by every validator. A call that names its mutable objects by domain only pays the same price, but no validator runs it: it commits as a success and changes nothing beyond its fee.
 
 Every term is derivable from the header alone, which is what lets ingress, commit, summary production, and summary validation all reach the same number without consulting state. Operation fees are consequently charged whether or not the operation applies: the fee is fixed at ingress, long before commit decides validity, exactly as a reverted pod call still pays the gas it declared. Rent is read from the declared term, never from the expiry the operation would produce, which is why a term past the cap reverts instead of being clamped.
 
@@ -461,6 +465,9 @@ Every term is derivable from the header alone, which is what lets ingress, commi
 | `index_entry_fee` | 25 | Per created object, for its hierarchy-index entry |
 | `reparent_fee` | 100 | Per declared reparent |
 | `delete_fee` | 100 | Per declared delete |
+| `domain_update_fee` | 100 | Per declared domain update |
+| `domain_transfer_fee` | 100 | Per declared domain transfer |
+| `domain_delete_fee` | 100 | Per declared domain delete |
 | `rental_rate` | 100 | Per epoch of a domain lease |
 | `max_term_epochs` | 256 | Cap on how far past the current epoch a lease may run |
 | `grace_epochs` | 8 | Window past expiry in which only the owner may renew |
@@ -473,7 +480,7 @@ A fee has two parts that are accounted differently. The consumed part (compute, 
 
 | Destination | Share of consumed fee | Timing |
 |---|---|---|
-| Epoch rewards | 100% | Accumulated and distributed at epoch boundary |
+| Epoch rewards | 100% | Accumulated over the epoch, distributed one epoch after it closes |
 
 One hundred percent of consumed fees go to validators. There is no scarcity burn. The native token is utility-first and stability-oriented (Section 10), and a burn creates appreciation pressure that works against that goal; the token is left mildly inflationary instead. The earlier 70/30 split (and the off-chain aggregation design's 70/30) is superseded.
 
@@ -509,7 +516,7 @@ Gas coin modifications are **implicit protocol operations**: they change the bal
 
 A zero-balance new user cannot make a first transaction, because every value-bearing transaction needs a funded gas coin owned by the payer. The fix is native sponsored transactions, done the protocol-level way (a fee payer baked into the transaction) rather than layered on top in a separate account-abstraction contract.
 
-A sponsored transaction carries a `fee_payer` (the sponsor's public key) and a `sponsor_signature`. The sender and the sponsor sign the same canonical body hash, which covers everything except the two signature fields, so neither field can be swapped after the other signs. At commit, the protocol verifies the sponsor signature against `fee_payer` and requires the gas coin to be owned by `fee_payer` instead of the sender. The sponsor's exposure is bounded: it signs only what it agrees to pay, the chain cannot overdraw its coin, and `valid_until`, which every transaction carries (Section 7), kills a stale sponsorship. The honest caveat is that a sponsored transaction that fails on a version conflict still charges the sponsor's gas, and a holder of the signed artifact can submit it at an inconvenient moment within the window; the sponsor prices this and bounds it with `valid_until`.
+A sponsored transaction carries a `fee_payer` (the sponsor's public key) and a `sponsor_signature`. The sender and the sponsor sign the same canonical body hash, which covers everything except the two signature fields, so neither field can be swapped after the other signs. At commit, the protocol verifies the sponsor signature against `fee_payer` and requires the gas coin to be owned by `fee_payer` instead of the sender. The sponsor's exposure is bounded: it signs only what it agrees to pay, the chain cannot overdraw its coin, and `valid_until`, which every transaction carries (Section 7), kills a stale sponsorship. The honest caveat is that a holder of the signed artifact can submit it at an inconvenient moment within the window, and the sponsor pays for it even when the pod call fails; the sponsor prices this and bounds it with `valid_until`. A transaction refused on a version conflict charges nobody.
 
 ---
 
@@ -527,15 +534,15 @@ The genesis epoch is the exception: it holds no frozen snapshot. Its set is stil
 
 At each epoch boundary, the protocol executes the following steps in order:
 
-1. **Issuance and reward distribution**: the thermostat (when enabled) adjusts the per-epoch issuance rate and mints into the reward pool, then the pool (accumulated consumed fees plus issuance) is distributed to validators by `effective_stake x liveness`. Distribution runs before removals so an outgoing validator still receives its share.
+1. **Issuance and reward distribution**: the epoch that closed one boundary earlier is settled. The thermostat (when enabled) adjusts the per-epoch issuance rate and mints into that epoch's reward pool, then the pool (accumulated consumed fees plus issuance) is distributed to validators by `effective_stake x liveness`. Distribution runs before removals so an outgoing validator still receives its share.
 2. **Removal application**: pending validator removals are applied, subject to churn limiting.
 3. **Validator set snapshot**: the current set is frozen as `epochHolders` for the new epoch.
-4. **Counter reset**: epoch fees, round production counters, and pending additions are cleared.
+4. **Counter reset**: pending additions are cleared, along with the fees and round production counters of the epoch just settled.
 5. **Epoch increment**: the epoch counter advances.
 
 ### Registration and deregistration
 
-Validators join by submitting a `register_validator` transaction containing their Ed25519 public key, QUIC address, BLS public key (48 bytes), and a proof of possession of that BLS key (96 bytes). The proof is a BLS signature over the Ed25519 public key followed by the BLS public key, made under the proof-of-possession domain tag of the ciphersuite, which is distinct from the tag attestation signatures use so neither can be replayed as the other. It is verified in the commit path on every node: a registration claiming a BLS key without a valid proof fails there and joins nothing (Section 12). A validator publishes only a QUIC address; there is no on-chain HTTP address. They are added to the active set and tracked in the epoch's additions for churn limiting.
+Validators join by submitting a `register_validator` transaction containing their Ed25519 public key, QUIC address, BLS public key (48 bytes), and a proof of possession of that BLS key (96 bytes). The proof is a BLS signature over the Ed25519 public key followed by the BLS public key, made under the proof-of-possession domain tag of the ciphersuite, which is distinct from the tag attestation signatures use so neither can be replayed as the other. It is verified in the commit path on every node: a registration without a key, or claiming one without a valid proof, fails there and joins nothing (Section 12). A validator publishes only a QUIC address, of at most 260 bytes; there is no on-chain HTTP address. A registration whose address is empty or longer fails the same way. That verdict rests on the length alone, so that no two versions of the software can disagree on it. They are added to the active set and tracked in the epoch's additions for churn limiting.
 
 `register_validator` and `deregister_validator` are the one narrow exception to the rule that every value-bearing transaction needs a funded gas coin. They move no value and carry zero quorum weight until the validator bonds, and a node joining at genesis holds no coin yet, so requiring gas would be a chicken-and-egg. They are still authenticated (signed by the sender, verified at commit). The exemption is revisited once bonding lands: a registrant that must bond already needs a funded coin.
 
@@ -564,7 +571,7 @@ Most of the supply on an adopted cloud is user working capital, not validator st
 
 ### Reward distribution
 
-At each epoch boundary, the reward pool (accumulated consumed fees plus any issuance) is distributed to validators by a weighted formula:
+Each epoch's reward pool (its accumulated consumed fees plus any issuance) is distributed to validators by a weighted formula, one full epoch after that epoch closes. Vertices of rounds around a boundary are committed in different batches on different nodes, so the wait is what guarantees that every node settles the same fees and the same liveness. The formula is:
 
 ```
 weight_i = effective_stake_i × liveness_i
@@ -605,7 +612,7 @@ The supply invariant the protocol holds is:
 sum(coin balances) + total_bonded + sum(locked storage deposits) + fees_in_flight == total_supply
 ```
 
-`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the epoch's accumulated consumed fees not yet credited to validators; it is zero immediately after an epoch boundary, so the invariant is asserted as exact equality at the boundary. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
+`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the consumed fees not yet credited to validators: those of the current epoch, and those of the epoch before it until they are settled (see Reward distribution). It is therefore not zero after an epoch boundary, and it does not need to be: counted this way, the equality is exact after every committed round. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
 
 ---
 
@@ -655,15 +662,17 @@ New validators synchronize through state snapshots:
 1. The new validator buffers incoming vertices for a configurable period (default 12 seconds).
 2. It requests a snapshot from the bootstrap node, containing: all locally stored objects, the current validator set with addresses and BLS keys, the object tracker with each entry's parent reference, the domain registry with each name's owner and expiry, the frozen holder snapshots, the hashes of the transactions already processed, and the last 100 rounds of committed vertices.
 3. The snapshot is compressed with zstd and verified via a BLAKE3 checksum over canonically sorted data.
-4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the state it rebuilt is attested.
+4. The new validator applies the snapshot atomically, rebuilds the index, replays buffered vertices, and goes live only once the index it rebuilt is attested.
 
 Snapshots are created every 10 seconds. A 2-second delay after genesis prevents premature snapshot creation before the network has bootstrapped.
 
 **Nothing Merkle-shaped travels on the wire.** All four trees are derived from raw mappings the snapshot already carries, so the joining node rebuilds them locally and computes the root itself. Each replayed batch keeps them current, so at the tip its root matches the live attested one.
 
-**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a non-genesis join must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds the checkpointed epoch's validator tree from the holder snapshot it just imported and requires its root to equal the pinned one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails. The node does not go live on unverified state.
+**A snapshot never supplies both the state and its judge.** That is the failure the join gate exists to catch, and it is why a non-genesis join must pin a checkpoint out of band: an epoch and that epoch's validator-set root, which every node publishes whenever it freezes a validator tree. The joiner rebuilds the checkpointed epoch's validator tree from the holder snapshot it just imported and requires its root to equal the pinned one, so a source that invented a committee to bless its own snapshot is refused. Only then does that authenticated committee weigh anything: the node goes live only once a stake quorum of it, each signature verified over the header identity, attests the root the node computed for itself, at or beyond the frontier its rebuilt state describes. If no quorum forms, the join fails.
 
-The residual trust is stated rather than assumed. It is the same weak subjectivity a light client lives with (Section 5), narrowed here to what a joiner can actually recompute: the validator-set hash, not the index root, since a snapshot pinned at the source's last committed round carries no versioned history to recompute a past frontier's root from. An operator who wants none of this can pass an explicit `--insecure-bootstrap` and take the bootstrap's word for both the state and the authority over it; it is a deliberate, loudly logged choice, never a default. Freshness is not closed either: every link verifies authenticity, none verifies recency, so a source able to eclipse a joiner can serve a genuine but old snapshot with its genuine attestations.
+**The attested root covers less than the snapshot carries.** It covers the domain registry, the parent edge of every object, and the epoch's validators with their capped stakes, keys, and status: a source that alters any of these is refused. It does not cover the content of the objects, their versions, replication factors, or storage deposits, the network addresses of the validators, the supply counters, the issuance rate, or the epoch settlement accumulators. The checksum does not close the gap, because the source computes it: it detects corruption, not a lie. For everything the root leaves out, a joining node takes its source's word, checkpoint or not. A dishonest source can hand it a false balance that every check accepts, after which the node judges the transactions touching that object differently from the rest of the network. Closing this is an open problem (Section 14).
+
+For what the root does cover, the residual trust is stated rather than assumed. It is the same weak subjectivity a light client lives with (Section 5), narrowed here to what a joiner can actually recompute: the validator-set hash, not the index root, since a snapshot pinned at the source's last committed round carries no versioned history to recompute a past frontier's root from. An operator who wants none of this can pass an explicit `--insecure-bootstrap` and take the bootstrap's word for both the state and the authority over it; it is a deliberate, loudly logged choice, never a default. Freshness is not closed either: every link verifies authenticity, none verifies recency, so a source able to eclipse a joiner can serve a genuine but old snapshot with its genuine attestations.
 
 A restart is not a join. A node that already owns the committed history in its data directory, because it originated it or proved it before going live, is its own witness: it boots from local state and catches up through gossip with every vertex fully validated, pinning nothing. That state is always the one a complete round left, whatever moment the node was killed at, because everything a round changes reaches the disk in a single write. A node whose disk fails stops instead of running on a memory its disk no longer matches. Only the adopted-state marker settles this, never the mere presence of committed state, since a join the gate refused leaves committed state behind too and resuming that would hand a rejected snapshot the acceptance it was denied. Routing a restart through the join gate would also be unsatisfiable: after a full-cluster outage the first node back can never see a live quorum, because there is none.
 
@@ -754,6 +763,8 @@ These are the problems I know about and have not solved yet:
 **Fraud proofs for incorrect execution.** Multiple holders execute the same transaction and should produce identical results for shared objects. A mechanism to detect and penalize incorrect execution, where a holder produces a different state than its peers, is not yet defined. Potential approaches include periodic cross-holder verification or challenge-based fraud proofs.
 
 **Storage challenge system.** Holders can be challenged to prove they still store the objects they are responsible for. The exact proof format, challenge frequency, and spam prevention for challenges remain to be specified.
+
+**Proving the whole snapshot.** The attested root covers how objects are arranged, not what they contain (Section 11), so a joining node still trusts its source for contents, versions, and protocol counters. What every node knows can go under the root. The content of a replicated object cannot, since only its holders have it: its proof has to come from a quorum of those holders.
 
 **Contended-object collection.** Client-side collection over several round-trips widens the version-race window compared to the old in-node collection, so on a hot, contended object a client can lose repeatedly. The daemon retries with bounded randomized backoff and a validator-set resync, then surfaces a typed error. Genuinely hot objects need an application-level batching or sequencing pattern, which remains an open problem.
 

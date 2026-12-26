@@ -556,23 +556,27 @@ func (d *DAG) collectRoundProofs(hashes []Hash) []*types.AttestedTransaction {
 				continue
 			}
 
-			// Mirror executeTx exactly: an ATX with a nil transaction returns
-			// before the proof check, and an ATX with no proofs skips it, so
-			// neither is part of the batch. Keeping these predicates identical
-			// keeps the verdict cursor aligned with the apply loop.
-			if atx.Transaction(nil) == nil {
-				continue
+			if reachesProofCheck(atx) {
+				atxs = append(atxs, atx)
 			}
-
-			if atx.ProofsLength() == 0 {
-				continue
-			}
-
-			atxs = append(atxs, atx)
 		}
 	}
 
 	return atxs
+}
+
+// reachesProofCheck reports whether executeTx gets as far as consuming a proof verdict
+// for atx. It mirrors executeTx exactly: a missing transaction, a refused shape and an
+// overfull wrapper all return before the proof check, and an ATX with no proofs skips
+// it. Keeping the predicates identical keeps the verdict cursor aligned with the apply
+// loop.
+func reachesProofCheck(atx *types.AttestedTransaction) bool {
+	tx := atx.Transaction(nil)
+	if tx == nil || atx.ProofsLength() == 0 {
+		return false
+	}
+
+	return validation.ValidateShape(tx) == nil && validation.ValidateWrapper(atx) == nil
 }
 
 // processTransactions handles committed transactions from a vertex. h is the
@@ -628,7 +632,36 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	funcName := string(tx.FunctionName())
 	logger.Debug("processing tx", "func", funcName)
 
-	// Verify BLS quorum proofs first (skip genesis/singletons/creates_objects with
+	// Shape gate: the rules every transaction must satisfy are re-checked here, on
+	// every node, through the very functions client ingress runs. Ingress binds
+	// polite clients only — a byzantine producer includes what it likes, and a forged
+	// submission arrives wrapped in an ATX — so the rules have to hold where every
+	// node agrees or they hold nowhere. It runs per transaction and never at vertex
+	// level: producers include gossiped transactions without validating them, so
+	// rejecting a whole vertex over one malformed body would hand any client a
+	// lever to get honest vertices dropped.
+	//
+	// Nothing is charged. No honest node would have accepted this shape, so it
+	// buys neither block space nor a version bump, and the sender's coin is not
+	// touched. That is also why the gate comes first: a refusal costs its author
+	// nothing, so it must not cost every node a round of signature checks.
+	if err := validation.ValidateShape(tx); err != nil {
+		logger.Warn("tx shape rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailOps)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
+		return FeeSplit{}
+	}
+
+	// The wrapper is not signed, so an overfull one is refused like a bad proof:
+	// free of charge, and without recording the hash.
+	if err := validation.ValidateWrapper(atx); err != nil {
+		logger.Warn("tx wrapper rejected", "func", funcName, "error", err)
+		d.emitTransaction(tx, false, FailAuth)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
+		return FeeSplit{}
+	}
+
+	// Verify BLS quorum proofs (skip genesis/singletons/creates_objects with
 	// no proofs). This runs before the commit-once guard on purpose: a proof or
 	// epoch failure depends on the attested-transaction wrapper (its proofs and
 	// attestation epoch), not on the inner transaction, so a client that recollects
@@ -659,34 +692,13 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return FeeSplit{}
 	}
 
-	// Shape gate: the rules a declared-operation transaction must satisfy are
-	// re-checked here, on every node, through the very function client ingress
-	// runs. Ingress binds polite clients only — a byzantine producer includes
-	// what it likes, and a forged submission arrives wrapped in an ATX — so the
-	// exclusivity clauses and the operation bound have to hold where every node
-	// agrees or they hold nowhere. It runs per transaction and never at vertex
-	// level: producers include gossiped transactions without validating them, so
-	// rejecting a whole vertex over one malformed body would hand any client a
-	// lever to get honest vertices dropped.
-	//
-	// Nothing is charged. No honest node would have accepted this shape, so it
-	// buys neither block space nor a version bump, and the sender's coin is not
-	// touched. The gate sits after the proof verdict so the round's batch cursor
-	// stays aligned, and before every state touch below.
-	if err := validation.ValidateShape(tx); err != nil {
-		logger.Warn("tx shape rejected", "func", funcName, "error", err)
-		d.emitTransaction(tx, false, FailOps)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, "malformed_shape")
-		return FeeSplit{}
-	}
-
 	// Lifetime: a transaction names the last epoch it may commit in. Outside its
 	// window it has no effect and costs nothing. Its hash is not recorded either, so
 	// charging for it would let anyone who kept a copy charge for it again and again.
-	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != "" {
+	if refusal := d.lifetimeRefusal(tx, commitRound); refusal != FailNone {
 		logger.Warn("tx outside its lifetime", "func", funcName, "reason", refusal)
-		d.emitTransaction(tx, false, FailExpired)
-		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
+		d.emitTransaction(tx, false, refusal)
+		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal.String())
 		return FeeSplit{}
 	}
 
@@ -896,8 +908,14 @@ func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 
 // unusedStorage returns the part of a withheld storage deposit that no object
 // locked: a transaction pays for every object it declares, and its pod may create
-// fewer. The tracker holds each created object's deposit, on every node.
+// fewer. The tracker holds each created object's deposit, on every node. A free
+// transaction withholds nothing, so its declared creations, whose number only the size
+// of the transaction bounds, are not looked up.
 func (d *DAG) unusedStorage(tx *types.Transaction, txHash Hash, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+
 	var locked uint64
 	for i := 0; i < tx.CreatedObjectsReplicationLength(); i++ {
 		locked = safeAdd(locked, d.tracker.getFees(types.CreatedObjectID(txHash, uint32(i))))
@@ -1458,11 +1476,13 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // Network addresses are parsed from tx.Args.
 //
 // It returns the reason the whole transaction must be failed for: args that are
-// not a registration's (the pod could not read them either, and a validator
-// nobody can reach would still be elected to hold objects), or a BLS public key
-// the sender does not prove possession of (verifiedRegistrationBLSKey). Every
-// other outcome, including "this is not a registration at all", returns an empty
-// reason and leaves the transaction's fate to the rest of the commit path.
+// not a registration's, or an address that is empty or too long (a validator
+// nobody can reach would still be elected to hold objects), or no BLS public key
+// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// the address is judged: how an address parses depends on the version of the
+// library, and every node must reach the same verdict. Every other outcome,
+// including "this is not a registration at all", returns an empty reason and leaves
+// the transaction's fate to the rest of the commit path.
 func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
@@ -1478,7 +1498,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
 	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-	if !wellFormed {
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
 		return reasonMalformedArgs
 	}
 
@@ -1940,7 +1960,10 @@ func txCommitHash(tx *types.Transaction) (Hash, bool) {
 	return hash, true
 }
 
-// emitTransaction sends a committed transaction to the output channel.
+// emitTransaction sends a committed transaction to the output channel. It runs
+// under commitMu and waits when the channel is full, so whoever reads the channel
+// must never take that lock: everything a reader needs travels with the
+// transaction.
 func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailReason) {
 	var txHash Hash
 	if hashBytes := tx.HashBytes(); len(hashBytes) == 32 {
@@ -1954,6 +1977,7 @@ func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailRe
 
 	committed := CommittedTx{
 		Hash:     txHash,
+		Round:    d.lastCommitted,
 		Success:  success,
 		Reason:   reason,
 		Function: string(tx.FunctionName()),

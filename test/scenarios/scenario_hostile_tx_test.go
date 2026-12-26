@@ -26,8 +26,8 @@ const (
 
 // TestScenarioHostileTransactions submits transactions an attacker would write to
 // a real cluster: registrations whose args lie about their own length, transactions
-// naming objects their sender does not own, and wrappers carrying objects nobody
-// attested. No node may stop, every node must reach the same verdict, and the owner
+// naming objects their sender does not own, wrappers carrying objects nobody
+// attested, and one coin named twice. No node may stop, every node must reach the same verdict, and the owner
 // of a named object must still be able to use it afterwards. The teardown invariants
 // then check that every node ended in the same state.
 func TestScenarioHostileTransactions(t *testing.T) {
@@ -62,10 +62,15 @@ func TestScenarioHostileTransactions(t *testing.T) {
 	t.Run("deletion_stands_only_if_the_call_succeeds", func(t *testing.T) {
 		testDeletionBesideACall(t, c, cli, node0)
 	})
+
+	t.Run("naming_one_coin_twice_creates_no_money", func(t *testing.T) {
+		testDoubledReferenceIsRefused(t, c, cli, node0)
+	})
 }
 
 // testLyingRegistrationArgs submits free registrations whose length prefixes
-// announce more bytes than a u32 offset can address, one field further each time.
+// announce more bytes than a u32 offset can address, one field further each time,
+// then two that are whole but name no usable address.
 // Every node decodes them at commit, so every node must survive them, refuse them
 // without admitting a validator that would be elected to hold objects, and commit an
 // ordinary payment next.
@@ -80,6 +85,8 @@ func testLyingRegistrationArgs(t *testing.T, c *harness.Cluster, cli *client.Cli
 		{0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF},
 		{0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0xFF, 0xFF, 0xFF},
 		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF0, 0xFF, 0xFF, 0xFF},
+		make([]byte, 12),                                                               // whole, with no address and no key
+		genesis.EncodeRegisterValidatorArgs(make([]byte, 1<<16), nil, nil, [32]byte{}), // an address no record can hold
 	} {
 		hash := submitHostile(t, c.Node(i%hostileScenarioSize), hostileTx{key: attacker, pod: cli.SystemPod(),
 			fn: "register_validator", args: args, reps: []uint16{0}})

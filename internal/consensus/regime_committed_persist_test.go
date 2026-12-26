@@ -88,7 +88,7 @@ func TestRestartRefreezesFullCommitteePastBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen storage: %v", err)
 	}
-	defer db2.Close()
+	t.Cleanup(func() { db2.Close() })
 
 	restored := restoreLiveSet(LoadLiveValidators(db2))
 	if restored == nil || restored.Len() != len(vals) {

@@ -45,10 +45,13 @@ func (x *txStatusIndex) markPending(hash [32]byte, round uint64) {
 	x.entries[hash] = txStatusEntry{state: network.TxStatePending, round: round}
 }
 
-// markCommitted records a transaction's final outcome from the committed stream.
+// markCommitted records a transaction's outcome from the committed stream. Once it is
+// finalized nothing changes it: the same hash comes back refused when someone sends the
+// transaction again past its last epoch, or a copy with a damaged signature. A failure
+// can still give way, since such a copy may commit before the genuine one.
 // If a pending entry already exists its round is preserved, so pruning is
 // anchored to submission time rather than commit time.
-func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx, round uint64) {
+func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx) {
 	state := network.TxStateFinalized
 	if !tx.Success {
 		state = network.TxStateFailed
@@ -58,11 +61,14 @@ func (x *txStatusIndex) markCommitted(tx consensus.CommittedTx, round uint64) {
 	defer x.mu.Unlock()
 
 	existing, ok := x.entries[[32]byte(tx.Hash)]
+	if ok && existing.state == network.TxStateFinalized {
+		return
+	}
 
-	entry := txStatusEntry{state: state, reason: uint8(tx.Reason), round: round}
+	entry := txStatusEntry{state: state, reason: uint8(tx.Reason), round: tx.Round}
 	// Preserve the original round from markPending if present, so pruning uses
 	// the submission round rather than the (slightly later) commit round.
-	if ok && existing.round < round {
+	if ok && existing.round < tx.Round {
 		entry.round = existing.round
 	}
 
