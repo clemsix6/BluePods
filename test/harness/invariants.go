@@ -23,8 +23,8 @@ const (
 )
 
 // CheckInvariants runs the cardinal checks over all alive nodes: schema drift,
-// zero rollback, convergence, held objects, supply conservation, frozen
-// validator sets, and liveness. It is registered by NewCluster in t.Cleanup
+// zero rollback, one vertex per round, convergence, held objects, supply
+// conservation, frozen validator sets, and liveness. It is registered by NewCluster in t.Cleanup
 // (running BEFORE node teardown) unless WithoutInvariants was given.
 //
 // Every check returns an error instead of failing the test itself, so one
@@ -35,7 +35,7 @@ const (
 func (c *Cluster) CheckInvariants(t *testing.T) {
 	t.Helper()
 
-	violations := []error{checkSchemaDrift(c.Nodes()), checkRollback(c.Nodes())}
+	violations := []error{checkSchemaDrift(c.Nodes()), checkRollback(c.Nodes()), checkOneVertexPerRound(c.Nodes())}
 
 	fps, err := c.checkConvergence()
 	violations = append(violations, err,
