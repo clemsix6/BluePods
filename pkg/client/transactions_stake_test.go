@@ -125,7 +125,7 @@ func TestRegisterValidatorTxProvesBLSKeyPossession(t *testing.T) {
 	}
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
-	_, gotKey, gotPoP := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
+	_, gotKey, gotPoP, _ := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
 
 	if string(gotKey) != string(blsPubkey) {
 		t.Fatalf("claimed key = %x, want %x", gotKey, blsPubkey)

@@ -64,7 +64,7 @@ func TestExecuteTx_ReplicatedDeletionAccountsUniformly(t *testing.T) {
 		coinStore.SetObject(buildTestCoinObject(gasCoinID, initialBal, owner, 0))
 
 		// Every node's tracker records the replicated object's storage deposit.
-		dag.tracker.trackObject(objID, 0, replication, deposit, 0, Hash{})
+		dag.tracker.trackObject(objID, 0, replication, deposit, keyRootKind, owner)
 
 		atxBytes := buildDeletionATX(owner, gasCoinID, 500, objID, replication, owner)
 		atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
@@ -310,8 +310,11 @@ func buildDeletionATX(sender, gasCoin Hash, maxGas uint64, delID Hash, delRep ui
 	builder.PrependUOffsetT(objOff)
 	objVec := builder.EndVector(1)
 
-	types.AttestedTransactionStartProofsVector(builder, 0)
-	prfVec := builder.EndVector(0)
+	proofOff := buildProof(builder, delID, nil)
+
+	types.AttestedTransactionStartProofsVector(builder, 1)
+	builder.PrependUOffsetT(proofOff)
+	prfVec := builder.EndVector(1)
 
 	types.AttestedTransactionStart(builder)
 	types.AttestedTransactionAddTransaction(builder, txOff)
