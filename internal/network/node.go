@@ -66,8 +66,8 @@ type Node struct {
 	transport *quic.Transport // transport is the shared QUIC transport (single UDP socket)
 	listener  *quic.Listener  // listener is the QUIC listener
 
-	peers   map[string]*Peer // peers maps public key hex to peer
-	peersMu sync.RWMutex     // peersMu protects peers map
+	peers   map[string][]*Peer // peers maps public key hex to the live connections with that peer, oldest first
+	peersMu sync.RWMutex       // peersMu protects peers map
 
 	knownAddrs   map[string]string // knownAddrs maps public key hex to address (for reconnection)
 	knownAddrsMu sync.RWMutex      // knownAddrsMu protects knownAddrs map
@@ -168,7 +168,7 @@ func NewNode(cfg Config) (*Node, error) {
 		tlsConfig:      tlsConfig,
 		quicConfig:     quicConfig,
 		transport:      transport,
-		peers:          make(map[string]*Peer),
+		peers:          make(map[string][]*Peer),
 		knownAddrs:     make(map[string]string),
 		reconnectDelay: reconnectDelay,
 		dedup:          NewDedup(),
@@ -228,7 +228,7 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 
-	peer, err := n.setupPeer(conn, addr)
+	peer, err := n.setupPeer(conn, addr, true)
 	if err != nil {
 		conn.CloseWithError(1, "setup failed")
 		return nil, err
@@ -237,9 +237,9 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 	return peer, nil
 }
 
-// Broadcast sends a message to all connected peers.
-func (n *Node) Broadcast(data []byte) error {
-	return n.fanOut(n.snapshotPeers(), data)
+// Broadcast sends a message to all connected peers, without waiting for any of them.
+func (n *Node) Broadcast(data []byte) {
+	n.fanOut(n.snapshotPeers(), data)
 }
 
 // snapshotPeers returns the currently connected peers.
@@ -248,61 +248,38 @@ func (n *Node) snapshotPeers() []*Peer {
 	defer n.peersMu.RUnlock()
 
 	peers := make([]*Peer, 0, len(n.peers))
-	for _, p := range n.peers {
-		peers = append(peers, p)
+	for _, links := range n.peers {
+		peers = append(peers, currentLink(links))
 	}
 
 	return peers
 }
 
-// fanOut sends data to every peer concurrently and returns the last error, or
-// nil when every send succeeded.
+// fanOut starts sending data to every peer and returns without waiting for any of them.
+// The caller must not change data afterwards.
 //
-// Concurrently, because Send is bounded per peer and a serial fan-out adds those
-// bounds up: with several peers not keeping up, the caller pays the timeout once
-// per peer. That sum is what the per-peer bound exists to prevent, and it lands
-// on the client's own request goroutine — handleSubmitTx gossips the transaction
-// inline — where it overran the client's deadline while every individual send was
-// well inside its own. The peers are independent and Send serialises per peer, so
-// there is nothing to order here: the cost is the slowest peer, not their total.
-func (n *Node) fanOut(peers []*Peer, data []byte) error {
-	var mu sync.Mutex
-	var lastErr error
-
-	var wg sync.WaitGroup
+// Waiting would let any peer set the pace of this node. A peer decides alone how many
+// streams it accepts, and one that accepts none makes a send last until its timeout. The
+// callers are the loop that produces vertices, the relay of what other peers send, and
+// the requests of clients: all of them would run at the speed of the worst peer.
+func (n *Node) fanOut(peers []*Peer, data []byte) {
 	for _, p := range peers {
-		wg.Add(1)
-
-		go func(p *Peer) {
-			defer wg.Done()
-
-			if err := p.Send(data); err != nil {
-				logger.Debug("send failed", "peer", p.address, "error", err)
-
-				mu.Lock()
-				lastErr = err
-				mu.Unlock()
-			}
-		}(p)
+		p.sendLater(data)
 	}
-	wg.Wait()
-
-	return lastErr
 }
 
-// Gossip sends data to a random subset of connected peers.
-// If fanout >= peer count, sends to all peers (same as Broadcast).
+// Gossip starts sending data to a random subset of connected peers, all of them when
+// fanout covers them, and returns without waiting. The error is always nil: a peer that
+// cannot be reached is not one for the caller.
 func (n *Node) Gossip(data []byte, fanout int) error {
 	peers := n.snapshotPeers()
-	if len(peers) == 0 {
-		return nil // No peers to send to
-	}
-
 	selected := selectRandomPeers(peers, fanout)
 
 	logger.Debug("gossip sending", "totalPeers", len(peers), "selected", len(selected), "fanout", fanout)
 
-	return n.fanOut(selected, data)
+	n.fanOut(selected, data)
+
+	return nil
 }
 
 // selectRandomPeers returns up to n random peers from the slice.
@@ -328,8 +305,8 @@ func (n *Node) Peers() []*Peer {
 	defer n.peersMu.RUnlock()
 
 	peers := make([]*Peer, 0, len(n.peers))
-	for _, p := range n.peers {
-		peers = append(peers, p)
+	for _, links := range n.peers {
+		peers = append(peers, currentLink(links))
 	}
 
 	return peers
@@ -342,7 +319,7 @@ func (n *Node) GetPeer(pubkey ed25519.PublicKey) *Peer {
 	n.peersMu.RLock()
 	defer n.peersMu.RUnlock()
 
-	return n.peers[keyHex]
+	return currentLink(n.peers[keyHex])
 }
 
 // OnConnect sets the handler called when a peer connects.
@@ -417,10 +394,12 @@ func (n *Node) Close() error {
 	}
 
 	n.peersMu.Lock()
-	for _, p := range n.peers {
-		p.Close()
+	for _, links := range n.peers {
+		for _, p := range links {
+			p.Close()
+		}
 	}
-	n.peers = make(map[string]*Peer)
+	n.peers = make(map[string][]*Peer)
 	n.peersMu.Unlock()
 
 	if n.transport != nil {
@@ -458,7 +437,7 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 		return
 	}
 
-	peer, err := n.setupPeer(conn, conn.RemoteAddr().String())
+	peer, err := n.setupPeer(conn, conn.RemoteAddr().String(), false)
 	if err != nil {
 		conn.CloseWithError(1, "setup failed")
 		return
@@ -467,8 +446,9 @@ func (n *Node) handleIncoming(conn *quic.Conn) {
 	n.callOnConnect(peer)
 }
 
-// setupPeer creates a Peer from a QUIC connection.
-func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
+// setupPeer creates a Peer from a QUIC connection. dialed says whether this node opened
+// it.
+func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, error) {
 	tlsState := conn.ConnectionState().TLS
 
 	pubKey, err := extractPublicKey(tlsState)
@@ -482,17 +462,15 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
 		publicKey: pubKey,
 		address:   addr,
 		conn:      conn,
+		dialed:    dialed,
 		node:      n,
 		sendSlot:  make(chan struct{}, 1),
 	}
 
-	n.peersMu.Lock()
-	n.peers[keyHex] = peer
-	peerCount := len(n.peers)
-	n.peersMu.Unlock()
-
-	logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
-	events.PeerConnected(keyHex)
+	if found, peerCount := n.addLink(keyHex, peer); found {
+		logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
+		events.PeerConnected(keyHex)
+	}
 
 	n.knownAddrsMu.Lock()
 	n.knownAddrs[keyHex] = addr
@@ -507,14 +485,15 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string) (*Peer, error) {
 	return peer, nil
 }
 
-// handlePeerDisconnect handles a peer disconnection.
+// handlePeerDisconnect handles the end of a connection with a peer. The peer itself is
+// gone, and to be found again, only when no other connection links it to this node.
 func (n *Node) handlePeerDisconnect(p *Peer) {
 	keyHex := hex.EncodeToString(p.publicKey)
 
-	n.peersMu.Lock()
-	delete(n.peers, keyHex)
-	peerCount := len(n.peers)
-	n.peersMu.Unlock()
+	gone, peerCount := n.removeLink(keyHex, p)
+	if !gone {
+		return
+	}
 
 	logger.Info("peer disconnected", "pubkey", keyHex[:16], "remaining", peerCount)
 	events.PeerDisconnected(keyHex)

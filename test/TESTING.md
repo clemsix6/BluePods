@@ -19,6 +19,9 @@ mechanisms; this document covers the scenario corpus only.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
   the artifact is missing.
+  Git does not track that artifact, so it survives a change of branch: rebuild
+  it whenever `pods/` differs between the two, or ordinary transactions revert
+  for no visible reason.
 - The node binary itself needs no manual build: the first `harness.NewCluster`
   call in a test binary compiles `cmd/node` and every later cluster in the
   same run reuses that binary.
@@ -67,6 +70,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
@@ -362,9 +366,19 @@ all such a transaction does, so it is failed whole, before any state is touched
 and without joining the validator set: an unproven key admitted into the
 attestation aggregate is forgeable by whoever chose it.
 
+`proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
+more copies or proofs than the transaction has references, or attached objects that
+are not exactly the replicated objects the transaction names, in reference order,
+each under its own proof. The sender does not sign the
+wrapper, so nothing is charged and the hash is not recorded: the same transaction
+can commit later under an honest wrapper, and a journal then holds two
+`tx.committed` events for it.
+
 `malformed_shape` is the verdict on a transaction whose shape no node may
 carry: declared operations alongside a pod call or alongside
-`created_objects_replication`, or an operation list past its bound. Client
+`created_objects_replication`, an operation list past its bound, or references
+that are too many, malformed, repeated, or that give both an ID and a domain name.
+It is reached before any signature is checked. Client
 ingress refuses the same shape through the same gate, so a transaction reaching
 commit with it was never offered to an honest node: it is rejected before fee
 deduction and its sender is charged nothing.
@@ -379,8 +393,8 @@ same way at both ingress seams (a client submission and a gossiped body this
 node did not itself receive from a client): `invalid_submission` for a
 structural failure (an unparseable body, a missing nested transaction, a
 malformed hash) and `malformed_shape` for the same shape-gate refusal
-`tx.committed`'s `malformed_shape` names above, caught before the body ever
-reaches consensus.
+`tx.committed`'s `malformed_shape` names above, or for a wrapper with more copies or
+proofs than references, caught before the body ever reaches consensus.
 
 `node.resumed` marks a start that booted from the committed state already in
 its data directory instead of taking state from a peer: no snapshot was
@@ -389,11 +403,16 @@ foreign. It is emitted just before `node.ready`, and never together with
 `sync.completed` in the same journal segment — a start does one or the other.
 
 `node.stopping`'s `reason` attribute is a signal name (`interrupt`,
-`terminated`) or `sync_unverified`: a joining node aborted rather than go live
-on a snapshot no stake quorum of its checkpointed validator set attested (a
-wrong or stale `--trust-checkpoint`, a tampered snapshot, or a network too
-silent to attest anything within the wait). Such a node never emits
-`sync.completed` and never joins the convergence set.
+`terminated`), `sync_unverified` or `storage_failed`.
+
+- `sync_unverified`: a joining node aborted rather than go live on a snapshot no
+  stake quorum of its checkpointed validator set attested (a wrong or stale
+  `--trust-checkpoint`, a tampered snapshot, or a network too silent to attest
+  anything within the wait). Such a node never emits `sync.completed` and never
+  joins the convergence set.
+- `storage_failed`: the disk refused a read or a write, and the process exited
+  with an error status, whatever it was doing. Writes reach the disk behind the
+  node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,
@@ -435,6 +454,24 @@ strings from a fixed set per event. Every record also carries `node` (a
 short prefix of the emitting validator's pubkey), stripped into `Event.Node`
 by the journal rather than left in `Event.Attrs`.
 
+## Running the corpus on GitHub
+
+The nightly workflow gives every scenario a machine of its own, and runs on any
+branch on request:
+
+```
+gh workflow run nightly-corpus.yml -f ref=my-branch -f scenarios='^TestScenarioCrash$' -f runs=30
+gh run list --workflow nightly-corpus.yml
+gh run view <run>
+gh run download <run> -n TestScenarioCrash-7
+```
+
+`scenarios` is a `go test` regular expression, the whole corpus by default, and
+`runs` repeats each scenario, to measure how often it fails. The branch must be
+pushed; its commit is settled when the run starts. A red scenario leaves its
+log and its nodes' directories as an artifact, named after the scenario, with
+the number of the repetition when there are several.
+
 ## Maintenance rule
 
 - Every new mutation of persisted state gets a constructor in
@@ -444,6 +481,9 @@ by the journal rather than left in `Event.Attrs`.
   `test/scenarios`. The corpus is the record of what the harness proves
   about the system; a feature with no scenario is unverified by
   construction.
+- A new scenario joins the nightly corpus by existing: the workflow takes its
+  list from the test binary, so every scenario's name starts with
+  `TestScenario`. A red night opens an issue, or comments on the open one.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.

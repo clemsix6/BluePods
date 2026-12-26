@@ -2,7 +2,9 @@ package consensus
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"BluePods/internal/genesis"
@@ -13,10 +15,21 @@ import (
 func (r *commitRig) registered(t *testing.T, spec rigTx) {
 	t.Helper()
 
-	spec.fn, spec.args, spec.reps = "register_validator", make([]byte, 12), []uint16{0}
+	spec.fn, spec.args, spec.reps = "register_validator", registrationArgs(t, spec.key), []uint16{0}
 	if v := r.commit(t, r.sign(spec)); !v.Success {
 		t.Fatalf("registration refused: %+v", v)
 	}
+}
+
+// registrationArgs encodes what an honest validator registers: an address, and its
+// BLS key with the proof it holds it.
+func registrationArgs(t *testing.T, key ed25519.PrivateKey) []byte {
+	t.Helper()
+
+	sender := Hash(key.Public().(ed25519.PublicKey))
+	bls := testRegistrationBLSKey(t, sender)
+
+	return encodeRegisterValidatorArgsBorsh([]byte("127.0.0.1:9000"), bls.PublicKeyBytes(), bls.ProveKeyPossession(sender))
 }
 
 // created commits a transaction expected to create one object and returns its ID.
@@ -230,7 +243,7 @@ func TestFakeMoney_DelegationPositionIsNotACoin(t *testing.T) {
 func TestFakeMoney_ValidatorObjectIsNotACoin(t *testing.T) {
 	key, owner := newAccount(t)
 	rig := newCommitRig(t, true)
-	id := rig.created(t, rigTx{key: key, fn: "register_validator", args: make([]byte, 12), reps: []uint16{0}})
+	id := rig.created(t, rigTx{key: key, fn: "register_validator", args: registrationArgs(t, key), reps: []uint16{0}})
 	have := rig.balance(id)
 
 	good := Hash{0xD1}
@@ -402,5 +415,68 @@ func TestDelegate_TwiceKeepsBoth(t *testing.T) {
 	amount, _ := rig.dag.readDelegationAmount(DelegationID(owner, owner), owner)
 	if total := rig.dag.validators.Get(owner).DelegatedTotal; amount != total {
 		t.Fatalf("bonded %d, withdrawable %d", total, amount)
+	}
+}
+
+// Withdrawn stake goes back to a coin or stays bonded. An object only its holders
+// store would be credited by them alone: they would lower the stake, the other nodes
+// would not, and the two halves of the network would no longer weigh votes alike.
+func TestFakeMoney_StakeReturnsOnlyToACoin(t *testing.T) {
+	key, owner := newAccount(t)
+	gas, coin, target := Hash{0x81}, Hash{0x82}, Hash{0x83}
+
+	withdrawals := map[string]struct {
+		stake, withdraw rigTx // stake locks the amount, withdraw takes it back
+	}{
+		"unbond":     {rigTx{fn: "bond", args: amountArgs(20_000)}, rigTx{fn: "unbond", args: amountArgs(20_000)}},
+		"undelegate": {rigTx{fn: "delegate", args: delegateArgs(owner, 20_000)}, rigTx{fn: "undelegate", args: owner[:]}},
+	}
+	targets := map[string]types.ObjectKind{
+		"an object shaped like a coin": types.ObjectKindObject,
+		"a replicated coin":            types.ObjectKindCoin,
+	}
+
+	for name, w := range withdrawals {
+		for shape, kind := range targets {
+			for _, holds := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s to %s, holder=%v", name, shape, holds), func(t *testing.T) {
+					rig := newCommitRig(t, holds)
+					rig.fund(gas, owner, 100_000)
+					rig.fund(coin, owner, 50_000)
+					rig.registered(t, rigTx{key: key})
+
+					obj := types.ObjectT{Id: target[:], Version: 1, Owner: owner[:], Replication: 3, Kind: kind, Content: types.CoinContent(7)}
+					body := obj.Encode()
+					rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner)
+					if holds {
+						rig.st.SetObject(body)
+					}
+
+					send := func(tx rigTx, id Hash, version uint64) CommittedTx {
+						tx.key, tx.gasCoin, tx.mutable = key, gas[:], refAt(id, version)
+						return rig.commit(t, rig.sign(tx))
+					}
+					if v := send(w.stake, coin, 1); !v.Success {
+						t.Fatalf("staking refused: %+v", v)
+					}
+
+					astray := w.withdraw
+					astray.objects = [][]byte{body}
+					if v := send(astray, target, 1); v.Success || v.Reason != FailStake {
+						t.Fatalf("verdict = %+v, want a refused stake operation", v)
+					}
+					if info := rig.dag.validators.Get(owner); info.SelfStake+info.DelegatedTotal != 20_000 {
+						t.Fatalf("staked %d, want 20000 untouched", info.SelfStake+info.DelegatedTotal)
+					}
+					if holds && rig.balance(target) != 7 {
+						t.Fatalf("the object was credited: %d", rig.balance(target))
+					}
+
+					if v := send(w.withdraw, coin, 2); !v.Success || rig.balance(coin) != 50_000 {
+						t.Fatalf("verdict = %+v, coin = %d, want the whole stake back", v, rig.balance(coin))
+					}
+				})
+			}
+		}
 	}
 }

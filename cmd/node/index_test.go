@@ -277,6 +277,8 @@ func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
 		},
 		storage:   db,
 		network:   net,
+		stats:     newStats(),
+		txIndex:   newTxStatusIndex(),
 		systemPod: consensus.Hash{0x01, 0x02, 0x03},
 	}
 

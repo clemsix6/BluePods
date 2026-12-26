@@ -23,8 +23,8 @@ type DelegationEntry struct {
 
 // DelegationsFor returns every delegation position targeting validator. It scans
 // the object store, decoding each object that is a delegation position and whose
-// target is validator. It satisfies the consensus
-// DelegationEnumerator contract used by the epoch-boundary reward split.
+// target is validator. It satisfies the consensus DelegationEnumerator contract
+// used by the epoch-boundary reward split.
 // TODO: index per validator when delegation count grows.
 func (s *State) DelegationsFor(validator [32]byte) []DelegationEntry {
 	var entries []DelegationEntry

@@ -267,11 +267,13 @@ func TestLedgerConcurrentReaders(t *testing.T) {
 	read := func(check func()) {
 		readers.Go(func() {
 			for {
+				// Checked first: the rounds can all be over before this starts.
+				check()
+
 				select {
 				case <-stop:
 					return
 				default:
-					check()
 				}
 			}
 		})

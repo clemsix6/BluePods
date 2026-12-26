@@ -12,6 +12,10 @@ const (
 
 	// lengthPrefixSize is the size of the length prefix in bytes.
 	lengthPrefixSize = 4
+
+	// firstReadSize is the memory reserved for a message before any of its body has
+	// arrived. It holds an ordinary vertex or request, which is then read in one pass.
+	firstReadSize = 16 << 10
 )
 
 // writeMessage writes a length-prefixed message to the writer.
@@ -39,25 +43,57 @@ func writeMessage(w io.Writer, data []byte) error {
 
 // readMessage reads a length-prefixed message from the reader.
 func readMessage(r io.Reader) ([]byte, error) {
-	// Read length prefix
-	var lengthBuf [lengthPrefixSize]byte
-
-	if _, err := io.ReadFull(r, lengthBuf[:]); err != nil {
-		return nil, fmt.Errorf("read length: %w", err)
+	length, err := readLength(r)
+	if err != nil {
+		return nil, err
 	}
 
-	length := binary.BigEndian.Uint32(lengthBuf[:])
-
-	if length > maxMessageSize {
-		return nil, fmt.Errorf("message too large: %d > %d", length, maxMessageSize)
-	}
-
-	// Read payload
-	data := make([]byte, length)
-
-	if _, err := io.ReadFull(r, data); err != nil {
-		return nil, fmt.Errorf("read payload: %w", err)
-	}
-
-	return data, nil
+	return readPayload(r, length, unmetered)
 }
+
+// readLength reads the length a message announces, refusing one above the
+// message-size limit.
+func readLength(r io.Reader) (int, error) {
+	var prefix [lengthPrefixSize]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil {
+		return 0, fmt.Errorf("read length:\n%w", err)
+	}
+
+	length := binary.BigEndian.Uint32(prefix[:])
+	if length > maxMessageSize {
+		return 0, fmt.Errorf("message too large: %d > %d", length, maxMessageSize)
+	}
+
+	return int(length), nil
+}
+
+// readPayload reads the length bytes a message announced. The announcement alone
+// reserves almost nothing: the buffer at most doubles what has already arrived, so
+// a sender holds this node's memory only by sending as much itself. reserve is told
+// each time how many more bytes the buffer is about to occupy, and may refuse them.
+//
+// The result has no spare capacity. Go bounds a slice expression by capacity, not
+// by length, so a decoder following a bad offset could otherwise read the bytes
+// left behind the message instead of failing.
+func readPayload(r io.Reader, length int, reserve func(size int) error) ([]byte, error) {
+	data := []byte{}
+
+	for len(data) < length {
+		received := len(data)
+		room := min(max(received, firstReadSize), length-received)
+
+		if err := reserve(room); err != nil {
+			return nil, err
+		}
+
+		data = append(data, make([]byte, room)...)
+		if _, err := io.ReadFull(r, data[received:]); err != nil {
+			return nil, fmt.Errorf("read payload:\n%w", err)
+		}
+	}
+
+	return data[:length:length], nil
+}
+
+// unmetered accepts every byte: the messages of the mesh count against no budget.
+func unmetered(int) error { return nil }

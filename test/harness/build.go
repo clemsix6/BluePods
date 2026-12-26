@@ -1,11 +1,15 @@
 package harness
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 )
 
 // buildState holds the result of the one-time node binary build, shared by
@@ -15,6 +19,10 @@ var buildState struct {
 	path string
 	err  error
 }
+
+// binaryPrefix starts the name of every node binary the harness builds; the PID of
+// the test process that built it follows.
+const binaryPrefix = "node-bin-"
 
 // nodeBinary compiles cmd/node exactly once per test process, into a stable
 // path under os.TempDir(), and returns it. Every cluster started in the same
@@ -33,10 +41,9 @@ func nodeBinary() (string, error) {
 			return
 		}
 
-		// The PID keeps concurrent test binaries' builds from sharing one output
-		// path: without it, one process executing the binary while another is
-		// mid-write (or has built a different revision) races on the same file.
-		path := filepath.Join(dir, fmt.Sprintf("node-bin-%d", os.Getpid()))
+		sweepBinaries(dir)
+
+		path := binaryPath(dir, os.Getpid())
 
 		cmd := exec.Command("go", "build", "-o", path, "./cmd/node")
 		cmd.Dir = root
@@ -50,6 +57,28 @@ func nodeBinary() (string, error) {
 	})
 
 	return buildState.path, buildState.err
+}
+
+// binaryPath names the node binary built by the test process pid. The PID keeps
+// concurrent test binaries' builds from sharing one output path: without it, one
+// process executing the binary while another is mid-write (or has built a different
+// revision) races on the same file.
+func binaryPath(dir string, pid int) string {
+	return filepath.Join(dir, binaryPrefix+strconv.Itoa(pid))
+}
+
+// sweepBinaries removes the node binaries whose test process is gone. A test process
+// cannot be trusted to remove its own: a timeout or a kill leaves it no chance to.
+// Removal is best effort, a leftover only costs space.
+func sweepBinaries(dir string) {
+	paths, _ := filepath.Glob(filepath.Join(dir, binaryPrefix+"*"))
+
+	for _, path := range paths {
+		pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(path), binaryPrefix))
+		if err == nil && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			os.Remove(path)
+		}
+	}
 }
 
 // projectRoot walks up from the working directory to the module root, marked
