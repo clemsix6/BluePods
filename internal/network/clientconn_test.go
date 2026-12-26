@@ -2,7 +2,9 @@ package network
 
 import (
 	"errors"
+	"net"
 	"testing"
+	"time"
 )
 
 func TestClientGateConnCapRejectsExcess(t *testing.T) {
@@ -41,27 +43,52 @@ func TestClientGateConnCapRejectsExcess(t *testing.T) {
 	}
 }
 
+// TestClientGateRateLimiterThrottles checks an IP is slowed down once its burst is
+// spent, whether it keeps one connection or opens a new one for each request.
 func TestClientGateRateLimiterThrottles(t *testing.T) {
-	g := newClientGate()
-	ip := "10.0.0.3"
+	const ip = "10.0.0.3"
 
-	// The burst is consumed without throttling.
-	for i := 0; i < clientRateBurst; i++ {
-		if err := g.admitStream(ip, 0); err != nil {
-			t.Fatalf("burst request %d throttled early: %v", i, err)
-		}
-		g.releaseStream(ip, 0)
-	}
+	for name, reconnects := range map[string]bool{"one connection": false, "a connection per request": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newClientGate()
+			if !reconnects {
+				if err := g.admitConn(ip); err != nil {
+					t.Fatalf("admit connection: %v", err)
+				}
+			}
 
-	// The next request, with no time elapsed to refill, must be throttled.
-	err := g.admitStream(ip, 0)
-	if err == nil {
-		t.Fatal("expected the rate limiter to throttle after the burst")
-	}
+			request := func() error {
+				if reconnects {
+					if err := g.admitConn(ip); err != nil {
+						t.Fatalf("admit connection: %v", err)
+					}
+					defer g.releaseConn(ip)
+				}
 
-	var limitErr *ResourceLimitError
-	if !errors.As(err, &limitErr) || limitErr.Resource != "rate-limit-per-ip" {
-		t.Fatalf("expected rate-limit-per-ip error, got %v", err)
+				err := g.admitStream(ip, 0)
+				if err == nil {
+					g.releaseStream(ip, 0)
+				}
+
+				return err
+			}
+
+			for i := range clientRateBurst {
+				if err := request(); err != nil {
+					t.Fatalf("burst request %d throttled early: %v", i, err)
+				}
+			}
+
+			var limitErr *ResourceLimitError
+			if err := request(); !errors.As(err, &limitErr) || limitErr.Resource != "rate-limit-per-ip" {
+				t.Fatalf("expected rate-limit-per-ip error after the burst, got %v", err)
+			}
+
+			g.scopes[ip].lastRefill = time.Now().Add(-time.Second)
+			if err := request(); err != nil {
+				t.Fatalf("still throttled a second later: %v", err)
+			}
+		})
 	}
 }
 
@@ -73,14 +100,96 @@ func TestClientGatePendingBytesCap(t *testing.T) {
 		t.Fatalf("admit at cap: %v", err)
 	}
 
-	err := g.admitStream(ip, 1)
-	if err == nil {
-		t.Fatal("expected the pending-bytes cap to reject the excess request")
+	if err := g.reserveBytes(ip, maxClientPendingBytesPerIP); err != nil {
+		t.Fatalf("reserve up to the cap: %v", err)
 	}
 
-	var limitErr *ResourceLimitError
-	if !errors.As(err, &limitErr) || limitErr.Resource != "pending-bytes-per-ip" {
-		t.Fatalf("expected pending-bytes-per-ip error, got %v", err)
+	for name, err := range map[string]error{
+		"one byte above the cap":         g.reserveBytes(ip, 1),
+		"a request that could never fit": g.admitStream(ip, maxClientPendingBytesPerIP+1),
+	} {
+		var limitErr *ResourceLimitError
+		if !errors.As(err, &limitErr) || limitErr.Resource != "pending-bytes-per-ip" {
+			t.Fatalf("%s: expected pending-bytes-per-ip error, got %v", name, err)
+		}
+	}
+
+	g.releaseStream(ip, maxClientPendingBytesPerIP)
+	if err := g.reserveBytes(ip, maxClientPendingBytesPerIP); err != nil {
+		t.Fatalf("reserve once the request has ended: %v", err)
+	}
+}
+
+// TestClientGateForgetsAnIdleIP checks nothing is kept for an IP once its connection
+// and its last request have both ended, whichever ends first, and its allowance is whole
+// again. The arrival of another IP is what clears the ones to forget.
+func TestClientGateForgetsAnIdleIP(t *testing.T) {
+	const ip = "10.0.0.6"
+
+	endConn := func(g *clientGate) { g.releaseConn(ip) }
+	endStream := func(g *clientGate) { g.releaseStream(ip, 100) }
+
+	for name, ends := range map[string][]func(*clientGate){
+		"request first":    {endStream, endConn},
+		"connection first": {endConn, endStream},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newClientGate()
+			for _, err := range []error{g.admitConn(ip), g.admitStream(ip, 100), g.reserveBytes(ip, 100)} {
+				if err != nil {
+					t.Fatalf("admit: %v", err)
+				}
+			}
+
+			// remembered reports whether the IP is still known that long after
+			// its allowance ran out, once another IP has arrived.
+			remembered := func(since time.Duration) bool {
+				g.sweptAt = time.Now().Add(-clientRefillTime)
+				if s := g.scopes[ip]; s != nil {
+					s.tokens, s.lastRefill = 0, time.Now().Add(-since)
+				}
+				g.scopeFor("10.0.0.7")
+				delete(g.scopes, "10.0.0.7")
+
+				return g.scopes[ip] != nil
+			}
+
+			ends[0](g)
+			if !remembered(clientRefillTime) {
+				t.Fatal("forgotten while something is still open")
+			}
+
+			ends[1](g)
+			if !remembered(0) {
+				t.Fatal("forgotten with a request still counted against its allowance")
+			}
+			if remembered(clientRefillTime) {
+				t.Fatal("still remembered with nothing open and its allowance whole")
+			}
+		})
+	}
+}
+
+// TestClientIP_CountsAnIPv6PrefixAsOne checks a client is counted by what it is given,
+// which is one address in IPv4 and a whole prefix in IPv6: counted by address, a client
+// would have as many allowances as it likes.
+func TestClientIP_CountsAnIPv6PrefixAsOne(t *testing.T) {
+	ip := func(addr string) string { return clientIP(&net.UDPAddr{IP: net.ParseIP(addr), Port: 1}) }
+
+	for _, tc := range []struct {
+		a, b string // a and b are the two addresses compared
+		same bool   // same is whether they count as one client
+	}{
+		{"2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff", true},
+		{"2001:db8:1:2::1", "2001:db8:1:3::1", false},
+		{"192.0.2.1", "192.0.2.1", true},
+		{"192.0.2.1", "192.0.2.2", false},
+		{"192.0.2.1", "::ffff:192.0.2.1", true},
+		{"::ffff:192.0.2.1", "::ffff:192.0.2.2", false},
+	} {
+		if got := ip(tc.a) == ip(tc.b); got != tc.same {
+			t.Errorf("%s and %s count as one client: %v, want %v", tc.a, tc.b, got, tc.same)
+		}
 	}
 }
 

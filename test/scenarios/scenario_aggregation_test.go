@@ -186,7 +186,7 @@ func waitOwnerBounded(t *testing.T, cli *client.Client, id, want [32]byte, timeo
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -326,7 +326,7 @@ func raceOutcome(t *testing.T, cli *client.Client, id, owner, r1, r2 [32]byte) [
 	deadlineCtx, cancel := context.WithTimeout(context.Background(), aggAttemptWait)
 	defer cancel()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
