@@ -200,7 +200,7 @@ If half of the money is content with 3% a year, 45% stays staked at any speed, a
 **What is destroyed, and what is not.** Money is destroyed in two cases only, where nobody may profit:
 
 - **What a transaction pays above the normal price**, because the network is full. Paid to validators, it would reward the one that fills the network itself: with 95% of honest load, a validator who earns a fifth of the rewards would gain 11,000 tokens a day by holding the price at ten times the normal one.
-- **What a validator set aside for its silence does not earn.** Shared among the others, it would pay them to cut each other off.
+- **What a validator set aside for its silence or a wrong statement does not earn.** Shared among the others, it would pay them to cut each other off.
 
 Everything else goes to the rewards: the fees at the normal price, the 5% kept when an object is deleted, and a refund whose owner is gone. No validator can cause those of others, and cheating with its own costs it more than its share.
 
@@ -305,7 +305,7 @@ This part is a feature of its own, and gets its own plan. Until it exists, chang
 - **A relation is tested when its values are in the code**, in the pull request that sets them. None is written for a value that does not exist yet.
 - **Prices:** the same object costs the same deposit at 10 and 1,000 validators; a transaction pays for its bytes, whether they are arguments, objects or signatures; an object below the minimum copies is refused, by name.
 - **Gas per round:** a round that receives more than its share runs the rest in the following ones, in the same order on every node, after a restart included. A busy object does not delay payments, and no validator goes past its limit when every call goes to the same holders.
-- **Money:** the supply grows by issuance alone, and falls by the price of a full network and the lost income of the silent, and by nothing else. A deletion leaves it unchanged. A year at launch issues more than 20 full days at twice the capacity destroy.
+- **Money:** the supply grows by issuance alone, and falls by the price of a full network and what validators set aside do not earn, and by nothing else. A deletion leaves it unchanged. A year at launch issues more than 20 full days at twice the capacity destroy.
 - **Price of a place in line:** the last one costs between 5,500 and 20,000 times the normal price. Under it, blocking payments for a day costs less than a third of consensus. Above it, a payment costs more than 2 USD. The test breaks when someone lengthens the line or changes the rise.
 - **Part of everyone:** a transaction that declares less than its own is refused by name. One that fails still pays it, and it still counts for every validator. A round full of the heaviest transactions stays within the link.
 

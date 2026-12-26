@@ -221,7 +221,7 @@ It is part of the staked entry work, whose section 11 left the delay open.
 | Direct sending | Network | `TestScenarioVertexTraffic20` with its bound lowered from 12 copies to 2 |
 | Compact parent links | Consensus | An empty vertex of 200 parents weighs under 1 KB |
 | A transaction in a few vertices | Transactions | At 10 nodes, a payment sits in 3 vertices at most, and still commits when the first node that took it stops |
-| The hash of the content in the state (#95) | Signatures | What a validator set aside does not earn leaves the supply, with the event `supply.burned` and the reason `silence`; nobody else earns more. Whitepaper section 10, on the total supply |
+| The hash of the content in the state (#95) | Signatures | What a validator set aside does not earn leaves the supply, with the event `supply.burned` and the reason `set_aside`; nobody else earns more. Whitepaper section 10, on the total supply |
 | Index on disk | Disk | Memory does not grow with the number of objects, past the size of its cache |
 
 Without the first two, the relation on the link stays broken. Without the fourth, 100 million objects do not fit in memory.
