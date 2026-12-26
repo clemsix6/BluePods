@@ -11,7 +11,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
@@ -59,12 +58,11 @@ func (n *Node) registerAsValidator() error {
 		return fmt.Errorf("submit registration tx:\n%w", err)
 	}
 
-	// Optimistic self-add: add ourselves to the local validator set immediately
-	// so we can start producing vertices without waiting for the registration
-	// to commit through the full DAG chain.
-	n.selfAddToValidatorSet()
+	// This node joins its own validator set where every other node adds it: in the
+	// round that commits the registration. Fees are computed over that set, so
+	// counting itself any earlier would leave this node with other balances.
+	logger.Info("registration submitted")
 
-	logger.Info("registration submitted, self-added to validator set")
 	return nil
 }
 
@@ -82,20 +80,6 @@ func (n *Node) registrationBLSClaim() (blsPubkey, blsPoP []byte) {
 	copy(identity[:], n.cfg.PrivateKey.Public().(ed25519.PublicKey))
 
 	return n.blsKey.PublicKeyBytes(), n.blsKey.ProveKeyPossession(identity)
-}
-
-// selfAddToValidatorSet adds this node to the local validator set immediately.
-func (n *Node) selfAddToValidatorSet() {
-	pubKey := n.cfg.PrivateKey.Public().(ed25519.PublicKey)
-	var pubHash consensus.Hash
-	copy(pubHash[:], pubKey)
-
-	var blsPub [48]byte
-	if n.blsKey != nil {
-		copy(blsPub[:], n.blsKey.PublicKeyBytes())
-	}
-
-	n.dag.AddValidator(pubHash, n.cfg.QUICAddress, blsPub)
 }
 
 // registrationAddr returns the QUIC address used for validator registration.

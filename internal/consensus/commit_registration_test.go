@@ -6,19 +6,10 @@ import (
 	"BluePods/internal/types"
 )
 
-// TestHandleRegisterValidator_EpochAdditionsUniformAcrossSelfAdd guards
-// against a fingerprint fork: a node that optimistically self-adds its own
-// registration to the LIVE validator set (mirroring cmd/node/registration.go
-// selfAddToValidatorSet -> AddValidator, called before the registration it
-// just submitted ever commits) must still end up with the same epochAdditions
-// bookkeeping as every other node once the identical committed
-// register_validator transaction replays through handleRegisterValidator.
-// Before the fix, the self-adding node's local validators.Add call returns
-// isNew=false for that same transaction (its key is already in the live set),
-// while every other node sees isNew=true — isNew gates the epochAdditions
-// append, so the two nodes disagree on epochAdditions contents, and the
-// fingerprint hashes epochAdditions verbatim.
-func TestHandleRegisterValidator_EpochAdditionsUniformAcrossSelfAdd(t *testing.T) {
+// TestHandleRegisterValidator_EpochAdditionsUniform checks that a registration is an
+// addition of the epoch on every node alike, even one whose live set already held the
+// validator. The fingerprint covers the additions, so one node missing it would fork.
+func TestHandleRegisterValidator_EpochAdditionsUniform(t *testing.T) {
 	founder := newTestValidator()
 	newVal := newTestValidator()
 
@@ -30,9 +21,8 @@ func TestHandleRegisterValidator_EpochAdditionsUniformAcrossSelfAdd(t *testing.T
 		WithEpochLength(100))
 	defer dagOther.Close()
 
-	// Optimistic self-add, dagSelf ONLY, exactly what selfAddToValidatorSet does
-	// before the registration transaction it just submitted ever commits.
-	dagSelf.AddValidator(newVal.pubKey, "quic://new:9090", [48]byte{0xAA})
+	// dagSelf ONLY holds the validator before its registration commits.
+	dagSelf.validators.Add(newVal.pubKey, "quic://new:9090", [48]byte{0xAA})
 
 	// The identical committed register_validator transaction reaches every
 	// node, dagSelf included, through the normal commit path.

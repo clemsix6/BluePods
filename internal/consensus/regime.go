@@ -8,10 +8,9 @@ func (d *DAG) roundIsRelaxed(round uint64) bool {
 }
 
 // recordCommittedMember admits a validator to the committed member set, from a
-// committed register_validator transaction. It reads committed membership only, so
-// an optimistic self-add (AddValidator, still uncommitted) never enters a frozen
-// committee. The committee of the epoch in progress is untouched: the member joins
-// the one the next boundary freezes. The caller holds commitMu.
+// committed register_validator transaction. The committee of the epoch in progress is
+// untouched: the member joins the one the next boundary freezes. The caller holds
+// commitMu.
 func (d *DAG) recordCommittedMember(pubkey Hash) {
 	if d.committedMembers[pubkey] {
 		return // already committed: no membership change

@@ -119,7 +119,7 @@ type DAG struct {
 
 	// Committed membership (regime.go), the input to every boundary's committee
 	// freeze. Guarded by commitMu.
-	committedMembers map[Hash]bool // committedMembers are the founders and the validators admitted by COMMITTED registrations, never by an optimistic self-add
+	committedMembers map[Hash]bool // committedMembers are the founders and the validators admitted by COMMITTED registrations
 	regimeDirty      bool          // regimeDirty flags that the committed members or an adopted epoch state must be persisted with the cursor
 
 	// Anchor-designation eligibility (eligible.go): the live produced set and the
@@ -634,12 +634,6 @@ func (d *DAG) OnValidatorAdded(fn func(*ValidatorInfo)) {
 	d.validators.OnAdd(fn)
 }
 
-// AddValidator adds a validator to the local validator set.
-// Used for self-registration to allow immediate vertex production.
-func (d *DAG) AddValidator(pubkey Hash, quicAddr string, blsPubkey [48]byte) {
-	d.validators.Add(pubkey, quicAddr, blsPubkey)
-}
-
 // SetIsHolder sets the holder check function for execution/storage sharding.
 // Must be called after DAG creation, before transactions are committed.
 func (d *DAG) SetIsHolder(fn func(objectID [32]byte, replication uint16) bool) {
@@ -985,7 +979,7 @@ func (d *DAG) produceVertex() [][]byte {
 	}
 
 	// Security and liveness gate: a node produces once it is itself a registered
-	// validator (its self-add or a committed registration put it in the set) — never
+	// validator (a committed registration put it in the set) — never
 	// waiting for the full minValidators set. Under the deterministic anchor rule a
 	// committed validator is the designated anchor producer for a share of rounds; if a
 	// registered validator withheld production until it saw the whole set, its

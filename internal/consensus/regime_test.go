@@ -59,20 +59,20 @@ func TestVoteDeterminedCandidate_I1(t *testing.T) {
 	}
 }
 
-// TestGenesisFreezeExcludesUncommittedSelfAdd_I7 is the I7 boundary regression: two
+// TestGenesisFreezeExcludesUncommitted_I7 is the I7 boundary regression: two
 // epoch-0-tail nodes with different in-flight (uncommitted) registration states decide
 // the boundary round identically, because the anchor decision reads the committed-only
-// frozen genesis snapshot, never the live set that a self-add mutates.
-func TestGenesisFreezeExcludesUncommittedSelfAdd_I7(t *testing.T) {
+// frozen genesis snapshot, never the live set.
+func TestGenesisFreezeExcludesUncommitted_I7(t *testing.T) {
 	vals, _ := newTestValidatorSet(4)
 	pubkeys := keysOf(vals)
 
-	build := func(withSelfAdd bool) *DAG {
+	build := func(withExtra bool) *DAG {
 		dag := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(4))
 		t.Cleanup(func() { dag.Close() })
-		if withSelfAdd {
+		if withExtra {
 			extra := newTestValidator()
-			dag.validators.AddWithStake(extra.pubKey, "", [48]byte{}, 25, 0, false) // in-flight self-add
+			dag.validators.AddWithStake(extra.pubKey, "", [48]byte{}, 25, 0, false) // registered on this node only
 		}
 		return dag
 	}
@@ -93,8 +93,8 @@ func TestGenesisFreezeExcludesUncommittedSelfAdd_I7(t *testing.T) {
 		citers = append(citers, built{cd, ch, c.pubKey})
 	}
 
-	decide := func(withSelfAdd bool) anchorDecision {
-		dag := build(withSelfAdd)
+	decide := func(withExtra bool) anchorDecision {
+		dag := build(withExtra)
 		dag.store.add(vData, v, boundary, producer.pubKey)
 		for _, ct := range citers {
 			dag.store.add(ct.data, ct.hash, boundary+1, ct.pk)

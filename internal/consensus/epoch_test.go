@@ -295,20 +295,12 @@ func TestMidEpochRegistration_NotInEpochHolders(t *testing.T) {
 	}
 }
 
-// TestSnapshotEpochHolders_UniformAcrossSelfAdd proves the epoch-boundary holder
-// freeze is a pure function of COMMITTED membership, not the transient live set.
-// A joining node optimistically self-adds its own registration to the LIVE
-// validator set before that registration commits (cmd/node/registration.go
-// selfAddToValidatorSet -> AddValidator). Such a phantom sits in the live set on
-// that node ONLY, is absent from committedMembers, and — never having committed —
-// is absent from epochAdditions too, so the addition filter would admit it. If the
-// boundary freeze reads the live set, the self-adding node freezes a committee
-// with one extra holder while every peer freezes without it. That frozen set drives
-// Rendezvous sharding and BLS quorum resolution, so the fork is durable: an ATX
-// proof then verifies on the self-adder and is rejected as an invalid aggregate on
-// its peers. Both nodes share identical committed history, so their frozen snapshots
-// MUST be byte-identical.
-func TestSnapshotEpochHolders_UniformAcrossSelfAdd(t *testing.T) {
+// TestSnapshotEpochHolders_CommittedMembersOnly checks that the holders frozen at an
+// epoch boundary follow from COMMITTED membership alone. A validator that one node
+// holds in its live set without a committed registration must not enter its committee:
+// that set drives Rendezvous sharding and BLS quorum resolution, so a proof would then
+// verify on that node and be rejected by its peers.
+func TestSnapshotEpochHolders_CommittedMembersOnly(t *testing.T) {
 	v0, v1, v2 := newTestValidator(), newTestValidator(), newTestValidator()
 	phantom := newTestValidator()
 	members := []Hash{v0.pubKey, v1.pubKey, v2.pubKey}
@@ -321,9 +313,8 @@ func TestSnapshotEpochHolders_UniformAcrossSelfAdd(t *testing.T) {
 		WithEpochLength(10))
 	defer dagPeer.Close()
 
-	// dagSelf ONLY performs the optimistic self-add of a not-yet-committed
-	// registration — exactly what selfAddToValidatorSet does before the commit.
-	dagSelf.AddValidator(phantom.pubKey, "quic://phantom:9090", [48]byte{0xAA})
+	// dagSelf ONLY holds a validator whose registration never committed.
+	dagSelf.validators.Add(phantom.pubKey, "quic://phantom:9090", [48]byte{0xAA})
 
 	// Drive both across the SAME epoch boundary.
 	dagSelf.transitionEpoch(10)
@@ -333,12 +324,12 @@ func TestSnapshotEpochHolders_UniformAcrossSelfAdd(t *testing.T) {
 	peerBlob := encodeHolderSnapshot(dagPeer.EpochHolders())
 
 	if !bytes.Equal(selfBlob, peerBlob) {
-		t.Fatalf("frozen epoch holder snapshots diverged across an optimistic self-add: self len=%d, peer len=%d — the self-adding node froze the uncommitted phantom into the epoch committee",
+		t.Fatalf("frozen epoch holder snapshots diverged: self len=%d, peer len=%d, one node froze the uncommitted phantom into the epoch committee",
 			dagSelf.EpochHolders().Len(), dagPeer.EpochHolders().Len())
 	}
 
 	if dagSelf.EpochHolders().Contains(phantom.pubKey) {
-		t.Fatalf("self-adding node froze the uncommitted phantom %x into the epoch committee", phantom.pubKey[:4])
+		t.Fatalf("one node froze the uncommitted phantom %x into the epoch committee", phantom.pubKey[:4])
 	}
 }
 

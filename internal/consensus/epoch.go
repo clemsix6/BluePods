@@ -500,15 +500,11 @@ func sortedMemberKeys(set map[Hash]bool) []Hash {
 // genesis, committed bonds, and epoch rewards move stake). Respects maxChurnPerEpoch
 // for additions: excess additions are excluded.
 //
-// The membership filter matters because the live set is NOT network-uniform at every
-// instant: a joining node optimistically self-adds its own registration to the live
-// set before that registration commits (cmd/node/registration.go selfAddToValidatorSet
-// -> AddValidator). That phantom sits in the live set on the self-adding node ONLY, is
-// absent from committedMembers, and — never having committed — is absent from
-// epochAdditions too, so the addition filter alone would admit it and fork the frozen
-// snapshot on that one node. Because the frozen snapshot then drives Rendezvous
-// sharding, routed reads, and BLS quorum resolution, that fork is durable. Freezing
-// from committed membership excludes the phantom on every node alike.
+// The membership filter guards the frozen snapshot against a validator that one node
+// alone holds in its live set. Such a validator is absent from epochAdditions, so the
+// addition filter would admit it and fork the snapshot on that node. Because the
+// snapshot drives Rendezvous sharding, routed reads, and BLS quorum resolution, the
+// fork would be durable.
 func (d *DAG) snapshotEpochHolders() {
 	validators := d.validators.All()
 	d.epochHolders = NewValidatorSet(nil)
@@ -525,7 +521,7 @@ func (d *DAG) snapshotEpochHolders() {
 	}
 
 	for _, v := range validators {
-		// Never freeze an uncommitted optimistic self-add into the epoch committee.
+		// Never freeze a validator no committed registration admitted.
 		if !d.committedMembers[v.Pubkey] {
 			continue
 		}
