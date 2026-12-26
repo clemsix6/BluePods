@@ -188,7 +188,7 @@ A hostile quorum could still announce a false hash, and silence could still free
 | 13 | 20% of hostile seats | 32 | 21 USD |
 | 19 | A third, like consensus | 60 | 26 USD |
 
-Both hold whatever the number of validators. Nineteen gives the network a single rule: an object is as solid as consensus itself. For comparison, thirty copies without the rule resist 20% and cost 33 USD.
+Both hold whatever the number of validators. Nineteen gives the network a single rule: an object is as solid as consensus itself. For comparison, thirty copies without the rule resist 20% and cost 33 USD. Below sixteen copies, the price of a copy has to rise as well: at thirteen, an object would pay 845 and a coin 1,000, although the coin weighs less.
 
 The rule needs a limit of its own, because at thirteen copies one hostile seat in a hundred can dispute one object in eight, and more with more copies. The calculation gives 1,250 gas per round, taken out of the 5,000: enough for the whole target load to be disputed without waiting. Whoever announced a false hash has to pay for the work it caused, or disputing costs almost nothing.
 
