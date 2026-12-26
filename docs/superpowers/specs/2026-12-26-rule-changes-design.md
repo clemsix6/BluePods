@@ -42,19 +42,20 @@ Two figures come on top, with their reasons in section 10: the owners of late no
 One function gives the rules of a version, starting from the network file:
 
 ```go
-// RulesOf returns what every node applies under a version of the rules.
-func RulesOf(version uint64, network *Network) Rules
+// RulesOf returns what every node applies under a version of the rules, and
+// false for a version this release does not know.
+func RulesOf(version uint64, network *Network) (Rules, bool)
 ```
 
 `Rules` holds the prices, the minimum stake and the minimum of copies. A constant of the code joins it the day a version changes it, not before. A change of behaviour reads the version: `if rules.Version >= 2`.
 
-**A transaction follows the rules of the epoch that commits it**, not those of the day it was signed. A vertex follows the rules of the epoch of its round.
+**A transaction follows the rules of the epoch that commits it**, not those of the day it was signed. A vertex follows the rules of the epoch of its round. What a boundary does, such as paying rewards or ending leases, follows the rules of the epoch that closes.
 
 ## 5. From the announcement to the switch
 
 **Each vertex carries the version its producer is ready for**, in its signed body. The node fills it in. The operator has nothing to do but install the release.
 
-**The count is made at each epoch boundary, over the last epoch whose vertices are final on every node.** That is the epoch before the one that closes, as for rewards. A validator counts for the lowest version it announced during that epoch, and for none if it signed nothing.
+**The count is made at each epoch boundary, over the last epoch whose vertices are final on every node.** That is the epoch before the one that closes, as for rewards. A validator counts for the lowest version it announced during that epoch, and for none if it signed nothing. It counts for that version alone: a release that knows versions 2 and 3 announces 2 until 2 is in force.
 
 **A version is accepted when validators holding 80% of the voting weight announce it**, in the committee the boundary has just frozen. The weight is that of the consensus quorum, capped the same way.
 
