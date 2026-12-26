@@ -135,6 +135,9 @@ func (n *Node) initFeeSystem() {
 		live.Len(),
 	)
 
+	// Wire into state for the instructions a declared gas budget buys
+	n.state.SetInstructionsPerGas(feeParams.InstructionsPerGas)
+
 	// Bind the storage-deposit formula to the SAME live validator set consensus
 	// reads, so the deposit stamped on a created object always equals the storage
 	// fee debited at commit, across both validator-set growth and shrinkage. Neither

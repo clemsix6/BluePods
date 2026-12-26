@@ -16,11 +16,6 @@ import (
 	"BluePods/internal/types"
 )
 
-const (
-	// defaultGasLimit is the default gas limit for transaction execution.
-	defaultGasLimit = 10_000_000
-)
-
 // State manages objects and transaction execution.
 type State struct {
 	db              *storage.Ledger                                                                                      // db is the ledger the state is stored in, retained for protocol-counter persistence
@@ -39,6 +34,8 @@ type State struct {
 	storageRefundBPS uint64     // storageRefundBPS is the refund ratio in basis points (9500 = 95%)
 	totalValidators  int        // totalValidators is the fallback validator count when validatorCount is unset
 	validatorCount   func() int // validatorCount returns the live validator count; set to the consensus set so the storage-deposit formula matches consensus
+
+	instructionsPerGas uint64 // instructionsPerGas is how many WASM instructions a unit of declared gas buys
 
 	// Supply accounting.
 	supplyMu    sync.Mutex // supplyMu guards totalSupply and its persistence
@@ -192,6 +189,14 @@ func (s *State) SetStorageFees(storageFee, indexEntryFee, storageRefundBPS uint6
 	s.totalValidators = totalValidators
 }
 
+// SetInstructionsPerGas sets how many WASM instructions a unit of a transaction's
+// declared gas budget buys. It must be the value the fee parameters hold, since every
+// node has to stop a pod at the same instruction. Until it is called every execution
+// runs out of gas, so a node that forgets the wiring fails loudly.
+func (s *State) SetInstructionsPerGas(instructions uint64) {
+	s.instructionsPerGas = instructions
+}
+
 // SetValidatorCount wires a live validator-count source for the storage-deposit
 // formula. It must be bound to the SAME validator set consensus reads (its Len),
 // so the deposit stamped here always equals the storage fee debited at commit,
@@ -231,7 +236,7 @@ func (s *State) runPod(atx *types.AttestedTransaction, tx *types.Transaction) er
 	}
 
 	podID := extractPodID(tx)
-	output, _, err := s.pods.Execute(podID, input, defaultGasLimit)
+	output, _, err := s.pods.Execute(podID, input, tx.MaxGas()*s.instructionsPerGas)
 	if err != nil {
 		return fmt.Errorf("execute pod:\n%w", err)
 	}
