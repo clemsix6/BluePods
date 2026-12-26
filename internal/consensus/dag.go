@@ -492,14 +492,8 @@ func New(db *storage.Storage, validators *ValidatorSet, broadcaster Broadcaster,
 
 // Start launches the background loops, the ones that decide rounds and keep the
 // node producing. New already does it unless WithDeferredStart was given; the
-// caller then calls Start once, when nothing is left to wire. It launches nothing over
-// a state that could not be loaded (see LoadError).
+// caller then calls Start once, when nothing is left to wire.
 func (d *DAG) Start() {
-	if d.loadErr != nil {
-		logger.Error("consensus not started", "error", d.loadErr)
-		return
-	}
-
 	d.wg.Add(2)
 	go d.commitLoop()
 	go d.livenessLoop()
