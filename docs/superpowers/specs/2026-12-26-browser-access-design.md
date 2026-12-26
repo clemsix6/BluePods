@@ -318,7 +318,7 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 | Forgetting history | The trust file and its format. If it is not there, this work brings the file and the seven-day rule for clients |
 | Node queries | The recent rounds, the transactions and the feed. The entry can ship before, without them |
 | Provable state (#58) | The second delivery only |
-| Object dates | The network time in the proven state, which tells an old state from a recent one. The rest of the second delivery works without it |
+| Object dates | First delivery: the birth date of the network, which dates its founders as a committee. Second: the network time in the proven state, which tells an old state from a recent one. The rest of the second delivery works without it |
 
 **Two deliveries.** The first is everything but section 9. The second is section 9, and the words it changes in sections 6 and 7. An explorer can open with the first. A wallet that holds real value should wait for the second, since a balance is only the word of a node until then.
 
@@ -345,7 +345,7 @@ The page shows who signed a round on the word of the node, `told`, since signed 
 - **Two BLS libraries:** each accepts what the other signs, and both refuse the same malformed points and signatures.
 - **Writing:** attestations that expire on the way are gathered again under the same signature, and an object that changed gives `changed` without a second one.
 - **Key:** it cannot be exported, survives a reload, comes back from its secret, and signs what the Go client signs, byte for byte.
-- **In browsers, on every pull request:** Chrome and Firefox run a page against a real cluster: connect, read, check, pay, write a replicated object, follow the feed, lose the node and move to another. Safari runs it where the test machine has a recent enough version, and by hand before a release otherwise. So does an iPhone.
+- **In browsers, on every pull request that touches what the page is made of:** Chrome and Firefox run a page against a real cluster: connect, read, check, pay, write a replicated object, follow the feed, lose the node and move to another. Safari runs it where the test machine has a recent enough version, and by hand before a release otherwise. So does an iPhone.
 - **Scenario:** `TestScenarioWebEntry` does the same from Go, on a listener, and checks that a validator which did not open the entry saw nothing but the questions put to holders.
 - **Before the first delivery is called done:** a physical phone, over a real network, with a page served over HTTPS. Weight, time to first answer and time to verify are written in the pull request. The page runs alone. What the supervisor does by hand:
   1. Give a machine reachable from the internet, with one UDP port open, to run a node on.
