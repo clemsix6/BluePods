@@ -6,10 +6,10 @@ import "encoding/binary"
 // least one vertex in committed history. The live produced set grows as vertices
 // are marked committed (strictly cursor-ordered, so it is identical on every node
 // at the same cursor); the eligible set used by anchorProducerFor is frozen from
-// it at exactly the events that freeze the holder snapshots (genesis freeze and
-// epoch-0 refreezes, epoch boundaries, the next-epoch proxy), NEVER at evaluation
-// time. While a snapshot's eligible subset is empty the full snapshot is eligible
-// (bootstrap fallback). Eligibility gates designation only: quorum, support, and
+// it at exactly the events that freeze the holder snapshots (epoch boundaries and
+// the next-epoch proxy), NEVER at evaluation time. While a snapshot's eligible
+// subset is empty the full snapshot is eligible, which is the rule of epoch 0:
+// every founder is designated from the first round. Eligibility gates designation only: quorum, support, and
 // blame weights always use the full holder snapshot.
 
 // recordProducedMember admits a member to the live produced set on its first
@@ -45,8 +45,7 @@ func (d *DAG) snapshotProduced() map[Hash]bool {
 // HoldersForEpoch serves for the epoch, mirroring its selection branch for branch
 // so designation always pairs a snapshot with the eligibility fixed at its freeze.
 // nil means no eligibility was frozen for the slot; the caller falls back to the
-// full snapshot, which is also the correct degradation for pre-rule persisted
-// state. The caller holds commitMu.
+// full snapshot. The caller holds commitMu.
 func (d *DAG) eligibleForEpoch(epoch uint64) map[Hash]bool {
 	if epoch == d.currentEpoch {
 		return d.eligibleHolders
@@ -56,8 +55,8 @@ func (d *DAG) eligibleForEpoch(epoch uint64) map[Hash]bool {
 		return d.prevEligibleHolders
 	}
 
-	// One epoch ahead: the frozen forward proxy; during the genesis epoch the
-	// epoch-1 rounds resolve to the genesis snapshot, so its eligible set applies.
+	// One epoch ahead: the frozen forward proxy; during epoch 0 the epoch-1 rounds
+	// resolve to the founders, so their eligible set applies.
 	if epoch == d.currentEpoch+1 {
 		if d.nextEligibleHolders != nil {
 			return d.nextEligibleHolders
@@ -71,7 +70,7 @@ func (d *DAG) eligibleForEpoch(epoch uint64) map[Hash]bool {
 }
 
 // eligibleKeys returns the holder snapshot's sorted keys restricted to the eligible
-// set. While NO member of the snapshot is eligible (bootstrap, or an eligible set
+// set. While NO member of the snapshot is eligible (epoch 0, or an eligible set
 // holding only removed members) it returns the FULL sorted key set, so designation
 // never goes undefined.
 func eligibleKeys(holders *ValidatorSet, eligible map[Hash]bool) []Hash {

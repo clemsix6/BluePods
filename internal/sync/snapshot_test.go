@@ -1097,7 +1097,7 @@ func TestSnapshot_ValidatorsAffectChecksum(t *testing.T) {
 // and that the key it names is out of reach either way.
 func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
 	malformed := [][]byte{
-		[]byte("m:stateAdopted"),
+		[]byte("m:adoptedNetwork"),
 		[]byte("m:commitCursor"),
 		bytes.Repeat([]byte{0x01}, 31),
 		bytes.Repeat([]byte{0x01}, 33),

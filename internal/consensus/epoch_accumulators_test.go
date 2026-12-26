@@ -67,7 +67,6 @@ func TestSettlementAccumulatorsSurviveRestart(t *testing.T) {
 
 	_, vs1 := reuseSet(vals)
 	dag1 := New(db1, vs1, nil, testSystemPod, 0, vals[0].privKey, nil, WithListenerMode())
-	setEqualStake(dag1, vals, 25)
 
 	dag1.commitMu.Lock()
 	dag1.lastCommitted = 3
@@ -94,7 +93,6 @@ func TestSettlementAccumulatorsSurviveRestart(t *testing.T) {
 	_, vs2 := reuseSet(vals)
 	dag2 := New(db2, vs2, nil, testSystemPod, 0, vals[0].privKey, nil, WithListenerMode())
 	defer dag2.Close()
-	setEqualStake(dag2, vals, 25)
 
 	if dag2.epochFees[0] != feePool {
 		t.Fatalf("epochFees not restored: got %d, want %d", dag2.epochFees[0], feePool)
@@ -138,7 +136,6 @@ func TestSyncBlobCarriesSettlementAccumulators(t *testing.T) {
 
 	src := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { src.Close() })
-	setEqualStake(src, vals, 25)
 
 	src.commitMu.Lock()
 	src.epochFees = map[uint64]uint64{0: feePool}
@@ -151,7 +148,7 @@ func TestSyncBlobCarriesSettlementAccumulators(t *testing.T) {
 	_, blob := src.ExportRegimeState()
 
 	// Joiner installs the blob: accumulators carried, epochs resolved.
-	joiner := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
+	joiner := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil,
 		WithSyncedRegimeState(blob))
 	t.Cleanup(func() { joiner.Close() })
 
@@ -181,7 +178,7 @@ func TestSyncBlobCarriesSettlementAccumulators(t *testing.T) {
 
 	// Negative control: a bare joiner without the blob reaches the boundary with a
 	// zero pool — exactly the near-zero fork the carried accumulators prevent.
-	bare := New(newTestStorage(t), NewValidatorSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
+	bare := New(newTestStorage(t), stakedSet(pubkeys), nil, testSystemPod, 0, vals[0].privKey, nil)
 	t.Cleanup(func() { bare.Close() })
 	if bare.totalEpochFees() != 0 {
 		t.Fatalf("bare joiner unexpectedly has fees: %d", bare.totalEpochFees())

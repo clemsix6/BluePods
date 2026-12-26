@@ -133,6 +133,11 @@ func (s *Storage) Replace(pairs []KeyValue) error {
 	return nil
 }
 
+// Empty reports whether the storage holds nothing at all.
+func (s *Storage) Empty() bool {
+	return s.lastKey() == nil
+}
+
 // lastKey returns the greatest key stored, or nil when there is none.
 func (s *Storage) lastKey() []byte {
 	iter, err := s.db.NewIter(nil)

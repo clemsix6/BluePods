@@ -5,7 +5,6 @@ import (
 	"os"
 	"testing"
 
-	"BluePods/internal/genesis"
 	"BluePods/internal/storage"
 )
 
@@ -26,14 +25,12 @@ func coinFor(i int) Hash {
 	return coin
 }
 
-// TestLiveValidatorSetRestoredOnRestart is co-factor (a) of the bootstrap-restart bug:
-// a restarting node must rebuild its LIVE validator set from durable state, not start
-// from the bare local identity. A node commits a round with a fully-populated live set
-// (distinct per-validator stake, delegated total, jail flag, BLS key, QUIC address, and
-// reward coin), crashes, and reopens over the same storage. LoadLiveValidators must
-// return every validator with every field intact — dropping any one forks total_bonded
-// or the convergence fingerprint on restart. Without the persist-with-cursor path the
-// key is never written and the reopen restores nothing.
+// TestLiveValidatorSetRestoredOnRestart checks that a restarting node rebuilds its LIVE
+// validator set from durable state, and does not start again from the founders. A node
+// commits a round with a fully-populated live set (distinct per-validator stake,
+// delegated total, jail flag, BLS key, QUIC address, and reward coin), stops, and
+// reopens over the same storage. Every validator must come back with every field
+// intact: dropping any one forks total_bonded or the convergence fingerprint.
 func TestLiveValidatorSetRestoredOnRestart(t *testing.T) {
 	vals, _ := seededValidatorSet(4)
 	n := len(vals)
@@ -78,14 +75,18 @@ func TestLiveValidatorSetRestoredOnRestart(t *testing.T) {
 	dag1.Close()
 	db1.Close()
 
-	// Restart: reopen the storage and rebuild the live set the way buildValidatorSet does.
+	// Restart over the same storage, given the founders as at the first start.
 	db2, err := storage.New(dir)
 	if err != nil {
 		t.Fatalf("reopen storage: %v", err)
 	}
 	defer db2.Close()
 
-	restored := LoadLiveValidators(db2)
+	_, founders := reuseSet(vals)
+	dag2 := newPersistDAG(t, db2, vals, founders, WithDeferredStart())
+	defer dag2.Close()
+
+	restored := dag2.validators.All()
 	if len(restored) != n {
 		t.Fatalf("restored %d validators, want %d (membership lost across restart)", len(restored), n)
 	}
@@ -119,69 +120,4 @@ func TestLiveValidatorSetRestoredOnRestart(t *testing.T) {
 			t.Errorf("validator %x QUIC = %q, want %q", pk[:4], g.QUICAddr, w.QUICAddr)
 		}
 	}
-}
-
-// TestSeedGenesisValidatorMergesOnRestart is co-factor (b): SeedGenesisValidator runs on
-// every bootstrap start, and on a restart it must not regress the founder's live
-// self-stake and reward coin — restored from durable state before it runs — back to
-// their genesis values. It seeds those values only on a fresh chain, where the founder
-// has no live stake yet.
-func TestSeedGenesisValidatorMergesOnRestart(t *testing.T) {
-	const genesisStake = uint64(100_000_000_000)
-	genesisCoin := coinFor(0)
-
-	newDAG := func(t *testing.T) (*DAG, Hash) {
-		t.Helper()
-		vals, vs := seededValidatorSet(1)
-		dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithListenerMode())
-		t.Cleanup(dag.Close)
-		return dag, vals[0].pubKey
-	}
-
-	is := func(founder Hash, stake uint64, coin Hash) genesis.InitialState {
-		return genesis.InitialState{
-			Pubkey:    [32]byte(founder),
-			QUIC:      "10.0.0.1:9001",
-			BLS:       make([]byte, blsKeyLen),
-			SelfStake: stake,
-			CoinID:    [32]byte(coin),
-		}
-	}
-
-	t.Run("restart_does_not_overwrite_live", func(t *testing.T) {
-		dag, founder := newDAG(t)
-
-		// Simulate the durable restore: the founder is back with a self-stake bonded
-		// above genesis and a reward coin that differs from its genesis coin.
-		const liveStake = genesisStake + 7_000_000
-		liveCoin := coinFor(3)
-		dag.validators.SetSelfStake(founder, liveStake)
-		dag.validators.SetRewardCoin(founder, liveCoin)
-
-		dag.SeedGenesisValidator(is(founder, genesisStake, genesisCoin))
-
-		info := dag.validators.Get(founder)
-		if info.SelfStake != liveStake {
-			t.Errorf("founder self-stake regressed to %d, want live %d preserved", info.SelfStake, liveStake)
-		}
-		if info.RewardCoin != liveCoin {
-			t.Errorf("founder reward coin regressed to %x, want live %x preserved", info.RewardCoin[:4], liveCoin[:4])
-		}
-	})
-
-	t.Run("fresh_chain_seeds_genesis", func(t *testing.T) {
-		dag, founder := newDAG(t)
-
-		// Fresh chain: the founder carries no live self-stake yet, so the genesis
-		// values must be installed.
-		dag.SeedGenesisValidator(is(founder, genesisStake, genesisCoin))
-
-		info := dag.validators.Get(founder)
-		if info.SelfStake != genesisStake {
-			t.Errorf("founder self-stake = %d, want genesis %d installed", info.SelfStake, genesisStake)
-		}
-		if info.RewardCoin != genesisCoin {
-			t.Errorf("founder reward coin = %x, want genesis %x installed", info.RewardCoin[:4], genesisCoin[:4])
-		}
-	})
 }

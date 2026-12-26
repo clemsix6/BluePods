@@ -26,7 +26,6 @@ func TestGetValidatorTree_ServesTheCommitteeTheAnchorCommitsTo(t *testing.T) {
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { n.dag.Close(); db.Close() })
 
-	n.seedGenesisState()
 	waitForCommit(t, n.dag, n.dag.LastCommittedRound(), 2)
 
 	epoch := n.dag.LiveEpoch()
@@ -77,8 +76,6 @@ func TestGetValidatorTree_RefusesAnotherEpochButNamesItsOwn(t *testing.T) {
 
 	n, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { n.dag.Close(); db.Close() })
-
-	n.seedGenesisState()
 
 	epoch := n.dag.LiveEpoch()
 

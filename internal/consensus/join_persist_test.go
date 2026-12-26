@@ -74,7 +74,7 @@ func openJoiner(t *testing.T, dir string, vals []testValidator, opts ...Option) 
 		t.Fatalf("storage: %v", err)
 	}
 	opts = append(opts, WithEpochLength(4), WithDeferredStart())
-	d = New(db, NewValidatorSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil, opts...)
+	d = New(db, stakedSet(keysOf(vals)), nil, testSystemPod, 0, vals[0].privKey, nil, opts...)
 
 	return d, func() {
 		d.Close()

@@ -1,9 +1,11 @@
 package consensus
 
 import (
+	"bytes"
 	"sync"
 	"testing"
 
+	"BluePods/internal/storage"
 	"BluePods/internal/types"
 )
 
@@ -86,7 +88,6 @@ func newFrozenHalf(t *testing.T, vals []testValidator, vs *ValidatorSet, self te
 
 	dag := New(newTestStorage(t), vs, g, testSystemPod, 0, self.privKey, nil)
 	dag.Close() // stop the background commit/liveness loops; the test drives production directly
-	setEqualStake(dag, vals, 25)
 
 	// Shared certified spine, rounds 0..frontier-1 in full.
 	for i := 0; i < int(frontier)*len(vals); i++ {
@@ -155,5 +156,113 @@ func TestSymmetricFreeze_RebroadcastReconverges(t *testing.T) {
 
 	if !converged(a) || !converged(b) {
 		t.Fatalf("frozen halves never reconverged: a.round=%d b.round=%d, want both >= %d", a.Round(), b.Round(), frontier+2)
+	}
+}
+
+// newTickedNode opens a producing node whose loops are held back, so the test drives
+// its liveness ticks one by one. It returns what the node gossips.
+func newTickedNode(t *testing.T, db *storage.Storage, vals []testValidator, self testValidator) (*DAG, *linkedGossip) {
+	t.Helper()
+
+	g := &linkedGossip{}
+	dag := New(db, stakedSet(keysOf(vals)), g, testSystemPod, 0, self.privKey, nil, WithDeferredStart())
+	t.Cleanup(func() { dag.Close() })
+
+	return dag, g
+}
+
+// TestFoundersStartedOneByOneLeaveRound0 starts each founder before the next one exists,
+// so nobody receives a first vertex when it is produced. Only announcing it again can
+// bring the network past round 0.
+func TestFoundersStartedOneByOneLeaveRound0(t *testing.T) {
+	vals, _ := newTestValidatorSet(4)
+	nodes := make([]*DAG, len(vals))
+	gossip := make([]*linkedGossip, len(vals))
+
+	first := make([][]byte, len(vals))
+	for i, v := range vals {
+		nodes[i], gossip[i] = newTickedNode(t, newTestStorage(t), vals, v)
+		nodes[i].tryProduceVertex()
+
+		sent := gossip[i].take() // lost: no peer is there to receive it
+		if len(sent) != 1 {
+			t.Fatalf("founder %d produced %d vertices at its first tick, want 1", i, len(sent))
+		}
+		first[i] = sent[0]
+	}
+
+	for i, node := range nodes {
+		node.tryProduceVertex()
+
+		again := gossip[i].take()
+		if len(again) != 1 || !bytes.Equal(again[0], first[i]) {
+			t.Fatalf("founder %d announced %d vertices, want its first one again", i, len(again))
+		}
+	}
+
+	for i, node := range nodes {
+		for _, data := range first {
+			node.AddVertex(data)
+		}
+		node.tryProduceVertex()
+		if _, ok := node.store.getByRoundProducer(1, vals[i].pubKey); !ok {
+			t.Errorf("founder %d is stuck at round 0", i)
+		}
+	}
+}
+
+// blockedFrontier stores a network stopped at a round only two of four founders reached:
+// no quorum there, so nobody can produce the next one. The last founder never produced.
+// It returns the vertices of the frontier.
+func blockedFrontier(t *testing.T, db *storage.Storage, vals []testValidator, frontier uint64) []frozenVertex {
+	t.Helper()
+
+	spine := buildLinkedSpine(t, vals, frontier)
+	last := spine[int(frontier)*len(vals):]
+	st := newStore(db)
+
+	for _, fv := range append(spine[:len(spine)-len(last):len(spine)-len(last)], last[:2]...) {
+		if fv.producer != vals[len(vals)-1].pubKey {
+			st.add(fv.data, fv.hash, fv.round, fv.producer)
+		}
+	}
+
+	return last
+}
+
+// TestRebroadcastSurvivesARestart checks that a node blocked at its frontier announces
+// its last vertex, restarted or not: its peers may still miss it.
+func TestRebroadcastSurvivesARestart(t *testing.T) {
+	vals, _ := newTestValidatorSet(4)
+	const frontier = 3
+	db := newTestStorage(t)
+	want := blockedFrontier(t, db, vals, frontier)[0].data
+
+	for name, lastProduced := range map[string]uint64{"running": frontier, "restarted": 0} {
+		node, g := newTickedNode(t, db, vals, vals[0])
+		node.round.Store(frontier + 1)
+		node.lastProducedRound.Store(lastProduced)
+		node.tryProduceVertex()
+
+		if sent := g.take(); len(sent) != 1 || !bytes.Equal(sent[0], want) {
+			t.Errorf("%s: %d vertices announced, want the last one of this node", name, len(sent))
+		}
+	}
+}
+
+// TestNothingProducedNothingAnnounced checks that a blocked node that never produced
+// announces nothing, and above all no vertex of another producer.
+func TestNothingProducedNothingAnnounced(t *testing.T) {
+	vals, _ := newTestValidatorSet(4)
+	const frontier = 3
+	db := newTestStorage(t)
+	blockedFrontier(t, db, vals, frontier)
+
+	node, g := newTickedNode(t, db, vals, vals[3])
+	node.round.Store(frontier + 1)
+	node.tryProduceVertex()
+
+	if sent := g.take(); len(sent) != 0 {
+		t.Errorf("%d vertices announced, want none", len(sent))
 	}
 }

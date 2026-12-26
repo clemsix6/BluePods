@@ -5,40 +5,18 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"testing"
-	"time"
 
-	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 )
 
-// agedTestNode returns a single-validator node that has left its first epoch, and the
-// epoch it had reached by then.
+// agedTestNode returns a founder that has left its first epoch, and the epoch it had
+// reached by then.
 func agedTestNode(t *testing.T) (*Node, uint64) {
 	t.Helper()
 
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-
-	n, db := bootstrapTestNode(t, t.TempDir(), key)
-	n.dag.Close()
-
-	validators := consensus.NewValidatorSet([]consensus.Hash{consensus.Hash(key.Public().(ed25519.PublicKey))})
-	opts := append([]consensus.Option{consensus.WithBootstrap(), consensus.WithEpochLength(1)}, n.committedStateOpts()...)
-	n.dag = consensus.New(db, validators, nil, n.systemPod, 0, key, nil, opts...)
-	n.dag.SetFeeSystem(n.state, n.feeParams(), nil)
-	n.seedGenesisState()
-	n.dag.Start()
-	t.Cleanup(func() { n.dag.Close(); _ = db.Close() })
-
-	for deadline := time.Now().Add(30 * time.Second); n.dag.Epoch() == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the node never left its first epoch")
-		}
-	}
+	n := runningFounder(t, 1)
 
 	return n, n.dag.Epoch()
 }

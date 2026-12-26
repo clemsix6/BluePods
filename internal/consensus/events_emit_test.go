@@ -650,7 +650,7 @@ func TestHandleRegisterValidator_EmitsValidatorRegistered(t *testing.T) {
 	tx := types.GetRootAsAttestedTransaction(atxBytes, 0).Transaction(nil)
 
 	buf := captureEvents(t)
-	dag.handleRegisterValidator(tx, 5)
+	dag.handleRegisterValidator(tx)
 
 	recs := eventsNamed(t, buf, events.EvValidatorRegistered)
 	if len(recs) != 1 {
@@ -665,7 +665,7 @@ func TestHandleRegisterValidator_EmitsValidatorRegistered(t *testing.T) {
 	}
 
 	// Re-registering the same validator must still fire the event.
-	dag.handleRegisterValidator(tx, 6)
+	dag.handleRegisterValidator(tx)
 	if recs := eventsNamed(t, buf, events.EvValidatorRegistered); len(recs) != 2 {
 		t.Fatalf("want 2 %s events after re-registration, got %d", events.EvValidatorRegistered, len(recs))
 	}
@@ -864,7 +864,7 @@ func TestDistributeEpochRewards_NoFeeSystem_NoRewardsEvent(t *testing.T) {
 // added/removed validator sets.
 func TestTransitionEpoch_EmitsEpochTransitioned(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+	validators, vs := newUnstakedValidatorSet(4)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil, WithEpochLength(10))
 	defer dag.Close()

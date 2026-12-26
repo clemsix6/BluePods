@@ -24,7 +24,8 @@ type snapshotResult struct {
 	trackerEntries     []consensus.ObjectTrackerEntry // trackerEntries is the set of object tracker entries
 	domainEntries      []state.DomainEntry            // domainEntries is the set of domain mappings from the snapshot
 	issuanceRateMicro  uint64                         // issuanceRateMicro is the restored thermostat rate, applied via a DAG construction Option
-	regimeState        []byte                         // regimeState is the consensus epoch/latch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
+	regimeState        []byte                         // regimeState is the consensus epoch state, applied via WithSyncedRegimeState so a joiner past the first boundary resolves epochs
+	epoch              uint64                         // epoch is the one the snapshot was cut in, set once the engine is built on it and before any round is replayed
 }
 
 // runJoin runs a node that holds nothing of its own: it syncs, then registers as
@@ -48,7 +49,6 @@ func (n *Node) runJoin() error {
 		}
 	})
 
-	// Connect to bootstrap
 	peer, err := n.network.Connect(n.cfg.BootstrapAddr)
 	if err != nil {
 		return fmt.Errorf("connect to bootstrap:\n%w", err)
@@ -73,22 +73,19 @@ func (n *Node) runJoin() error {
 	// Connect to existing validators from snapshot to form mesh network
 	n.connectToExistingValidators()
 
-	// Register as validator by sending raw tx to bootstrap
+	// Register as validator by sending raw tx to the upstream
 	if !n.cfg.Listener {
 		if err := n.registerAsValidator(); err != nil {
 			return fmt.Errorf("register validator:\n%w", err)
 		}
 	}
 
-	// Start snapshot manager
-	n.snapManager = sync.NewSnapshotManager(n.storage, n.dag)
-	n.snapManager.SetDomainExporter(n.state)
-	n.snapManager.Start()
+	n.startSnapshots()
 
 	logger.Info("joined the network", "round", n.dag.Round(), "listener", n.cfg.Listener)
 	events.NodeReady(n.dag.Round())
 
-	return n.serve()
+	return nil
 }
 
 // performSync executes the full sync process: buffer, snapshot, replay.
@@ -149,20 +146,20 @@ func (n *Node) performSync(peer *network.Peer) error {
 	}
 
 	// Fail-closed: everything above is the source's claim until a stake quorum
-	// of the checkpointed validator set attests the root this node rebuilt for
+	// of a validator set it trusts attests the root this node rebuilt for
 	// itself (see checkpoint.go for the chain). A node that cannot prove its
 	// state never reaches sync.completed, so nothing downstream — the
 	// harness's readiness gate included — ever observes it as live.
-	if err := n.verifySyncedState(rebuiltFrontier); err != nil {
+	if err := n.verifySyncedState(result.epoch, rebuiltFrontier); err != nil {
 		return fmt.Errorf("verify synced state:\n%w", err)
 	}
 
 	// Proven, and only now the node's own: a later restart resumes from this
 	// directory instead of asking a peer for the state again (see resume.go).
-	// The mark is written strictly after the gate, so the directory a REFUSED
+	// The record is written strictly after the gate, so the directory a REFUSED
 	// join leaves behind — the source's snapshot, already applied here — stays
 	// foreign and faces the gate again on the next start.
-	n.dag.AdoptState()
+	n.dag.AdoptState(n.cfg.Network.ID())
 
 	logger.Info("sync complete", "round", n.dag.Round())
 	events.SyncCompleted(n.dag.Round())
@@ -200,6 +197,12 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 		regimeState:        sync.ExtractRegimeState(snapshot),
 	}
 
+	// Refused before anything is built on it: a node that ran without the epoch state
+	// of its snapshot would weigh its rounds against another epoch's committee.
+	if err := consensus.CheckRegimeState(result.regimeState); err != nil {
+		return nil, fmt.Errorf("check snapshot regime state:\n%w", err)
+	}
+
 	// Import domain entries into state
 	if len(result.domainEntries) > 0 {
 		n.state.ImportDomains(result.domainEntries)
@@ -227,100 +230,36 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 	return result, nil
 }
 
-// initSyncedConsensus builds the DAG of a node that has just applied a snapshot.
+// initSyncedConsensus builds and starts the DAG of a node that just applied a snapshot.
 // A validator and a listener go through it alike: a listener produces nothing, but
 // it commits the same ordered log, and any setting or wiring it lacked would lead
 // it to a state no validator holds.
 func (n *Node) initSyncedConsensus(result *snapshotResult) error {
 	logger.Info("snapshot validators received", "count", len(result.validators))
-	validators := n.buildValidatorSetFromSnapshot(result.validators)
-	logger.Info("validator set created", "size", validators.Len())
 
-	// Importing reads the round and the validator minimum: both come before it.
-	opts := []consensus.Option{consensus.WithLastCommittedRound(result.lastCommittedRound)}
-	opts = append(opts, n.governedConsensusOpts()...)
-	opts = append(opts,
+	// The import reads the round the snapshot was cut at, so that option comes first.
+	if err := n.buildConsensus(
+		consensus.WithLastCommittedRound(result.lastCommittedRound),
 		consensus.WithImportData(result.vertices, result.trackerEntries),
 		consensus.WithIssuanceRate(result.issuanceRateMicro),
 		consensus.WithSyncedRegimeState(result.regimeState),
-	)
-	opts = n.appendEpochOpts(opts)
-
-	// The index rebuilt from the applied snapshot, the domain registry and the
-	// governed fee parameters. A synced validator produces vertices as soon as
-	// it is registered, so an index wired any later is not a silent gap: it
-	// anchors (0, zero root) in every vertex, and stage-1 ingress verification
-	// makes every indexed peer reject them once the vertex round leaves the
-	// genesis epoch. See committedStateOpts for the frontier seed's derivation.
-	opts = append(opts, n.committedStateOpts()...)
-
-	n.dag = consensus.New(
-		n.storage,
-		validators,
-		n.network,
-		n.systemPod,
-		0, // epoch
-		n.cfg.PrivateKey,
-		n.state,
-		opts...,
-	)
-	if err := n.dag.LoadError(); err != nil {
-		return fmt.Errorf("load consensus state:\n%w", err)
+		consensus.WithSyncedValidators(result.validators),
+	); err != nil {
+		return err
 	}
-	go n.processCommitted()
 
-	// Wire missing-ancestor recovery (synced construction site).
-	n.dag.SetVertexFetcher(n.newVertexFetcher())
+	// Before the loops run: they decide the rounds imported and replayed, and may
+	// leave the epoch of the snapshot behind at any moment.
+	result.epoch = n.dag.Epoch()
 
 	logger.Info("DAG created",
 		"validators", n.dag.ValidatorsInfo(),
 		"round", n.dag.Round(),
-		"minValidators", n.cfg.MinValidators,
 	)
 
-	n.setupValidatorCallback()
-	n.initAggregation(validators)
 	n.dag.Start()
 
 	return nil
-}
-
-// buildValidatorSetFromSnapshot creates a ValidatorSet from snapshot validators.
-// It preserves both pubkeys and network addresses from the snapshot.
-func (n *Node) buildValidatorSetFromSnapshot(validators []*consensus.ValidatorInfo) *consensus.ValidatorSet {
-	// Create empty validator set
-	vs := consensus.NewValidatorSet(nil)
-
-	logger.Info("building validator set from snapshot",
-		"count", len(validators),
-	)
-
-	// Add each validator with their full info: pubkey, QUIC address, BLS key AND
-	// stake. The stake must be carried, not dropped: the genesis holder snapshot is
-	// refrozen from this live set whenever a registration commits during the genesis
-	// epoch (freezeGenesisHolders reads d.validators), so a stake-less founder here
-	// would refreeze a zero-stake committee — its capped stake total collapses to zero
-	// and the joiner can never reach the production or strict-commit quorum, wedging
-	// the relaxed bootstrap on a committed member that can never produce.
-	//
-	// RewardCoin must also be carried explicitly: AddWithStake doubles as the
-	// epoch-holder-snapshot constructor, which intentionally omits RewardCoin (see
-	// epoch_persist.go), so dropping it here would zero the founder's reward-coin
-	// designation on every syncing node forever — the founder never re-registers to
-	// repair it the way a non-founder does, so any epoch credit targeting it lands
-	// on the bootstrap node but is silently skipped everywhere else, forking the
-	// state fingerprint.
-	for _, v := range validators {
-		vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-		vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-		logger.Debug("added validator from snapshot",
-			"pubkey", hex.EncodeToString(v.Pubkey[:8]),
-			"quic", v.QUICAddr,
-			"selfStake", v.SelfStake,
-		)
-	}
-
-	return vs
 }
 
 // connectToExistingValidators connects to all validators from the snapshot.

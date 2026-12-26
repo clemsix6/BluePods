@@ -3,14 +3,11 @@ package harness
 // clusterOpts holds a Cluster's configuration, defaulted by NewCluster and
 // customized by Option values.
 type clusterOpts struct {
-	epochLength       uint64 // epochLength is rounds per epoch (0 = node default)
-	minValidators     int    // minValidators is the consensus threshold (0 = size)
+	epochLength       uint64 // epochLength is rounds per epoch, written in the network file
 	gossipFanout      int    // gossipFanout is peers per vertex gossip (0 = node default, or size for big clusters)
 	syncBuffer        int    // syncBuffer is the sync buffer in seconds (0 = node default)
-	initialMint       uint64 // initialMint is the bootstrap mint amount
-	transitionGrace   int    // transitionGrace is grace rounds after minValidators is reached (0 = node default)
-	transitionBuffer  int    // transitionBuffer is buffer rounds after the grace period (0 = node default)
-	maxChurn          int    // maxChurn is the max validator changes per epoch (0 = unlimited)
+	initialMint       uint64 // initialMint is the whole supply of the network file, the founder's stake and coin together
+	maxChurn          int    // maxChurn is the max validator changes per epoch, written in the network file (0 = unlimited)
 	stake             uint64 // stake overrides the default equal per-validator bond amount (0 = computed)
 	withoutStakeSetup bool   // withoutStakeSetup skips NewCluster's default stake bonding
 	withoutInvariants bool   // withoutInvariants skips NewCluster's teardown invariant check
@@ -19,7 +16,7 @@ type clusterOpts struct {
 // Option configures a Cluster at construction.
 type Option func(*clusterOpts)
 
-// WithEpochLength sets the rounds per epoch.
+// WithEpochLength sets the rounds per epoch, within what the network file allows.
 func WithEpochLength(n uint64) Option {
 	return func(o *clusterOpts) { o.epochLength = n }
 }

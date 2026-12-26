@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -37,6 +38,7 @@ type Node struct {
 	snapManager *sync.SnapshotManager
 	syncBuffer  atomic.Pointer[sync.VertexBuffer] // syncBuffer holds vertices during sync
 	systemPod   [32]byte
+	start       startMode // start is how the node gets its state, decided from its data directory
 
 	// Observability sources, fed from the committed stream and submission ingress.
 	stats   *Stats         // stats accumulates transaction-derived counters
@@ -74,92 +76,103 @@ type Node struct {
 
 // NewNode creates and initializes a new node.
 func NewNode(cfg *Config) (*Node, error) {
+	if cfg.Network == nil {
+		return nil, errors.New("no network file: --network names the founders and the state every node starts from")
+	}
+
 	n := &Node{cfg: cfg, stats: newStats(), txIndex: newTxStatusIndex()}
 	n.useTUI = !cfg.LogMode && cfg.LogFormat != "json" && term.IsTerminal(int(os.Stdout.Fd()))
 
-	if err := n.initStorage(); err != nil {
-		return nil, err
-	}
-
-	if err := n.initPodVM(); err != nil {
+	if err := n.open(); err != nil {
 		n.Close()
 		return nil, err
-	}
-
-	if err := n.initState(); err != nil {
-		n.Close()
-		return nil, err
-	}
-
-	if err := n.initNetwork(); err != nil {
-		n.Close()
-		return nil, err
-	}
-
-	// Skip DAG creation for nodes that will sync: they create theirs after
-	// receiving the snapshot. A node restarting over state it already owns is
-	// not one of them, however much its flags look alike — it builds its DAG
-	// here, from the data directory, and syncs nothing (see resume.go).
-	if cfg.BootstrapAddr == "" || n.resumesFromLocalState() {
-		if err := n.initConsensus(); err != nil {
-			n.Close()
-			return nil, err
-		}
 	}
 
 	return n, nil
 }
 
-// Run starts the node and blocks until shutdown signal.
-func (n *Node) Run() error {
-	// Restart over the node's own committed state: boot from it and rejoin.
-	if n.resumesFromLocalState() {
-		return n.runResume()
+// open opens the node's components, in an order that makes it refuse what it must
+// before it leaves a trace: the checks that need no storage come before the data
+// directory is created, and the one of its content before the state is read and before
+// a socket is opened.
+func (n *Node) open() error {
+	if err := n.checkFounderKey(); err != nil {
+		return err
 	}
 
-	// Join: sync from the upstream, then participate or, in listener mode, follow
-	if !n.cfg.Bootstrap && n.cfg.BootstrapAddr != "" {
-		return n.runJoin()
+	if err := n.initPodVM(); err != nil {
+		return err
 	}
 
-	// Bootstrap mode: start fresh
-	return n.runBootstrap()
+	if err := n.initStorage(); err != nil {
+		return err
+	}
+
+	var err error
+	if n.start, err = n.decideStart(); err != nil {
+		return err
+	}
+
+	if err := n.initState(); err != nil {
+		return err
+	}
+
+	if err := n.initNetwork(); err != nil {
+		return err
+	}
+
+	// Only a resume finds in the data directory what its engine is built on. A sync
+	// replaces the storage first, and a founder has its genesis to write.
+	if n.start == startResume {
+		return n.resumeConsensus()
+	}
+
+	return nil
 }
 
-// runBootstrap starts the node in bootstrap mode. It is not exclusively the
-// genesis path: it is also Run's general fallthrough, reached by any
-// non-genesis node with no upstream — started with neither --bootstrap nor
-// --bootstrap-addr — and no resumable local state (an operator/supervisor
-// mistake — e.g. retrying a refused join without --bootstrap-addr — not a
-// fresh genesis). Only a genuine genesis start (cfg.Bootstrap) originates the
-// state in its data directory and owns it outright, so only that case marks
-// the state adopted below; marking the fallthrough case too would launder a
-// directory the join gate refused (residue: cursor and live validator set,
-// no marker — see
-// internal/consensus/adopted.go) into permanently-adopted state on the
-// strength of one misconfigured start.
-func (n *Node) runBootstrap() error {
-	if n.cfg.Bootstrap {
-		if err := consensus.MarkStateAdopted(n.storage); err != nil {
-			return fmt.Errorf("mark state adopted:\n%w", err)
-		}
+// Run starts the node and blocks until shutdown signal.
+func (n *Node) Run() error {
+	if err := n.goLive(); err != nil {
+		return err
 	}
+
+	return n.serve()
+}
+
+// goLive takes the node to the point where it follows the network and answers requests,
+// by the way decided when it was created.
+func (n *Node) goLive() error {
+	switch n.start {
+	case startResume:
+		return n.runResume()
+	case startSync:
+		return n.runJoin()
+	default:
+		return n.runFound()
+	}
+}
+
+// enterMesh opens to the network a node whose engine is built: it answers, connects to
+// the validators its state names, and serves snapshots. It registers nothing.
+func (n *Node) enterMesh() error {
+	n.setupMessageHandlers()
+	n.setupRequestHandlers()
 
 	if err := n.network.Start(); err != nil {
 		return fmt.Errorf("start network:\n%w", err)
 	}
 
-	n.setupMessageHandlers()
-	n.setupRequestHandlers()
+	n.connectToExistingValidators()
+	n.startSnapshots()
 
-	// Start snapshot manager for bootstrap nodes
+	return nil
+}
+
+// startSnapshots begins cutting the snapshots this node serves to those that join.
+func (n *Node) startSnapshots() {
 	n.snapManager = sync.NewSnapshotManager(n.storage, n.dag)
 	n.snapManager.SetDomainExporter(n.state)
 	n.snapManager.Start()
-
-	events.NodeReady(n.dag.LastCommittedRound())
-
-	return n.serve()
 }
 
 // processCommitted handles committed transactions from the DAG, feeding the

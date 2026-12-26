@@ -18,31 +18,22 @@ type historyNode struct {
 	dag   *DAG             // dag is the consensus under test
 	key   testValidator    // key is the node's own
 	opts  []Option         // opts are the settings of the network
+
+	founders []*ValidatorInfo // founders are the validators the network starts with
 }
 
 // open builds the node over its storage.
-func (n *historyNode) open(vs *ValidatorSet, extra ...Option) {
+func (n *historyNode) open(extra ...Option) {
 	params := DefaultFeeParams()
 	n.state = state.New(n.db, nil)
-	n.dag = New(n.db, vs, nil, testSystemPod, 0, n.key.privKey, nil, append(slices.Clone(n.opts), extra...)...)
+	n.dag = New(n.db, newLiveSet(n.founders), nil, testSystemPod, 0, n.key.privKey, nil, append(slices.Clone(n.opts), extra...)...)
 	n.dag.SetFeeSystem(n.state, &params, nil)
-}
-
-// restoredSet rebuilds a live validator set the way a starting node does.
-func restoredSet(infos []*ValidatorInfo) *ValidatorSet {
-	vs := NewValidatorSet(nil)
-	for _, v := range infos {
-		vs.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
-		vs.SetRewardCoin(v.Pubkey, v.RewardCoin)
-	}
-
-	return vs
 }
 
 // restart closes the node and opens it over what it wrote.
 func (n *historyNode) restart() {
 	n.dag.Close()
-	n.open(restoredSet(LoadLiveValidators(n.db)))
+	n.open()
 }
 
 // resync replaces the node by one that joins from source's snapshot.
@@ -61,11 +52,11 @@ func (n *historyNode) resync(t *testing.T, source *historyNode) {
 		t.Fatal(err)
 	}
 
-	n.open(restoredSet(cut.Validators), WithImportData(cut.Vertices, cut.TrackerEntries),
+	n.open(WithSyncedValidators(cut.Validators), WithImportData(cut.Vertices, cut.TrackerEntries),
 		WithLastCommittedRound(cut.Cursor-1), WithSyncedRegimeState(cut.Regime), WithIssuanceRate(cut.IssuanceRate))
 	n.state.SetTotalSupply(cut.Supply)
 	n.state.SetCoinsTotal(cut.CoinsTotal)
-	n.dag.AdoptState()
+	n.dag.AdoptState(Hash{})
 }
 
 // commit plays one round: its vertices, then its operations, then the cursor. It returns

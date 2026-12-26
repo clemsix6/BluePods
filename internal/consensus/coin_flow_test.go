@@ -167,9 +167,10 @@ func TestCopiedSystemPodCannotMint(t *testing.T) {
 
 // TestGenesisCoinIsACoin verifies the coin every other one descends from.
 func TestGenesisCoinIsACoin(t *testing.T) {
-	seeded := genesis.BuildInitialState(genesis.Config{InitialMint: 1_000, GenesisStake: 300}, Hash{0x01})
+	network := genesis.Network{Coins: []genesis.Coin{{Owner: genesis.Hex32{0x01}, Amount: 700}}}
+	seeded := network.InitialState()
 
-	balance, err := types.CoinBalance(types.GetRootAsObject(seeded.Coin, 0))
+	balance, err := types.CoinBalance(types.GetRootAsObject(seeded.Coins[0], 0))
 	if err != nil || balance != 700 {
 		t.Fatalf("balance = %d, err = %v, want 700", balance, err)
 	}

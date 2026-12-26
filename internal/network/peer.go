@@ -329,6 +329,12 @@ func (p *Peer) handleUniStream(stream *quic.ReceiveStream) {
 		return
 	}
 
+	// Same rule before anything handles messages: a node that is not listening yet has
+	// not seen what it drops, and must take it when the peer repeats it.
+	if !p.node.hearsMessages() {
+		return
+	}
+
 	// Check for duplicate message
 	if !p.node.dedup.Check(data) {
 		logger.Debug("dedup filtered", "peer", p.address, "bytes", len(data))

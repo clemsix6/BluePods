@@ -236,24 +236,8 @@ func buildObjSpine(t *testing.T, vals []testValidator, maxRound uint64) []scenar
 
 // newObserverDAG builds a non-producing observer over the committee: its identity key
 // is not in the validator set, so no path (vertex-triggered or the liveness loop) ever
-// self-produces and pollutes the DAG under test. The committee's stake is set equal and
-// the genesis snapshot frozen, so the anchor rule resolves epoch 0 deterministically.
+// self-produces and pollutes the DAG under test.
 func newObserverDAG(t *testing.T, vals []testValidator, opts ...Option) *DAG {
-	t.Helper()
-
-	dag := newUnfrozenObserver(t, vals, opts...)
-	setEqualStake(dag, vals, 25)
-
-	return dag
-}
-
-// newUnfrozenObserver builds an observer whose genesis snapshot is NOT yet frozen, so
-// HoldersForEpoch(0) is unresolved and the background commit loop is a no-op. Delivery
-// runs against this quiet DAG; the caller freezes the genesis (freezeGenesis) only once
-// the full DAG is local, so the commit rule is exercised on a causally-closed store and
-// never on a transient store where a child was ingested ahead of its parent. Stake is
-// set but the freeze is deferred to the caller.
-func newUnfrozenObserver(t *testing.T, vals []testValidator, opts ...Option) *DAG {
 	t.Helper()
 
 	observer := newTestValidator()
@@ -266,15 +250,22 @@ func newUnfrozenObserver(t *testing.T, vals []testValidator, opts ...Option) *DA
 	feeParams := DefaultFeeParams()
 	wiredOpts := append([]Option{WithFeeParams(&feeParams)}, opts...)
 
-	dag := New(newTestStorage(t), NewValidatorSet(keysOf(vals)), nil, testSystemPod, 0, observer.privKey, nil, wiredOpts...)
+	dag := New(newTestStorage(t), stakedSet(keysOf(vals)), nil, testSystemPod, 0, observer.privKey, nil, wiredOpts...)
 	t.Cleanup(func() { dag.Close() })
 
-	for _, v := range vals {
-		dag.validators.SetSelfStake(v.pubKey, 25)
-	}
 	disableTxAuth(dag)
 
 	return dag
+}
+
+// newQuietObserver builds an observer whose loops never start. Delivery runs against
+// this quiet DAG, and the caller sweeps the commit rule (settleDrain) only once the
+// full DAG is local, so the rule is exercised on a causally-closed store and never on
+// a transient store where a child was ingested ahead of its parent.
+func newQuietObserver(t *testing.T, vals []testValidator) *DAG {
+	t.Helper()
+
+	return newObserverDAG(t, vals, WithDeferredStart())
 }
 
 // settleDrain drives the commit rule to completion and captures the whole committed
@@ -423,12 +414,10 @@ func runPermutationTrial(t *testing.T, vals []testValidator, spine []scenarioVer
 	var refLog []CommittedTx
 
 	for node := 0; node < divNodes; node++ {
-		dag := newUnfrozenObserver(t, vals)
+		dag := newQuietObserver(t, vals)
 		rng := rand.New(rand.NewSource(seed*100 + int64(node)))
 
 		deliverPermuted(dag, spine, rng, divRounds+1, divValidators)
-		freezeGenesis(dag) // the full DAG is local; now let the commit rule run
-
 		log := settleDrain(dag)
 		logs[node] = encodeLog(log)
 		trackers[node] = encodeTracker(dag.ExportTrackerEntries())
@@ -502,7 +491,7 @@ func higherLower(a, b scenarioVertex) (win, decoy scenarioVertex) {
 // so a test can feed one half first to one node and the other half first to another.
 type equivScenario struct {
 	phaseWin   []scenarioVertex // phaseWin carries the winner and the round-2 vertices certifying it
-	phaseDecoy []scenarioVertex // phaseDecoy carries the decoy (and, when strict, its lone citer)
+	phaseDecoy []scenarioVertex // phaseDecoy carries the decoy (and, when split, its lone citer)
 	base       []scenarioVertex // base is round 0 plus the round-1 non-anchor vertices
 	winTag     string           // winTag is the winner's commit label
 	decoyTag   string           // decoyTag is the decoy's commit label
@@ -510,10 +499,10 @@ type equivScenario struct {
 
 // buildEquivScenario builds the equivocation DAG on ref's committee. The round-1
 // designated producer produces two vertices; the winner is the higher-hash one. In the
-// strict regime two of three round-2 validators cite the winner (a 2/3 quorum) and one
-// cites the decoy; in the relaxed regime every round-2 validator cites the winner and
-// the decoy is left uncited. Either way the winner is the one the citations determine.
-func buildEquivScenario(t *testing.T, refDAG *DAG, vals []testValidator, relaxed bool) equivScenario {
+// split case two of three round-2 validators cite the winner (a 2/3 quorum) and one
+// cites the decoy; otherwise every round-2 validator cites the winner and the decoy
+// is left uncited. Either way the winner is the one the citations determine.
+func buildEquivScenario(t *testing.T, refDAG *DAG, vals []testValidator, split bool) equivScenario {
 	t.Helper()
 
 	r0 := []scenarioVertex{
@@ -533,20 +522,20 @@ func buildEquivScenario(t *testing.T, refDAG *DAG, vals []testValidator, relaxed
 	o2 := genVertex(t, rest[1], 1, r0refs, 103)
 
 	sc := equivScenario{base: append(r0, o1, o2), winTag: win.tag, decoyTag: decoy.tag}
-	sc.buildRound2(t, vals, win, decoy, o1, o2, relaxed)
+	sc.buildRound2(t, vals, win, decoy, o1, o2, split)
 
 	return sc
 }
 
 // buildRound2 builds the round-2 citers and files them into the winner/decoy delivery
-// phases. Strict splits the three validators 2-1 (winner-decoy); relaxed points all
-// three at the winner and leaves the decoy uncited.
-func (sc *equivScenario) buildRound2(t *testing.T, vals []testValidator, win, decoy, o1, o2 scenarioVertex, relaxed bool) {
+// phases. A split puts the three validators 2-1 (winner-decoy); without one all three
+// point at the winner and the decoy is left uncited.
+func (sc *equivScenario) buildRound2(t *testing.T, vals []testValidator, win, decoy, o1, o2 scenarioVertex, split bool) {
 	winRefs := refsOf(win, o1, o2)
 	sc.phaseWin = []scenarioVertex{win}
 	sc.phaseDecoy = []scenarioVertex{decoy}
 
-	if relaxed {
+	if !split {
 		for i := 0; i < 3; i++ {
 			sc.phaseWin = append(sc.phaseWin, genVertex(t, vals[i], 2, winRefs, 200+i))
 		}
@@ -563,10 +552,10 @@ func (sc *equivScenario) buildRound2(t *testing.T, vals []testValidator, win, de
 // with a commit sweep between, and returns the committed log plus the commit cursor
 // observed after the first wave. The mid cursor proves whether the node committed the
 // equivocation round prematurely on a partial view.
-func runEquivNode(t *testing.T, vals []testValidator, opts []Option, first, second []scenarioVertex) ([]CommittedTx, uint64) {
+func runEquivNode(t *testing.T, vals []testValidator, first, second []scenarioVertex) ([]CommittedTx, uint64) {
 	t.Helper()
 
-	dag := newObserverDAG(t, vals, opts...)
+	dag := newObserverDAG(t, vals)
 
 	for _, sv := range first {
 		dag.AddVertex(sv.data)
@@ -605,45 +594,34 @@ func assertEquivConverged(t *testing.T, winLog, decoyLog []CommittedTx, midWin, 
 	}
 }
 
-// TestDivergence_StrictAnchorEquivocationConverges is the strict-regime equivocation
-// case the 0.5b review asked for: the designated anchor producer publishes two round-1
-// vertices, and the two halves of the network see them in opposite orders. Two of the
-// three next-round validators cite the higher-hash vertex (a 2/3 quorum), one cites the
-// lower-hash decoy. Both nodes commit the quorum-certified winner, never the
-// lowest-arrived decoy, and the decoy-first node waits rather than committing prematurely.
+// TestDivergence_StrictAnchorEquivocationConverges covers an equivocation both halves
+// of the network build on: the designated anchor producer publishes two round-1
+// vertices, seen in opposite orders. Two of the three next-round validators cite the
+// higher-hash vertex (a 2/3 quorum), one cites the lower-hash decoy. Both nodes commit
+// the quorum-certified winner, never the lowest-arrived decoy, and the decoy-first node
+// waits rather than committing prematurely.
 func TestDivergence_StrictAnchorEquivocationConverges(t *testing.T) {
-	vals, _ := newTestValidatorSet(divValidators)
-	refDAG := newObserverDAG(t, vals)
-	if refDAG.roundIsRelaxed(1) {
-		t.Fatal("round 1 must be strict for this case (minValidators 0)")
-	}
-
-	sc := buildEquivScenario(t, refDAG, vals, false)
-
-	winLog, midWin := runEquivNode(t, vals, nil, concat(sc.base, sc.phaseWin), sc.phaseDecoy)
-	decoyLog, midDecoy := runEquivNode(t, vals, nil, concat(sc.base, sc.phaseDecoy), sc.phaseWin)
-
-	assertEquivConverged(t, winLog, decoyLog, midWin, midDecoy, sc.winTag, sc.decoyTag)
+	assertEquivocationConverges(t, true)
 }
 
-// TestDivergence_RelaxedAnchorEquivocationConverges is the relaxed-regime companion:
-// during the unlatched bootstrap window the designated producer equivocates, every
-// next-round validator builds on the higher-hash vertex, and the lower-hash decoy is
-// left uncited. Under the relaxed single-supporter certificate a lowest-arrived-hash
-// rule would latch the decoy on the half that received it first; the vote-determined
-// rule commits the cited winner on both halves.
-func TestDivergence_RelaxedAnchorEquivocationConverges(t *testing.T) {
+// TestDivergence_UncitedEquivocationConverges is its companion where every next-round
+// validator builds on the higher-hash vertex and the lower-hash decoy is left uncited.
+// A lowest-arrived-hash rule would latch the decoy on the half that received it first;
+// the vote-determined rule commits the cited winner on both halves.
+func TestDivergence_UncitedEquivocationConverges(t *testing.T) {
+	assertEquivocationConverges(t, false)
+}
+
+// assertEquivocationConverges delivers one equivocation winner first to a node and decoy
+// first to another, and checks that both commit the same log.
+func assertEquivocationConverges(t *testing.T, split bool) {
+	t.Helper()
+
 	vals, _ := newTestValidatorSet(divValidators)
-	opts := []Option{WithMinValidators(divValidators)}
-	refDAG := newObserverDAG(t, vals, opts...)
-	if !refDAG.roundIsRelaxed(1) {
-		t.Fatal("round 1 must be relaxed for this case (unlatched bootstrap)")
-	}
+	sc := buildEquivScenario(t, newObserverDAG(t, vals), vals, split)
 
-	sc := buildEquivScenario(t, refDAG, vals, true)
-
-	winLog, midWin := runEquivNode(t, vals, opts, concat(sc.base, sc.phaseWin), sc.phaseDecoy)
-	decoyLog, midDecoy := runEquivNode(t, vals, opts, concat(sc.base, sc.phaseDecoy), sc.phaseWin)
+	winLog, midWin := runEquivNode(t, vals, concat(sc.base, sc.phaseWin), sc.phaseDecoy)
+	decoyLog, midDecoy := runEquivNode(t, vals, concat(sc.base, sc.phaseDecoy), sc.phaseWin)
 
 	assertEquivConverged(t, winLog, decoyLog, midWin, midDecoy, sc.winTag, sc.decoyTag)
 }

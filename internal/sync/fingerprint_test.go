@@ -181,8 +181,7 @@ func TestComputeFingerprint_ParentBitFlipChangesFingerprint(t *testing.T) {
 // TestComputeFingerprint_SupplyInvariantAtGenesis verifies the fingerprint's
 // supply terms satisfy coins_total + total_bonded + deposits + fees_in_flight
 // == total_supply on a freshly seeded genesis state: coins_total starts at the
-// coin's balance and total_bonded at the founder's seeded stake (Task 5), so
-// the two sum exactly to total_supply with zero deposits and zero fees.
+// coins' balances and total_bonded at the founders' stakes, so the two sum exactly to total_supply with zero deposits and zero fees.
 func TestComputeFingerprint_SupplyInvariantAtGenesis(t *testing.T) {
 	dag, st := newFingerprintTestPair(t)
 
@@ -192,10 +191,13 @@ func TestComputeFingerprint_SupplyInvariantAtGenesis(t *testing.T) {
 	var owner [32]byte
 	owner[0] = 0x42
 
-	cfg := genesis.Config{InitialMint: 1_000_000, GenesisStake: 300_000, QUICAddress: "quic://founder:9000"}
-	is := genesis.BuildInitialState(cfg, owner)
+	network := &genesis.Network{
+		Founders: []genesis.Founder{{Key: owner, Owner: genesis.Hex32{0x44}, Address: "192.0.2.1:9000", Stake: 300_000}},
+		Coins:    []genesis.Coin{{Owner: owner, Amount: 700_000}, {Owner: genesis.Hex32{0x43}, Amount: 5}},
+	}
 
-	dag.SeedGenesis(is)
+	dag.ValidatorSet().AddWithStake(owner, network.Founders[0].Address, [48]byte{}, network.Founders[0].Stake, 0, false)
+	dag.SeedGenesis(network.InitialState(), network.ID())
 
 	fp := ComputeFingerprint(dag, st)
 
@@ -203,5 +205,29 @@ func TestComputeFingerprint_SupplyInvariantAtGenesis(t *testing.T) {
 	if sum != fp.TotalSupply {
 		t.Errorf("supply mismatch: coinsTotal(%d) + totalBonded(%d) + deposits(%d) + feesInFlight(%d) = %d, want totalSupply %d",
 			fp.CoinsTotal, fp.TotalBonded, fp.Deposits, fp.FeesInFlight, sum, fp.TotalSupply)
+	}
+}
+
+// TestComputeFingerprint_CoversEveryStartingCoin changes the starting coins one at a
+// time, a founder's and another's. A coin whose balance escaped the fingerprint would
+// let two nodes diverge without a word.
+func TestComputeFingerprint_CoversEveryStartingCoin(t *testing.T) {
+	dag, st := newFingerprintTestPair(t)
+	params := consensus.DefaultFeeParams()
+	dag.SetFeeSystem(st, &params, nil)
+
+	network := &genesis.Network{Coins: []genesis.Coin{{Owner: genesis.Hex32{1}, Amount: 700}, {Owner: genesis.Hex32{2}, Amount: 5}}}
+	dag.SeedGenesis(network.InitialState(), network.ID())
+	last := ComputeFingerprint(dag, st).Checksum
+
+	for i := range network.Coins {
+		network.Coins[i].Amount++
+		st.SetObject(network.InitialState().Coins[i])
+
+		next := ComputeFingerprint(dag, st).Checksum
+		if next == last {
+			t.Errorf("the balance of starting coin %d is not in the fingerprint", i)
+		}
+		last = next
 	}
 }

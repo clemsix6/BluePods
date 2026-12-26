@@ -43,7 +43,7 @@ func TestDeparture_RefusesANewRegistration(t *testing.T) {
 	leaver := vals[1].pubKey
 	atx := buildRegisterATXWithReward(t, leaver, testSystemPod, "127.0.0.1:9000", straddleRewardCoin(0))
 	register := func() string {
-		return dag.handleRegisterValidator(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil), 11)
+		return dag.handleRegisterValidator(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil))
 	}
 
 	dag.pendingRemovals[leaver] = true

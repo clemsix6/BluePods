@@ -107,11 +107,10 @@ func (h *history) openNode(t *testing.T) *historyNode {
 		WithMaxChurnPerEpoch(h.model.maxChurn), WithThermostat(thermostatParams{AutoRestakeMille: h.model.restakeMille}),
 	}}
 
-	vs := NewValidatorSet(nil)
 	for _, v := range h.validators {
-		vs.AddWithStake(v.pubKey, "", [48]byte{}, h.model.members[v.pubKey].self, 0, false)
+		n.founders = append(n.founders, &ValidatorInfo{Pubkey: v.pubKey, SelfStake: h.model.members[v.pubKey].self})
 	}
-	n.open(vs)
+	n.open()
 
 	var coins uint64
 	for _, owner := range ascending(h.model.purses) {
@@ -125,8 +124,7 @@ func (h *history) openNode(t *testing.T) *historyNode {
 	n.state.SetCoinsTotal(coins)
 	n.state.SetTotalSupply(coins + n.dag.totalBonded())
 
-	freezeGenesis(n.dag)
-	n.dag.AdoptState()
+	n.dag.AdoptState(Hash{})
 
 	return n
 }

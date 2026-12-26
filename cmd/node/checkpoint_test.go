@@ -61,61 +61,13 @@ func TestParseTrustCheckpoint_RejectsMalformed(t *testing.T) {
 	}
 }
 
-// TestValidateTrustAnchor_SyncingNodeMustPinSomething is the mandatory-flag
-// rule: a node that will sync either pins a checkpoint or opts out loudly.
-// There is no third option, because the third option is trusting the source's
-// own validator set, which proves nothing.
-func TestValidateTrustAnchor_SyncingNodeMustPinSomething(t *testing.T) {
-	full := strings.Repeat("ab", 32)
-
-	cases := []struct {
-		name string
-		cfg  Config
-		want error
-	}{
-		{"genesis bootstrap needs nothing", Config{Bootstrap: true}, nil},
-		{"joiner with a checkpoint", Config{BootstrapAddr: "127.0.0.1:9000", TrustCheckpoint: "3:" + full}, nil},
-		{"joiner opting out", Config{BootstrapAddr: "127.0.0.1:9000", InsecureBootstrap: true}, nil},
-		{"joiner with nothing", Config{BootstrapAddr: "127.0.0.1:9000"}, errNoTrustAnchor},
-		{"joiner with a malformed checkpoint", Config{BootstrapAddr: "127.0.0.1:9000", TrustCheckpoint: "3:beef"}, errCheckpointFormat},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.cfg.validateTrustAnchor()
-
-			if tc.want == nil && err != nil {
-				t.Fatalf("validateTrustAnchor() = %v, want nil", err)
-			}
-			if tc.want != nil && !errors.Is(err, tc.want) {
-				t.Fatalf("validateTrustAnchor() = %v, want %v", err, tc.want)
-			}
-		})
-	}
-}
-
-// TestValidateTrustAnchor_RejectsBothAtOnce refuses an ambiguous
-// configuration: verified and unverified are a choice, and a node started with
-// both would leave an operator believing the checkpoint is being enforced.
-func TestValidateTrustAnchor_RejectsBothAtOnce(t *testing.T) {
-	cfg := Config{
-		BootstrapAddr:     "127.0.0.1:9000",
-		TrustCheckpoint:   "3:" + strings.Repeat("ab", 32),
-		InsecureBootstrap: true,
-	}
-
-	if err := cfg.validateTrustAnchor(); err == nil {
-		t.Fatal("--insecure-bootstrap beside --trust-checkpoint must be refused, not silently resolved")
-	}
-}
-
 // joinedNode builds the joiner a snapshot produces and stops its loops, so
 // every assertion below reads a settled node. The DAG stays usable: the gate
 // reads the vertex store and the index seam, never the commit loop.
 func joinedNode(t *testing.T, src syncSource) *Node {
 	t.Helper()
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	if err := n.initSyncedConsensus(src.result); err != nil {
 		t.Fatalf("initSyncedConsensus: %v", err)
 	}
@@ -231,7 +183,7 @@ func TestVerifyJoin_TamperedSnapshotNeverReachesQuorum(t *testing.T) {
 
 	n.cfg.TrustCheckpoint = publishedCheckpoint(t, src)
 
-	err := n.verifyJoin(src.frontier, 300*time.Millisecond)
+	err := n.verifyJoin(src.result.epoch, src.frontier, 300*time.Millisecond)
 	if !errors.Is(err, errAnchorQuorum) {
 		t.Fatalf("verifyJoin error = %v, want errAnchorQuorum: a tampered snapshot must never go live", err)
 	}
@@ -251,33 +203,13 @@ func TestVerifySyncedState_RefusalIsObservable(t *testing.T) {
 
 	logs := captureLogs(t)
 
-	if err := n.verifySyncedState(src.frontier); !errors.Is(err, errCheckpointMismatch) {
+	if err := n.verifySyncedState(src.result.epoch, src.frontier); !errors.Is(err, errCheckpointMismatch) {
 		t.Fatalf("verifySyncedState error = %v, want errCheckpointMismatch", err)
 	}
 
 	if !strings.Contains(logs.String(), `"event":"node.stopping"`) ||
 		!strings.Contains(logs.String(), `"reason":"`+reasonSyncUnverified+`"`) {
 		t.Fatalf("a refused join must emit node.stopping with reason %q, got:\n%s", reasonSyncUnverified, logs.String())
-	}
-}
-
-// TestVerifySyncedState_InsecureBootstrapSkipsLoudly covers the escape hatch:
-// it verifies nothing, and it says so in terms an operator cannot mistake for
-// a healthy join.
-func TestVerifySyncedState_InsecureBootstrapSkipsLoudly(t *testing.T) {
-	src := syncSnapshotFromLiveNode(t)
-	n := joinedNode(t, src)
-
-	n.cfg.InsecureBootstrap = true
-
-	logs := captureLogs(t)
-
-	if err := n.verifySyncedState(src.frontier); err != nil {
-		t.Fatalf("--insecure-bootstrap must skip verification, got: %v", err)
-	}
-
-	if !strings.Contains(logs.String(), "INSECURE BOOTSTRAP") {
-		t.Fatalf("the escape hatch must warn loudly, got:\n%s", logs.String())
 	}
 }
 

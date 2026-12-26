@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -42,7 +43,16 @@ func startTestBootstrap(t *testing.T) *Node {
 		t.Fatalf("new node: %v", err)
 	}
 
-	if err := n.Start(NodeArgs{Bootstrap: true, SystemPod: podPath}); err != nil {
+	podBytes, err := os.ReadFile(podPath)
+	if err != nil {
+		t.Fatalf("read system pod: %v", err)
+	}
+	network := filepath.Join(dir, "network.json")
+	if err := writeNetwork(network, n, blake3.Sum256(podBytes), resolveOptions(1, nil)); err != nil {
+		t.Fatalf("write network: %v", err)
+	}
+
+	if err := n.Start(NodeArgs{Network: network, SystemPod: podPath}); err != nil {
 		t.Fatalf("start node: %v", err)
 	}
 

@@ -33,7 +33,6 @@ func TestInitIndex_RestartRebuildMatchesNeverRestarted(t *testing.T) {
 	// a test calling it while that loop records frontiers would be the one
 	// unsynchronized writer.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 	n1.dag.Close()
 
 	owner := deriveOwner(privKey)
@@ -55,8 +54,6 @@ func TestInitIndex_RestartRebuildMatchesNeverRestarted(t *testing.T) {
 	n2, db2 := bootstrapTestNode(t, dir, privKey)
 	defer db2.Close()
 	defer n2.dag.Close()
-
-	n2.seedGenesisState() // guarded re-seed: restores the founder, does not re-track
 
 	if got := n2.idxManager.Root(); got != wantRoot {
 		t.Errorf("restarted index root = %x, want %x (session 1, never restarted)", got[:4], wantRoot[:4])
@@ -85,7 +82,6 @@ func TestInitIndex_BootSeedDoesNotStealCursorRound(t *testing.T) {
 	// Session 1: seed genesis and let the live commit loop decide at least
 	// one round, so the restart below restores a nonzero commit cursor.
 	n1, db1 := bootstrapTestNode(t, dir, privKey)
-	n1.seedGenesisState()
 	waitForCommit(t, n1.dag, n1.dag.LastCommittedRound(), 1)
 	n1.dag.Close()
 	if err := db1.Close(); err != nil {
@@ -105,7 +101,6 @@ func TestInitIndex_BootSeedDoesNotStealCursorRound(t *testing.T) {
 		t.Fatal("test misconfigured: session 1 persisted no decided round")
 	}
 
-	n2.seedGenesisState()
 	bootRoot := n2.idxManager.Root()
 
 	// A mutation lands in the cursor round's batch: committed state changes
@@ -189,8 +184,6 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 	live, db := bootstrapTestNode(t, dir, privKey)
 	t.Cleanup(func() { db.Close() })
 
-	live.seedGenesisState()
-
 	waitForCommit(t, live.dag, live.dag.LastCommittedRound(), 1)
 	live.dag.Close()
 
@@ -245,11 +238,11 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 }
 
 // syncedJoiner builds the cmd/node-level shape of a node that joins by sync:
-// its own storage, network handle and state, with the snapshot's domains
-// imported, and NO pre-existing DAG or index — NewNode skips initConsensus
-// entirely whenever BootstrapAddr is set, so everything the joiner runs on is
-// built by the sync-side construction paths.
-func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
+// its own storage, network handle and state, the founders of the source's network,
+// the snapshot's domains imported, and NO pre-existing DAG or index — NewNode builds
+// no engine for a node that syncs, so everything the joiner runs on is built by the
+// sync-side construction paths.
+func syncedJoiner(t *testing.T, src syncSource) *Node {
 	t.Helper()
 
 	db, err := storage.New(t.TempDir())
@@ -273,7 +266,7 @@ func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
 		cfg: &Config{
 			PrivateKey:    privKey,
 			BootstrapAddr: "127.0.0.1:1",
-			MinValidators: 1,
+			Network:       src.live.cfg.Network,
 		},
 		storage:   db,
 		network:   net,
@@ -289,8 +282,8 @@ func syncedJoiner(t *testing.T, result *snapshotResult) *Node {
 		t.Fatalf("init state: %v", err)
 	}
 
-	if len(result.domainEntries) > 0 {
-		n.state.ImportDomains(result.domainEntries)
+	if len(src.result.domainEntries) > 0 {
+		n.state.ImportDomains(src.result.domainEntries)
 	}
 
 	if err := n.initState(); err != nil {
@@ -349,7 +342,7 @@ func assertSyncedIndex(t *testing.T, n *Node, frontier uint64, wantRoot [32]byte
 func TestInitSyncedConsensus_RebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	if err := n.initSyncedConsensus(src.result); err != nil {
 		t.Fatalf("initSyncedConsensus: %v", err)
 	}
@@ -367,7 +360,7 @@ func TestInitSyncedConsensus_RebuildsIndex(t *testing.T) {
 func TestInitSyncedConsensus_ListenerRebuildsIndex(t *testing.T) {
 	src := syncSnapshotFromLiveNode(t)
 
-	n := syncedJoiner(t, src.result)
+	n := syncedJoiner(t, src)
 	n.cfg.Listener = true
 	if err := n.initSyncedConsensus(src.result); err != nil {
 		t.Fatalf("initSyncedConsensus: %v", err)
@@ -394,7 +387,9 @@ func TestInitSyncedConsensus_DomainOwnerMutationChangesRoot(t *testing.T) {
 	tampered.domainEntries = append([]state.DomainEntry(nil), src.result.domainEntries...)
 	tampered.domainEntries[0].Owner[0] ^= 0xFF
 
-	n := syncedJoiner(t, &tampered)
+	src.result = &tampered
+
+	n := syncedJoiner(t, src)
 	if err := n.initSyncedConsensus(&tampered); err != nil {
 		t.Fatalf("initSyncedConsensus: %v", err)
 	}
@@ -428,8 +423,6 @@ func TestInitIndex_FreshBootBuildsNonEmptyRoot(t *testing.T) {
 	if n.idxManager == nil {
 		t.Fatal("construction did not build the index manager")
 	}
-
-	n.seedGenesisState()
 
 	if n.idxManager.Root() == ([32]byte{}) {
 		t.Error("index root is empty after genesis seeding; the reserve coin never reached the index")

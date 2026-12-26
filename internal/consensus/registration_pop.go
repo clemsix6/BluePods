@@ -1,14 +1,17 @@
 package consensus
 
-import "BluePods/internal/attest"
+import (
+	"BluePods/internal/attest"
+	"BluePods/internal/types"
+)
 
 // reasonBLSPoPInvalid is the tx.committed reason for a register_validator
 // transaction that does not prove possession of a BLS public key.
 const reasonBLSPoPInvalid = "bls_pop_invalid"
 
 // reasonMalformedArgs is the tx.committed reason for a register_validator
-// transaction whose args do not decode as a registration's, or whose address is
-// empty or too long.
+// transaction whose args do not decode as a registration's, whose address is
+// empty or too long, or which does not declare the one singleton it creates.
 const reasonMalformedArgs = "malformed_args"
 
 // reasonValidatorLeaving is the tx.committed reason for a register_validator
@@ -16,6 +19,13 @@ const reasonMalformedArgs = "malformed_args"
 // complete all the same, so accepting the registration would announce a member the
 // next boundary forgets.
 const reasonValidatorLeaving = "validator_leaving"
+
+// createsOneSingleton reports whether a transaction declares the creation of one
+// singleton and nothing else, which is what a registration creates. The pod fails on
+// any other declaration, after the sender has joined the validator set.
+func createsOneSingleton(tx *types.Transaction) bool {
+	return tx.CreatedObjectsReplicationLength() == 1 && tx.CreatedObjectsReplication(0) == 0
+}
 
 // verifiedRegistrationBLSKey returns the BLS public key a register_validator
 // transaction may be credited with, and false when the registration must be

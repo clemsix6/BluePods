@@ -408,11 +408,6 @@ func TestCommitRoundProcessing(t *testing.T) {
 	defer dag.Close()
 	disableTxAuth(dag)
 
-	// Commit quorum is stake-weighted; seed the founder's self-stake as genesis
-	// does so the single validator carries the whole capped stake and commits.
-	dag.validators.SetSelfStake(validators[0].pubKey, 100)
-	freezeGenesis(dag) // freeze the single-validator genesis committee for the anchor path
-
 	dag.SubmitTx(atxBytes)
 
 	// With 1 staked validator, its vertices carry full stake quorum.
@@ -466,12 +461,11 @@ func TestDirectAnchorVerdict_StakeWeighted(t *testing.T) {
 
 	// votingCap 90% so the equal-share floor (50%) does not clamp the big stake
 	// below the 2/3 threshold; this isolates the stake-weighting behavior.
+	vs.SetSelfStake(validators[0].pubKey, 90) // big
+	vs.SetSelfStake(validators[1].pubKey, 10) // small
+
 	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithVotingCapMille(900))
 	defer dag.Close()
-
-	dag.validators.SetSelfStake(validators[0].pubKey, 90) // big
-	dag.validators.SetSelfStake(validators[1].pubKey, 10) // small
-	freezeGenesis(dag)                                    // freeze the epoch-0 committee for the anchor path
 
 	// Case 1: the designated producer's round-N vertex is cited at round N+1 only by
 	// the SMALL (10%) validator → below the 2/3 stake quorum, so it does NOT certify.
@@ -556,11 +550,6 @@ func TestCommittedTxOutput(t *testing.T) {
 	dag := New(db, vs, mock, testSystemPod, 1, validators[0].privKey, nil)
 	defer dag.Close()
 	disableTxAuth(dag)
-
-	// Commit quorum is stake-weighted; seed the founder's self-stake as genesis
-	// does so the single validator carries full stake quorum and self-commits.
-	dag.validators.SetSelfStake(validators[0].pubKey, 100)
-	freezeGenesis(dag) // freeze the single-validator genesis committee for the anchor path
 
 	dag.SubmitTx(atxBytes)
 
@@ -827,39 +816,6 @@ func TestHandleRegisterValidator_EpochAdditionsTracked(t *testing.T) {
 	}
 }
 
-// TestHandleRegisterValidator_TriggersTransition tests that when minValidators
-// is reached, transitionRound is set.
-func TestHandleRegisterValidator_TriggersTransition(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(2)
-	mock := &mockBroadcaster{}
-
-	// Set minValidators=3, currently we have 2
-	dag := New(db, vs, mock, testSystemPod, 0, validators[0].privKey, nil,
-		WithMinValidators(3),
-	)
-	defer dag.Close()
-	disableTxAuth(dag)
-
-	// Verify transition has not fired yet
-	if dag.transitionRound.Load() >= 0 {
-		t.Fatal("transition should not have fired yet")
-	}
-
-	// Register a third validator to hit minValidators=3
-	newVal := newTestValidator()
-
-	atxBytes := buildValidRegisterATX(t, newVal.pubKey, testSystemPod, "quic://x:2")
-	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
-
-	dag.executeTx(atx, 10, Hash{}, nil, Hash{})
-
-	// Transition should now be set
-	if dag.transitionRound.Load() < 0 {
-		t.Fatal("transition should have fired when minValidators was reached")
-	}
-}
-
 // =============================================================================
 // Deregister Validator Tests (via executeTx commit path)
 // =============================================================================
@@ -948,7 +904,7 @@ func TestHandleDeregisterValidator_WrongFunction(t *testing.T) {
 // the next one.
 func TestDeregisterThenEpoch_FullPath(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+	validators, vs := newUnstakedValidatorSet(4)
 	mock := &mockBroadcaster{}
 
 	dag := New(db, vs, mock, testSystemPod, 0, validators[0].privKey, nil,
@@ -2213,6 +2169,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	senderVec := builder.CreateByteVector(sender[:])
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 	argsVec := builder.CreateByteVector(args)
 
 	types.TransactionStart(builder)
@@ -2220,6 +2177,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
 	types.TransactionAddMaxGas(builder, DefaultFeeParams().MinGas)
 	txOff := types.TransactionEnd(builder)
@@ -2239,6 +2197,14 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	builder.Finish(atxOff)
 
 	return builder.FinishedBytes()
+}
+
+// oneSingleton writes the creations a registration declares: one singleton.
+func oneSingleton(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
+	types.TransactionStartCreatedObjectsReplicationVector(builder, 1)
+	builder.PrependUint16(0)
+
+	return builder.EndVector(1)
 }
 
 // encodeRegisterValidatorArgsBorsh encodes register_validator args in Borsh format.
@@ -2275,6 +2241,7 @@ func buildRegisterATXWithReward(t *testing.T, sender Hash, pod Hash, quicAddr st
 	senderVec := builder.CreateByteVector(sender[:])
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 	argsVec := builder.CreateByteVector(args)
 
 	types.TransactionStart(builder)
@@ -2282,6 +2249,7 @@ func buildRegisterATXWithReward(t *testing.T, sender Hash, pod Hash, quicAddr st
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
 	txOff := types.TransactionEnd(builder)
 
@@ -2311,12 +2279,14 @@ func buildRegisterATXWithShortSender(t *testing.T, pod Hash) []byte {
 	senderVec := builder.CreateByteVector(make([]byte, 16)) // short sender
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 
 	types.TransactionStart(builder)
 	types.TransactionAddHash(builder, hashVec)
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	txOff := types.TransactionEnd(builder)
 
 	types.AttestedTransactionStartObjectsVector(builder, 0)

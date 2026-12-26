@@ -94,7 +94,7 @@ func TestRawRange_CostIgnoresTheHistory(t *testing.T) {
 	for round := uint64(1); round < rounds; round++ {
 		var hash Hash
 		binary.BigEndian.PutUint64(hash[:], round)
-		s.indexLocked(round, hash)
+		s.indexLocked(round, hash, v.pubKey)
 	}
 
 	var before, after runtime.MemStats

@@ -21,7 +21,7 @@ func TestRewards_DelegationBeforeTheFirstBoundaryEarns(t *testing.T) {
 	if !dag.handleDelegate(buildDelegateTx(t, delegator, coin, validator, "delegate", 1000, true)) {
 		t.Fatal("setup: delegation refused")
 	}
-	freezeGenesis(dag)
+	dag.freezeFounders(dag.validators)
 	dag.transitionEpoch(10)
 	fundReward(dag, store, vals, 0, 3000, 5)
 	dag.transitionEpoch(20)

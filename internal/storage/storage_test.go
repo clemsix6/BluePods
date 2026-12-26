@@ -163,3 +163,27 @@ func TestLargeValue(t *testing.T) {
 		t.Error("Get returned different value for large object")
 	}
 }
+
+// TestEmpty checks that a storage is empty until something is written to it, and again
+// once nothing is left.
+func TestEmpty(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if !s.Empty() {
+		t.Error("a new storage is not empty")
+	}
+
+	_ = s.Set([]byte{0}, nil)
+	if s.Empty() {
+		t.Error("a storage holding one key is empty")
+	}
+
+	_ = s.Delete([]byte{0})
+	if !s.Empty() {
+		t.Error("a storage whose only key was deleted is not empty")
+	}
+}

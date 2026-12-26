@@ -95,7 +95,7 @@ func TestHolders_UnreadableStateIsNotLoaded(t *testing.T) {
 		}
 	}
 
-	for n := 1; n < 17+2*(4+len(encodeHolderSnapshot(frozenPair()))); n++ {
+	for n := 1; n < 8+2*(4+len(encodeHolderSnapshot(frozenPair()))); n++ {
 		if err := new(DAG).applyRegimeState(good[:n]); !errors.Is(err, errHolderRecord) {
 			t.Fatalf("a snapshot cut after %d bytes: load error %v", n, err)
 		}

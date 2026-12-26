@@ -34,10 +34,11 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 	nullKey := make([]byte, blsKeyLen)
 
 	cases := map[string]struct {
-		addr   string // addr is the address registered
-		noKey  bool   // noKey registers without a BLS key
-		key    []byte // key replaces the sender's own BLS key, under the same proof
-		reason string // reason is the refusal expected, empty when the validator joins
+		addr   string   // addr is the address registered
+		noKey  bool     // noKey registers without a BLS key
+		key    []byte   // key replaces the sender's own BLS key, under the same proof
+		reps   []uint16 // reps replaces the declared creations, one singleton
+		reason string   // reason is the refusal expected, empty when the validator joins
 	}{
 		"ordinary address":          {addr: honestAddr},
 		"one byte":                  {addr: "x"},
@@ -50,14 +51,17 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 		"point at infinity as key":  {addr: honestAddr, key: append([]byte{0xC0}, nullKey[1:]...), reason: reasonBLSPoPInvalid},
 		"key shorter than it is":    {addr: honestAddr, key: nullKey[:47], reason: reasonBLSPoPInvalid},
 		"nothing but empty lengths": {addr: "", noKey: true, reason: reasonMalformedArgs},
+		"replicated creation":       {addr: honestAddr, reps: []uint16{5}, reason: reasonMalformedArgs},
+		"one creation too many":     {addr: honestAddr, reps: []uint16{0, 0}, reason: reasonMalformedArgs},
+		"no creation":               {addr: honestAddr, reps: []uint16{}, reason: reasonMalformedArgs},
 	}
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			rig := newCommitRig(t, true)
-			want := make(map[Hash]string)
+			want := make(map[Hash]readBack)
 			for _, v := range rig.dag.validators.All() {
-				want[v.Pubkey] = v.QUICAddr
+				want[v.Pubkey] = readBack{addr: v.QUICAddr, stake: v.SelfStake}
 			}
 
 			sender, senderID := newAccount(t)
@@ -72,7 +76,12 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 				key, proof = nil, nil
 			}
 
-			register := rigTx{key: sender, fn: "register_validator", reps: []uint16{0},
+			reps := []uint16{0}
+			if c.reps != nil {
+				reps = c.reps
+			}
+
+			register := rigTx{key: sender, fn: "register_validator", reps: reps,
 				args: encodeRegisterValidatorArgsBorsh([]byte(c.addr), key, proof)}
 			atx := rig.sign(register)
 			verdict := rig.commit(t, atx)
@@ -83,7 +92,7 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 			}
 			if !joins {
 				tx := types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil)
-				if got := rig.dag.handleRegisterValidator(tx, 1); got != c.reason {
+				if got := rig.dag.handleRegisterValidator(tx); got != c.reason {
 					t.Fatalf("refused as %q, want %q", got, c.reason)
 				}
 			}
@@ -98,18 +107,24 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 				t.Fatalf("an honest validator no longer joins: %+v", v)
 			}
 
-			want[honestID] = honestAddr
+			want[honestID] = readBack{addr: honestAddr}
 			if joins {
-				want[senderID] = c.addr
+				want[senderID] = readBack{addr: c.addr}
 			}
 			requireReadBack(t, rig, want)
 		})
 	}
 }
 
+// readBack is what a restarting node must read back of one validator.
+type readBack struct {
+	addr  string // addr is its network address
+	stake uint64 // stake is its self-stake, zero for one that only registered
+}
+
 // requireReadBack checks the validators a restarting node reads back are exactly
-// want, by identity and address, and that none brings a stake along.
-func requireReadBack(t *testing.T, rig *commitRig, want map[Hash]string) {
+// want, by identity, address and stake.
+func requireReadBack(t *testing.T, rig *commitRig, want map[Hash]readBack) {
 	t.Helper()
 
 	back := decodeLiveValidators(encodeLiveValidators(rig.dag.validators))
@@ -118,7 +133,7 @@ func requireReadBack(t *testing.T, rig *commitRig, want map[Hash]string) {
 	}
 
 	for _, v := range back {
-		if addr, ok := want[v.Pubkey]; !ok || addr != v.QUICAddr || v.SelfStake != 0 {
+		if w, ok := want[v.Pubkey]; !ok || w != (readBack{addr: v.QUICAddr, stake: v.SelfStake}) {
 			t.Fatalf("read back %x at %d bytes of address with stake %d", v.Pubkey[:4], len(v.QUICAddr), v.SelfStake)
 		}
 	}

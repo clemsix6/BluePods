@@ -28,6 +28,7 @@ type store struct {
 	byRound     map[uint64][]Hash // vertex hashes per round
 	rounds      []uint64          // rounds that hold a vertex, ascending: the keys of byRound
 	latestRound uint64            // highest round seen
+	lastRounds  map[Hash]uint64   // highest round each producer holds a vertex at
 
 	// committedVertices is the set of vertex hashes already folded into a commit
 	// batch, loaded from storage at boot so a restart never re-applies them.
@@ -51,6 +52,7 @@ func newStore(db *storage.Storage) *store {
 		db:                  db,
 		ledger:              db.Ledger(),
 		byRound:             make(map[uint64][]Hash),
+		lastRounds:          make(map[Hash]uint64),
 		committedVertices:   make(map[Hash]bool),
 		quarantinedVertices: make(map[Hash]bool),
 	}
@@ -73,29 +75,46 @@ func newStore(db *storage.Storage) *store {
 // above the commit cursor, so undecided rounds resolve identically after a restart.
 // One prefix scan over the round index at boot, the same order as loadCommittedFlags.
 func (s *store) loadByRound() {
-	_ = s.db.IteratePrefix(prefixRound, func(key, _ []byte) error {
+	_ = s.db.IteratePrefix(prefixRound, func(key, value []byte) error {
 		if len(key) != len(prefixRound)+8+32 {
 			return nil
 		}
 
 		round := binary.BigEndian.Uint64(key[len(prefixRound) : len(prefixRound)+8])
-		var hash Hash
+		var hash, producer Hash
 		copy(hash[:], key[len(prefixRound)+8:])
+		copy(producer[:], value)
 
-		s.indexLocked(round, hash)
+		s.indexLocked(round, hash, producer)
 		return nil
 	})
 }
 
-// indexLocked records a vertex under its round. Rounds mostly arrive in order, so
-// keeping them sorted usually costs one append. Caller holds mu.
-func (s *store) indexLocked(round uint64, hash Hash) {
+// indexLocked records a stored vertex in the in-memory indexes. Rounds mostly arrive in
+// order, so keeping them sorted usually costs one append. The caller must hold s.mu,
+// except at boot.
+func (s *store) indexLocked(round uint64, hash, producer Hash) {
 	if len(s.byRound[round]) == 0 {
 		at, _ := slices.BinarySearch(s.rounds, round)
 		s.rounds = slices.Insert(s.rounds, at, round)
 	}
 
 	s.byRound[round] = append(s.byRound[round], hash)
+
+	if last, ok := s.lastRounds[producer]; !ok || round > last {
+		s.lastRounds[producer] = round
+	}
+}
+
+// lastRoundOf returns the highest round the producer holds a vertex at. The bool is
+// false when it holds none, which round 0 alone would not tell.
+func (s *store) lastRoundOf(producer Hash) (uint64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	round, ok := s.lastRounds[producer]
+
+	return round, ok
 }
 
 // add stores a vertex. Returns false if already exists.
@@ -121,7 +140,7 @@ func (s *store) add(data []byte, hash Hash, round uint64, producer Hash) bool {
 	}
 	_ = s.db.SetBatch(pairs)
 
-	s.indexLocked(round, hash)
+	s.indexLocked(round, hash, producer)
 
 	return true
 }
@@ -432,7 +451,7 @@ func (s *store) importVertexLocked(entry VertexEntry) bool {
 		{Key: makeVertexKey(hash), Value: entry.Data},
 		{Key: makeRoundKey(entry.Round, hash), Value: producer[:]},
 	})
-	s.indexLocked(entry.Round, hash)
+	s.indexLocked(entry.Round, hash, producer)
 
 	if entry.Committed {
 		s.markVertexCommittedLocked(hash)

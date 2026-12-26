@@ -31,7 +31,7 @@ func rewardsDAG(t *testing.T, stakes []uint64) (*DAG, *mockCoinStore, []testVali
 	}
 
 	store.SetTotalSupply(dag.totalBonded())
-	freezeGenesis(dag)
+	dag.freezeFounders(dag.validators)
 
 	return dag, store, vals
 }

@@ -34,11 +34,11 @@ func TestSupplyInvariant(t *testing.T) {
 	defer dag.Close()
 
 	founder := deriveInvariantOwner()
-	is := genesis.BuildInitialState(genesis.Config{InitialMint: 1_000_000, GenesisStake: 0}, founder)
-	dag.SeedGenesis(is)
+	network := &genesis.Network{Coins: []genesis.Coin{{Owner: founder, Amount: 1_000_000}}}
+	dag.SeedGenesis(network.InitialState(), network.ID())
 
 	// The genesis coin is the founder's funded singleton.
-	coinID := is.CoinID
+	coinID := genesis.GenesisCoinID(founder)
 
 	// 1. Fee-paying transfer: debit a consumed fee from the coin (no created
 	//    objects, so storage is 0); the pooled fee accrues to epochFees.
@@ -77,7 +77,7 @@ func newInvariantDAG(t *testing.T, db *storage.Storage, st *state.State) *DAG {
 	t.Helper()
 
 	validators, vs := newTestValidatorSet(4)
-	dag := New(db, vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil)
+	dag := New(db, vs, &mockBroadcaster{}, testSystemPod, 0, validators[0].privKey, nil, WithDeferredStart())
 
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(st, &params, nil)

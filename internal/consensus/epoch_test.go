@@ -61,8 +61,6 @@ func TestCommitEpochForRound_PinnedToSnapshotTiming(t *testing.T) {
 	)
 	defer dag.Close()
 
-	dag.InitEpochHolders()
-
 	// Simulate the boundary commit: at round 100 commitRound runs first.
 	const boundaryRound = 100
 
@@ -195,17 +193,17 @@ func TestTransitionEpoch_CarriesStake(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(3)
 
+	// Seed distinct stake on the founders; jail the third validator.
+	vs.SetSelfStake(validators[0].pubKey, 100)
+	vs.AddDelegated(validators[0].pubKey, 50)
+	vs.SetSelfStake(validators[1].pubKey, 200)
+	vs.SetSelfStake(validators[2].pubKey, 300)
+	vs.Jail(validators[2].pubKey)
+
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
 	)
 	defer dag.Close()
-
-	// Seed distinct stake on the live set; jail the third validator.
-	dag.validators.SetSelfStake(validators[0].pubKey, 100)
-	dag.validators.AddDelegated(validators[0].pubKey, 50)
-	dag.validators.SetSelfStake(validators[1].pubKey, 200)
-	dag.validators.SetSelfStake(validators[2].pubKey, 300)
-	dag.validators.Jail(validators[2].pubKey)
 
 	dag.transitionEpoch(10)
 
@@ -238,7 +236,7 @@ func TestTransitionEpoch_CarriesStake(t *testing.T) {
 // TestTransitionEpoch_AppliesPendingRemovals tests that removed validators are excluded.
 func TestTransitionEpoch_AppliesPendingRemovals(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+	validators, vs := newUnstakedValidatorSet(4)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -302,40 +300,26 @@ func TestMidEpochRegistration_NotInEpochHolders(t *testing.T) {
 	}
 }
 
-// TestSnapshotEpochHolders_UniformAcrossSelfAdd proves the epoch-boundary holder
-// freeze is a pure function of COMMITTED membership, not the transient live set.
-// A joining node optimistically self-adds its own registration to the LIVE
-// validator set before that registration commits (cmd/node/registration.go
-// selfAddToValidatorSet -> AddValidator). Such a phantom sits in the live set on
-// that node ONLY, is absent from committedMembers, and — never having committed —
-// is absent from epochAdditions too, so the addition filter would admit it. If the
-// boundary freeze reads the live set, the self-adding node freezes a committee
-// with one extra holder while every peer freezes without it. That frozen set drives
-// Rendezvous sharding and BLS quorum resolution, so the fork is durable: an ATX
-// proof then verifies on the self-adder and is rejected as an invalid aggregate on
-// its peers. Both nodes share identical committed history, so their frozen snapshots
-// MUST be byte-identical.
-func TestSnapshotEpochHolders_UniformAcrossSelfAdd(t *testing.T) {
+// TestSnapshotEpochHolders_CommittedMembersOnly checks that the holders frozen at an
+// epoch boundary follow from COMMITTED membership alone. A validator that one node
+// holds in its live set without a committed registration must not enter its committee:
+// that set drives Rendezvous sharding and BLS quorum resolution, so a proof would then
+// verify on that node and be rejected by its peers.
+func TestSnapshotEpochHolders_CommittedMembersOnly(t *testing.T) {
 	v0, v1, v2 := newTestValidator(), newTestValidator(), newTestValidator()
 	phantom := newTestValidator()
 	members := []Hash{v0.pubKey, v1.pubKey, v2.pubKey}
 
-	dagSelf := New(newTestStorage(t), NewValidatorSet(members), nil, testSystemPod, 0, v0.privKey, nil,
+	dagSelf := New(newTestStorage(t), stakedSet(members), nil, testSystemPod, 0, v0.privKey, nil,
 		WithEpochLength(10))
 	defer dagSelf.Close()
 
-	dagPeer := New(newTestStorage(t), NewValidatorSet(members), nil, testSystemPod, 0, v0.privKey, nil,
+	dagPeer := New(newTestStorage(t), stakedSet(members), nil, testSystemPod, 0, v0.privKey, nil,
 		WithEpochLength(10))
 	defer dagPeer.Close()
 
-	// Both nodes carry the identical committed committee, frozen at genesis exactly
-	// as the production commit path freezes it from committed registrations.
-	freezeGenesis(dagSelf)
-	freezeGenesis(dagPeer)
-
-	// dagSelf ONLY performs the optimistic self-add of a not-yet-committed
-	// registration — exactly what selfAddToValidatorSet does before the commit.
-	dagSelf.AddValidator(phantom.pubKey, "quic://phantom:9090", [48]byte{0xAA})
+	// dagSelf ONLY holds a validator whose registration never committed.
+	dagSelf.validators.Add(phantom.pubKey, "quic://phantom:9090", [48]byte{0xAA})
 
 	// Drive both across the SAME epoch boundary.
 	dagSelf.transitionEpoch(10)
@@ -345,12 +329,12 @@ func TestSnapshotEpochHolders_UniformAcrossSelfAdd(t *testing.T) {
 	peerBlob := encodeHolderSnapshot(dagPeer.EpochHolders())
 
 	if !bytes.Equal(selfBlob, peerBlob) {
-		t.Fatalf("frozen epoch holder snapshots diverged across an optimistic self-add: self len=%d, peer len=%d — the self-adding node froze the uncommitted phantom into the epoch committee",
+		t.Fatalf("frozen epoch holder snapshots diverged: self len=%d, peer len=%d, one node froze the uncommitted phantom into the epoch committee",
 			dagSelf.EpochHolders().Len(), dagPeer.EpochHolders().Len())
 	}
 
 	if dagSelf.EpochHolders().Contains(phantom.pubKey) {
-		t.Fatalf("self-adding node froze the uncommitted phantom %x into the epoch committee", phantom.pubKey[:4])
+		t.Fatalf("one node froze the uncommitted phantom %x into the epoch committee", phantom.pubKey[:4])
 	}
 }
 
@@ -369,7 +353,7 @@ func TestMidEpochRegistration_InEpochHoldersAfterTransition(t *testing.T) {
 
 	// Add new validator mid-epoch
 	newVal := newTestValidator()
-	dag.validators.Add(newVal.pubKey, "", [48]byte{})
+	admitCommittedMember(dag, newVal, testStake)
 
 	// Second epoch transition should include the new validator
 	dag.transitionEpoch(200)
@@ -405,7 +389,7 @@ func TestDeregister_StaysActiveUntilEpoch(t *testing.T) {
 // TestDeregister_RemovedAfterEpoch tests that deregistered validator is gone after boundary.
 func TestDeregister_RemovedAfterEpoch(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+	validators, vs := newUnstakedValidatorSet(4)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -429,7 +413,7 @@ func TestDeregister_RemovedAfterEpoch(t *testing.T) {
 // TestMultipleEpochTransitions tests 3+ epoch transitions in sequence.
 func TestMultipleEpochTransitions(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(5)
+	validators, vs := newUnstakedValidatorSet(5)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -449,7 +433,7 @@ func TestMultipleEpochTransitions(t *testing.T) {
 
 	// Epoch 2: add new validator, remove validator 3
 	newVal := newTestValidator()
-	dag.validators.Add(newVal.pubKey, "", [48]byte{})
+	admitCommittedMember(dag, newVal, testStake)
 	dag.pendingRemovals[validators[3].pubKey] = true
 	dag.transitionEpoch(20)
 
@@ -507,63 +491,31 @@ func TestEpochTransition_CallbackFired(t *testing.T) {
 	}
 }
 
-// TestInitEpochHolders tests that InitEpochHolders sets up the initial epoch state.
-func TestInitEpochHolders(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+// TestFoundersResolveEpoch0 checks that the founders are the committee of epoch 0 from
+// construction on, whether or not the node has epochs.
+func TestFoundersResolveEpoch0(t *testing.T) {
+	for name, epochLength := range map[string]uint64{"with_epochs": 10, "without_epochs": 0} {
+		t.Run(name, func(t *testing.T) {
+			validators, vs := newTestValidatorSet(4)
+			dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, validators[0].privKey, nil,
+				WithEpochLength(epochLength))
+			defer dag.Close()
 
-	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
-		WithEpochLength(10),
-	)
-	defer dag.Close()
-
-	dag.InitEpochHolders()
-
-	// InitEpochHolders is a no-op: the genesis epoch keeps no snapshot from the live
-	// (still-forming, per-node-divergent) set. Until the genesis snapshot is frozen
-	// from committed registrations, epoch 0 is UNRESOLVED — HoldersForEpoch returns
-	// false so the anchor path waits, never falling back to the live set.
-	if dag.epochHolders != nil {
-		t.Fatal("epochHolders should remain nil in the genesis epoch")
-	}
-
-	if _, ok := dag.HoldersForEpoch(0); ok {
-		t.Fatal("genesis epoch must NOT resolve to the live set before the snapshot is frozen")
-	}
-
-	// Once the genesis snapshot is frozen from the committed committee, epoch 0
-	// resolves to that frozen snapshot.
-	freezeGenesis(dag)
-
-	holders, ok := dag.HoldersForEpoch(0)
-	if !ok {
-		t.Fatal("genesis epoch holders should resolve to the frozen genesis snapshot")
-	}
-
-	if holders.Len() != 4 {
-		t.Errorf("expected 4 genesis epoch holders, got %d", holders.Len())
-	}
-}
-
-// TestInitEpochHolders_DisabledWhenNoEpochs tests that InitEpochHolders is a no-op without epochs.
-func TestInitEpochHolders_DisabledWhenNoEpochs(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
-
-	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil)
-	defer dag.Close()
-
-	dag.InitEpochHolders()
-
-	if dag.epochHolders != nil {
-		t.Error("epochHolders should remain nil when epochs are disabled")
+			holders, ok := dag.HoldersForEpoch(0)
+			if !ok {
+				t.Fatal("epoch 0 must resolve before the first round")
+			}
+			if holders.Len() != len(validators) {
+				t.Errorf("epoch 0 has %d holders, want the %d founders", holders.Len(), len(validators))
+			}
+		})
 	}
 }
 
 // TestChurnLimit_CapsRemovals tests that excess removals are deferred.
 func TestChurnLimit_CapsRemovals(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(6)
+	validators, vs := newUnstakedValidatorSet(6)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -614,7 +566,6 @@ func TestChurnLimit_CapsAdditions(t *testing.T) {
 	)
 	defer dag.Close()
 
-	// First epoch to initialize holders
 	dag.transitionEpoch(10)
 
 	if dag.EpochHolders().Len() != 4 {
@@ -625,7 +576,7 @@ func TestChurnLimit_CapsAdditions(t *testing.T) {
 	newVals := make([]testValidator, 5)
 	for i := 0; i < 5; i++ {
 		newVals[i] = newTestValidator()
-		dag.validators.Add(newVals[i].pubKey, "", [48]byte{})
+		admitCommittedMember(dag, newVals[i], testStake)
 		dag.epochAdditions = append(dag.epochAdditions, newVals[i].pubKey)
 	}
 
@@ -670,7 +621,7 @@ func TestChurnLimit_CapsAdditions(t *testing.T) {
 // TestChurnLimit_NoLimitWhenDisabled tests that maxChurn=0 means unlimited.
 func TestChurnLimit_NoLimitWhenDisabled(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(6)
+	validators, vs := newUnstakedValidatorSet(6)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -1168,7 +1119,7 @@ func TestScannerReplicationPassedCorrectly(t *testing.T) {
 // validator deregisters → epoch transition → scanner detects redistribution.
 func TestEpochTransition_ValidatorLeaves_ObjectsRedistributed(t *testing.T) {
 	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(4)
+	validators, vs := newUnstakedValidatorSet(4)
 
 	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil,
 		WithEpochLength(10),
@@ -1180,9 +1131,6 @@ func TestEpochTransition_ValidatorLeaves_ObjectsRedistributed(t *testing.T) {
 	obj2 := Hash{0x02}
 	dag.tracker.trackObject(obj1, 1, 2, 0, 0, Hash{})
 	dag.tracker.trackObject(obj2, 1, 2, 0, 0, Hash{})
-
-	// Initialize epoch holders
-	dag.InitEpochHolders()
 
 	// Record epoch holders before
 	holdersBefore := dag.EpochHolders().Len()
@@ -1745,15 +1693,6 @@ func TestEpochTransition_ViaCommitPath(t *testing.T) {
 	dag.OnEpochTransition(func(epoch uint64) {
 		lastEpoch = epoch
 	})
-
-	dag.InitEpochHolders()
-
-	// Stake is now the commit-quorum weight (a zero-stake set cannot commit by
-	// the degenerate-safety guard), so seed the founder's self-stake the way
-	// genesis does. With a single staked validator it carries the whole capped
-	// stake and reaches quorum on its own.
-	dag.validators.SetSelfStake(validators[0].pubKey, 100)
-	freezeGenesis(dag) // freeze the genesis committee so the anchor path resolves epoch 0
 
 	// With 1 staked validator, round R is committed when its stake is a 2/3
 	// majority of the holder snapshot and there is a vertex at round R+2.
