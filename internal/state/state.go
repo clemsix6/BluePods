@@ -1,14 +1,12 @@
 package state
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 	"math/bits"
 	"sync"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-	"github.com/zeebo/blake3"
 
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
@@ -592,11 +590,7 @@ func txLocksDeposits(tx *types.Transaction) bool {
 
 // computeObjectID generates a deterministic object ID: blake3(txHash || index_u32_LE).
 func computeObjectID(txHash [32]byte, index uint32) Hash {
-	var buf [36]byte
-	copy(buf[:32], txHash[:])
-	binary.LittleEndian.PutUint32(buf[32:], index)
-
-	return blake3.Sum256(buf[:])
+	return types.CreatedObjectID(txHash, index)
 }
 
 // rebuildObjectWithIDAndFees rebuilds an Object with a custom ID and overridden fees.
@@ -662,17 +656,23 @@ func writeObjectOwner(data []byte, newOwner [32]byte, newParentKind byte, newVer
 // reads the same network-uniform declared set the accounting uses, not the pod
 // output, so on every holder the two agree.
 func (s *State) applyDeletedObjects(tx *types.Transaction) {
-	data := tx.DeletedObjectsBytes()
-	const idSize = 32
-
 	sender := extractSender(tx)
 
-	for i := 0; i+idSize <= len(data); i += idSize {
-		var id Hash
-		copy(id[:], data[i:i+idSize])
-
+	for _, id := range declaredDeletions(tx) {
 		s.deleteHeldContent(id, sender)
 	}
+}
+
+// declaredDeletions lists the objects a transaction declares deleted.
+func declaredDeletions(tx *types.Transaction) []Hash {
+	data := tx.DeletedObjectsBytes()
+	ids := make([]Hash, 0, len(data)/len(Hash{}))
+
+	for ; len(data) >= len(Hash{}); data = data[len(Hash{}):] {
+		ids = append(ids, Hash(data[:len(Hash{})]))
+	}
+
+	return ids
 }
 
 // deleteHeldContent removes a deleted object's stored content, but only for a

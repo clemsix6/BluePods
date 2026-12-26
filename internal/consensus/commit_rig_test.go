@@ -311,3 +311,8 @@ func splitArgs(amount uint64, owner Hash) []byte {
 func refAt(id Hash, version uint64) []genesis.ObjectRefData {
 	return []genesis.ObjectRefData{{ID: id, Version: version}}
 }
+
+// createArgs encodes the system pod's create_object arguments.
+func createArgs(owner Hash, replication uint16, content string) []byte {
+	return append(binary.LittleEndian.AppendUint16(bytes.Clone(owner[:]), replication), borshBytes(content)...)
+}

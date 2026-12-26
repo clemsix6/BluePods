@@ -367,7 +367,12 @@ func TestExecuteTx_PodDeletionOfParentRejected(t *testing.T) {
 	dag.tracker.trackObject(child, 0, 0, 0, objectParentKind, parent)
 
 	atx := types.GetRootAsAttestedTransaction(buildDeletionATX(sender, gasCoin, 500, parent, 3, sender), 0)
+	buf := captureEvents(t)
 	dag.executeTx(atx, 1, Hash{}, nil, Hash{})
+
+	if committed := eventsNamed(t, buf, events.EvTxCommitted); len(committed) != 1 || committed[0]["reason"] != "delete_has_children" {
+		t.Fatalf("want the parented object to be the reason, got %v", committed)
+	}
 
 	if verdict := <-dag.Committed(); verdict.Success || verdict.Reason != FailOps {
 		t.Fatalf("pod carve-out deletion of a parented object must be rejected, got %+v", verdict)
