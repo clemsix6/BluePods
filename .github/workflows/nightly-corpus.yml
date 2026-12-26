@@ -137,7 +137,7 @@ jobs:
           code=0
           go test ./test/scenarios/ -run "^${SCENARIO}\$" -v -count=1 -timeout 30m \
             -artifacts -outputdir "$RUNNER_TEMP/corpus" > "$log" 2>&1 || code=$?
-          grep -E '^ *--- ' "$log" || true
+          grep -E '^ *--- |measured: ' "$log" || true
           if [ "$code" -ne 0 ]; then
             tail -100 "$log"
           fi
