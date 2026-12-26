@@ -389,6 +389,8 @@ If you have written Solidity or Move, the model will feel familiar: a function r
 
 Gas metering is implemented through WASM instrumentation: a separate tool (`wasm-gas`) injects calls to the `gas()` host function into the pod's bytecode before deployment. This ensures metering is transparent to the developer and cannot be bypassed.
 
+Every instruction counts for one. An instruction that moves, fills or allocates memory does as much work as it is asked to, so it counts for one more per 32 bytes, and so do the host functions that copy the input into the pod and the output out of it. The rest is bounded rather than priced: a pod holds at most 16 MB of memory and returns at most 1 MB, and going past either fails the call.
+
 The default gas budget is 10,000,000 units per transaction. If execution exceeds this budget, it is immediately aborted and the transaction reverts. Fees are deducted regardless. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
 
 ### System pod
