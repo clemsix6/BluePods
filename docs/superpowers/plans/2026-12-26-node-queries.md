@@ -138,9 +138,22 @@ type Round struct {
 	Number, FinalWith  uint64     // FinalWith is 0 while the round is not final
 	State              RoundState // RoundOpen, RoundCommitted, RoundSkipped
 	Clock, FinalAt     int64
+	FinalAfter         int64      // ms from its first arrival to its finality, measured once by this node's clock; 0 when not measured
 	Signed, Total      uint64     // weight of its distinct producers, and of all holders
 	Executed, Refused  uint32     // decided transactions whose vertex is in this round; may still grow once it is final
-	Vertices           []consensus.StoredVertex
+	Vertices           []Vertex
+}
+type Vertex struct { // 56 bytes: what 10,000 idle rounds of 100 validators can hold in 64 MB
+	Hash     consensus.Hash
+	Producer *consensus.Hash // one copy of the key for the whole window
+	At       int64           // when this node stored it, Unix ms of its own clock, 0 when unknown
+	Txs      uint32
+	// and what tells whether its weight is counted, unexported
+}
+type Presence struct {
+	First  uint64 // the later of the window's start and the first round it signed there; 0 when it signed none
+	Last   uint64 // the last decided round it signed
+	Signed uint32 // decided rounds it signed
 }
 type Tx struct {
 	consensus.DecidedTx
@@ -156,7 +169,7 @@ func (w *Window) Transactions(before Position, limit int) []*Tx
 func (w *Window) RoundTransactions(number uint64, before Position, limit int) []*Tx
 func (w *Window) Transaction(hash consensus.Hash) (*Tx, bool)
 func (w *Window) HoldersAt(epoch uint64) *consensus.ValidatorSet
-func (w *Window) Presence(producer consensus.Hash) (last uint64, signed uint32)
+func (w *Window) Presence(producer consensus.Hash) Presence
 ```
 
 **Decisions:**
@@ -170,7 +183,10 @@ func (w *Window) Presence(producer consensus.Hash) (last uint64, signed uint32)
 - `Stored` and `Decide` may name the same vertex in either order. The second one completes the first: `At`, `Weight` and `Total` are filled where they were 0, and kept where they were known.
 - Two vertices of one producer in a round count its weight once in `Signed` and once in `Presence`.
 - Cost of a transaction: its fixed size plus the length of its strings and slices, plus 80 bytes for its two index entries. Drop the oldest round while over either bound or while it is below `State.OldestRound`.
-- One holder set is kept per epoch the window covers, by reference.
+- One holder set is kept per epoch the window covers, by reference: the last one told. The set of the first epoch grows with each registration until the strict regime starts, so a later one replaces an earlier one, bytes included.
+- For the same reason what is told last wins for `Total`, and `Signed` never exceeds it.
+- `Presence` counts decided rounds only. A vertex of a round not decided yet counts when that round is.
+- The slice of a round is made for as many vertices as the round before it had, so that growth leaves no spare room.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -220,7 +236,7 @@ func (w *Window) Status() Status
 **Decisions:**
 
 - A committed anchor at round R makes final, with R, every open round below R. Its own round stays open.
-- Time to final of a round: `FinalAt` minus the earliest `At` of its vertices. Rounds without any `At` do not count.
+- Time to final of a round: `FinalAt` minus the earliest `At` of its vertices, set once in `FinalAfter` when it becomes final, at least 1. It is not measured when a vertex of the round has no known arrival then, as after a restart: the first arrival known would be a guess. The median, the curve and the announcements read that field and nothing else.
 - Network time is the median of the last five anchor clocks, and never goes back. Nothing checks the clock a producer signs, so one more than a minute ahead of this node's own does not count: without that rule, three wrong ones out of five would freeze the rates until a restart. A clock in the past is harmless, it only holds the median still for a while.
 - `CatchingUp` when the highest stored round is more than 50 above the last decided one. `Final` is then -1.
 - The status is computed once per `Decide` and read by copy. The package reads the clock of the machine through an unexported `now func() time.Time` field.
@@ -327,9 +343,11 @@ func (w *Window) Changed() <-chan struct{}                                      
 - `Snapshot` takes the announcement in progress and copies its own content in one hold of the window lock, and carries the number of that announcement. What follows is in the next one: no gap, nothing twice.
 - An announcement in progress holds at most 4,096 vertices, 256 rounds and 1,024 outcomes. Past that it is worth nothing: whoever closes it, `Flush` or `Snapshot`, empties the buffer and takes a number instead of appending it, so every reader gets a snapshot. This is the case of a node that catches up.
 - Until something calls `Flush`, the announcement in progress stops growing at these bounds. `Encode` may be nil as long as nothing calls it.
-- Numbers start at 1, and a series is never 0. `After` accepts every number from the one just before the oldest message kept to the latest given. A snapshot taken before anything happened carries 0, and `After(0)` then waits like any other.
+- Numbers start at 1 and keep rising in a new series, so that an old number is never taken for a new one. A series is never 0. `After` accepts every number from the one just before the oldest message kept to the latest given. A snapshot taken before anything happened carries 0, and `After(0)` then waits like any other.
 - When 65,535 producers have a number, the window draws a new series and starts again.
 - The buffer drops its oldest messages past `cfg.Buffer` bytes, and never its latest.
+- A reader applies `Producers`, then `Vertices`, then `Rounds`, then the rest: the fields are declared in that order. It takes `Changed()` before it calls `After()`.
+- `Encode` runs without the window lock but under `flushMu`: it may call `Asking`, never `Flush` nor `Snapshot`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -364,6 +382,8 @@ func TestBuffer_StaysWithinItsBytes(t *testing.T)
 - [ ] **Step 4:** Reintroduce three defects by hand, one at a time, check that a test fails each time, and undo them: finality includes the anchor's own round; a refused copy overwrites a decided one; `Snapshot` takes its number after its copy. Name the failing tests in the report.
 - [ ] **Step 5:** Run `go vet ./internal/recent/ ./internal/consensus/` and `go test ./internal/recent/ -race -count=1 -timeout 5m`. Expected: PASS.
 - [ ] **Step 6:** Commit "Window checked against a plain model".
+
+**As built.** `finality.go` came with task 1. The package also has `holders.go`, `producers.go` and `feed.go`. A gap in the decided rounds makes the window start again at the later one, and a round decided twice is ignored. A vertex above the last decided round never pushes that round out: `Start()` can then be one more than the last decided round, so nobody subtracts one from the other without a check. Network time is unknown until five clocks have come, and rates until ten seconds of it have passed. `Learn` ignores "refused", which every node knows by itself.
 
 ---
 
@@ -563,7 +583,7 @@ One `Encode…`/`Decode…` pair per message, in the style of `messages.go`: `Li
 - A not-known duration, round or median is a flag, not a special number.
 - A transaction carries whether it calls the system pod, the number of objects it really created, and the detail of its first operation. The comment of the first says why: any pod can name a function "split".
 - A transaction carries the clock of the round that decided it, so a list needs no other request to show when.
-- A round carries its time to final as a duration, which the node computes from its own clock at both ends. `Clock` is the time of the network and arrival is the time of the node: no reader may subtract one from the other, and the comment of each field says which one it is.
+- A round carries its time to final as a duration, `Round.FinalAfter`, which the window measured from this node's clock at both ends. `Clock` is the time of the network and arrival is the time of the node: no reader may subtract one from the other, and the comment of each field says which one it is.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -587,7 +607,8 @@ func TestRecentQueries_FullListsFitTheirSize(t *testing.T)          // 64 rounds
 **Decisions:**
 
 - `StatusResponse` holds section 8 of the spec: signing round (`dag.Round()`), last decided, oldest, window start, clock, epoch and its length, rates, median, objects, supply, registered, committee, curve, system pod, peers, strict regime.
-- `ListNodes` is sorted by key and starts after the given one. Weight and membership of the committee come from the frozen set of the current epoch, stakes from the live one, presence from the window. "Rounds decided" is counted from the later of the window's start and the validator's first round there.
+- The round an answer was read at is `Status().Round` of the window, taken before any lookup, never `dag.Published()`: that one moves before the round is filed, and an answer would claim a round it has not read. The same goes for `GetOutcomes`.
+- `ListNodes` is sorted by key and starts after the given one. Weight and membership of the committee come from the frozen set of the current epoch, stakes from the live one, presence from the window. "Rounds decided" is counted from `Presence.First`.
 - A limit of 0 or above the maximum means the maximum.
 
 - [ ] **Step 1:** Tests: each limit and each continuation, an empty window, a node in the middle of a catch-up, a validator jailed, on its way out, and registered but not yet in the committee.
@@ -763,7 +784,8 @@ func (p *Pace) Silent(now time.Time) bool                   // something sent, n
 **Decisions:**
 
 - `internal/network` does not import `internal/recent`: the messages have their own structs. `internal/feed` imports both and converts, so that the node and the benchmark of task 21 use the same encoder.
-- One goroutine flushes the window every 100 ms, whether or not someone reads, and calls `Want` on the announced transactions only when there is at least one reader.
+- One goroutine flushes the window every 100 ms, whether or not someone reads, and calls `Want` on the announced transactions only when there is at least one reader. It learns them from its own wrapper around `Encode`, which sees every announcement, the ones closed by `Snapshot` included. Opening or resuming a stream calls `Want` on what it replays.
+- An unknown outcome with `ScopeHolders` and no doubt is written as "being asked": the question leaves with the announcement.
 - Per reader: wait for `Changed`, an acknowledgement or a timer; send what `After` gives; when it refuses, send a snapshot, at most one per second.
 - Opening: series and last number. Another series, 0 or a number out of the buffer gives a snapshot.
 - The snapshot carries the nodes as `ListNodes` gives them, 1,000 at most.
