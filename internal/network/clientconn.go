@@ -23,11 +23,18 @@ const (
 	// maxClientPendingBytesPerIP caps the memory the requests of one IP may hold.
 	maxClientPendingBytesPerIP = 8 << 20 // 8 MB
 
-	// clientRateBurst is the token-bucket burst size per IP.
-	clientRateBurst = 64
+	// clientRateBurst is the token-bucket burst size per IP. Several people may share an
+	// address, and each wallet asks a few times a second while it follows a transaction.
+	clientRateBurst = 256
 
 	// clientRatePerSecond is the steady-state request rate per IP.
-	clientRatePerSecond = 32
+	clientRatePerSecond = 128
+
+	// clientBytesPerToken is how many bytes, received or sent, cost an IP as much as one
+	// more request. Moving bytes is most of what a client costs, and a request of a few
+	// bytes may call for megabytes: counting requests alone would let one IP keep several
+	// cores busy.
+	clientBytesPerToken = 16 << 10
 
 	// clientRefillTime is how long an empty allowance takes to be whole again.
 	clientRefillTime = clientRateBurst * time.Second / clientRatePerSecond
@@ -52,7 +59,7 @@ type ipScope struct {
 	conns        int       // conns is the number of live connections from this IP
 	streams      int       // streams is the number of in-flight request streams
 	pendingBytes int       // pendingBytes is the memory held by requests in flight
-	tokens       float64   // tokens is the current token-bucket allowance
+	tokens       float64   // tokens is the current token-bucket allowance, below zero for an IP in debt
 	lastRefill   time.Time // lastRefill is when tokens were last replenished
 }
 
@@ -155,8 +162,8 @@ func (g *clientGate) admitStream(ip string, size int) error {
 	return nil
 }
 
-// reserveBytes counts size more bytes held by a request of an IP. It returns a typed
-// ResourceLimitError when they exceed the IP's budget.
+// reserveBytes counts size more bytes held by a request of an IP, and makes the IP pay for
+// them. It returns a typed ResourceLimitError when they exceed the IP's budget.
 func (g *clientGate) reserveBytes(ip string, size int) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -167,8 +174,17 @@ func (g *clientGate) reserveBytes(ip string, size int) error {
 	}
 
 	s.pendingBytes += size
+	s.chargeBytes(size)
 
 	return nil
+}
+
+// chargeBytes makes an IP pay for the size bytes of an answer.
+func (g *clientGate) chargeBytes(ip string, size int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.scopeFor(ip).chargeBytes(size)
 }
 
 // releaseStream frees the stream slot of a request and the bytes it had reserved.
@@ -180,6 +196,13 @@ func (g *clientGate) releaseStream(ip string, reserved int) {
 		s.streams--
 		s.pendingBytes -= reserved
 	}
+}
+
+// chargeBytes takes from the token bucket what size bytes cost. It may leave the IP in
+// debt: what is under way goes on, and its next requests wait until the debt is paid.
+func (s *ipScope) chargeBytes(size int) {
+	s.refill(time.Now())
+	s.tokens -= float64(size) / clientBytesPerToken
 }
 
 // refill replenishes the token bucket for the time elapsed since the last refill.
@@ -272,6 +295,8 @@ func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
 	if err != nil {
 		return
 	}
+
+	n.clientGate.chargeBytes(ip, len(response))
 
 	stream.SetWriteDeadline(time.Now().Add(clientIdleTimeout))
 	writeMessage(stream, response)

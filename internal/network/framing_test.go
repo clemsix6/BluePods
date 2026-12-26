@@ -125,6 +125,17 @@ func fillBudget(t *testing.T, conn *quic.Conn) *quic.Stream {
 	return holder
 }
 
+// payDebt makes whole again the allowance of every IP, for a test that moves many bytes to
+// check something else.
+func payDebt(n *Node) {
+	n.clientGate.mu.Lock()
+	defer n.clientGate.mu.Unlock()
+
+	for _, s := range n.clientGate.scopes {
+		s.tokens = clientRateBurst
+	}
+}
+
 // TestClientStream_AnnouncedBytesBlockNobody checks a request that announces the whole
 // byte budget of its IP and sends nothing leaves the other clients of that IP served.
 func TestClientStream_AnnouncedBytesBlockNobody(t *testing.T) {
@@ -148,8 +159,9 @@ func TestClientStream_AnnouncedBytesBlockNobody(t *testing.T) {
 // body, the refusals use up none of the connection's streams, and requests are served
 // again when the holder ends.
 func TestClientStream_OverBudget(t *testing.T) {
-	conn := dialAsClient(t, func(data []byte) []byte { return data })
+	n, conn := serveClient(t, func(data []byte) []byte { return data })
 	holder := fillBudget(t, conn)
+	payDebt(n)
 
 	const size = 4 << 20
 	start := time.Now()
@@ -177,6 +189,34 @@ func TestClientStream_OverBudget(t *testing.T) {
 	served.Write(announce(2, []byte("ok")))
 	if got, err := readMessage(served); err != nil || string(got) != "ok" {
 		t.Fatalf("request after the budget was freed: %q, %v", got, err)
+	}
+}
+
+// TestClientStream_LongMessagesUseUpTheRate checks a client pays for the bytes of its
+// request and for those of the answer: a long one goes through whole, and the request
+// that follows is refused.
+func TestClientStream_LongMessagesUseUpTheRate(t *testing.T) {
+	const long = (clientRateBurst + clientRatePerSecond) * clientBytesPerToken
+
+	for name, tc := range map[string]struct{ request, answer int }{
+		"long request": {long, 1},
+		"long answer":  {1, long},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := dialAsClient(t, func([]byte) []byte { return make([]byte, tc.answer) })
+
+			first := openClientStream(t, conn)
+			first.Write(announce(tc.request, make([]byte, tc.request)))
+			if got, err := readMessage(first); err != nil || len(got) != tc.answer {
+				t.Fatalf("got %d bytes of %d, %v", len(got), tc.answer, err)
+			}
+
+			next := openClientStream(t, conn)
+			next.Write(announce(1, []byte{0}))
+			if _, err := readMessage(next); err == nil {
+				t.Fatal("the next request was served")
+			}
+		})
 	}
 }
 
