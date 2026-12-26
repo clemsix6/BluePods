@@ -68,10 +68,10 @@ Holding two thirds of the stake does not make a round final. A late vertex can s
 
 ### What it holds
 
-- **Rounds:** for each round, its producers, how many transactions each vertex carries and when it arrived, the share of stake that signed, the decision, the round it became final with, its time, and the number of transactions applied through it.
-- **Transactions:** for each one, its vertex and position, its round and the round it became final with, sender, payer, function or operation kinds, first modified object, fee, outcome and reason, and the first 64 bytes of its arguments, which is enough to describe a payment in words.
+- **Rounds:** for each round, its producers, how many transactions each vertex carries and when it arrived, the share of stake that signed, the decision, the round it became final with, its time, and how many of its transactions were executed or refused. "Executed" claims no success: it is the only count that is the same on every node.
+- **Transactions:** for each one, its vertex and position, its round and the round it became final with, sender, payer, whether it calls the system pod, function or operation kinds, first modified object, fee, number of objects created, outcome and reason, and 64 bytes that let a list describe it in words: the start of its arguments, or the detail of its first declared operation.
 - **Submissions:** the hash of each transaction this node received and has not seen decided.
-- **A curve:** thirty points of thirty seconds, each with rounds, transactions applied, transactions refused and median time to final. It has its own fixed storage, so it covers fifteen minutes whatever the pace.
+- **A curve:** thirty points of thirty seconds, each with rounds, transactions executed, transactions refused and median time to final. It has its own fixed storage, so it covers fifteen minutes whatever the pace.
 
 The number of transactions of a round is known once it is final, and not before. Several vertices carry copies of the same transaction, so adding up what they carry would count it many times.
 
@@ -91,7 +91,7 @@ These figures are calculated, with about 330 bytes per transaction and 700 per r
 ### How it is fed
 
 - **Vertices** are recorded when they are stored, by the goroutine that stores them.
-- **Decisions** come from the stream the commit loop already feeds. It carries one message per decided round instead of one per transaction, sent after the round is written to disk: nothing is announced that a crash could take back.
+- **Decisions** come from the stream the commit loop already feeds. It carries one message per decided round instead of one per transaction, sent after the round is written. A crash can lose the last rounds, and the node then decides them again, the same way.
 - **One reader** consumes that stream. It does no disk access and waits for no client.
 - **One lock** protects the window. It is held for a fixed amount of work: one insertion, one lookup, or the copy of one page of references to records that no longer change. Answers are encoded outside it.
 
@@ -111,9 +111,9 @@ A decided transaction always comes with an outcome, in a list, in the feed and o
 
 | Outcome | Meaning |
 |---|---|
-| Refused | Before execution: version conflict, fee, owner, declared operation, registration |
+| Refused | Before execution: version conflict, fee, owner, declared operation, registration, stake |
 | Succeeded | Applied |
-| Failed | The pod failed: its changes are discarded and the fee is kept |
+| Failed | The pod failed: its changes are discarded and the fee is kept. The objects it named still move to their next version |
 | Not known | With one reason: the holders are being asked, too few answered, they disagree, or it is no longer remembered. A screen shows the reason |
 
 A second field says where the outcome comes from: **every node**, or **holders**, with the keys of those that agree. The first field keeps its meaning whatever the second one says. Separate work will make every node learn every outcome; on that day only the second field changes, and no screen does.
@@ -161,7 +161,7 @@ The format stays the one of `internal/network`: one stream per request, a length
 
 - `GetTransaction` replaces `GetTxStatus`, which is removed. No network runs, so no compatibility is needed.
 - The signed transaction lets a client check the hash and the signature itself, and derive the objects created and the versions reached.
-- `Identify` makes five direct lookups. It takes a whole identifier, not a prefix.
+- `Identify` makes four direct lookups, and one search among the transactions decided before the window, which are filed by epoch. One such search runs at a time per node. It takes a whole identifier, not a prefix.
 - The objects of a validator are not counted here: with a million objects and 100 validators that is about 40 seconds of computation.
 - Who delegates to a validator is not answered here: without an index it reads every coin, 1.6 seconds for a million, measured.
 
