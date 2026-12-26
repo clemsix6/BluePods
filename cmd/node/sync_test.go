@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -77,12 +76,8 @@ func TestRequestAndApplySnapshot_EmitsSnapshotApplied(t *testing.T) {
 	}
 	defer server.Close()
 
-	server.OnRequest(func(p *network.Peer, data []byte) ([]byte, error) {
-		if sync.IsSnapshotRequest(data) {
-			return sync.HandleSnapshotRequest(data, snapManager)
-		}
-		return nil, fmt.Errorf("unexpected request")
-	})
+	serving := &Node{network: server, snapManager: snapManager}
+	serving.setupRequestHandlers()
 
 	if err := server.Start(); err != nil {
 		t.Fatalf("start server: %v", err)

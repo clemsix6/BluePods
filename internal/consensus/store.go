@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"sort"
 	"sync"
 
@@ -185,7 +186,7 @@ func (s *store) rawRange(from, to uint64, limit int) [][]byte {
 
 	var out [][]byte
 
-	for round := from; round <= to; round++ {
+	for _, round := range s.roundsWithin(from, to) {
 		for _, hash := range s.byRound[round] {
 			if data := s.getRaw(hash); data != nil {
 				out = append(out, data)
@@ -197,6 +198,23 @@ func (s *store) rawRange(from, to uint64, limit int) [][]byte {
 	}
 
 	return out
+}
+
+// roundsWithin returns the rounds in [from, to] that hold a vertex, ascending. It
+// walks the stored rounds, never the span: the span comes from a peer or a client,
+// and nothing limits how wide it is. Caller holds mu.
+func (s *store) roundsWithin(from, to uint64) []uint64 {
+	var rounds []uint64
+
+	for round := range s.byRound {
+		if round >= from && round <= to {
+			rounds = append(rounds, round)
+		}
+	}
+
+	slices.Sort(rounds)
+
+	return rounds
 }
 
 // producerAt reads the producer recorded for a vertex in the round index. It
