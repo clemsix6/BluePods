@@ -11,6 +11,12 @@ const reasonBLSPoPInvalid = "bls_pop_invalid"
 // empty or too long.
 const reasonMalformedArgs = "malformed_args"
 
+// reasonValidatorLeaving is the tx.committed reason for a register_validator
+// transaction sent by a validator whose departure is under way. The departure would
+// complete all the same, so accepting the registration would announce a member the
+// next boundary forgets.
+const reasonValidatorLeaving = "validator_leaving"
+
 // verifiedRegistrationBLSKey returns the BLS public key a register_validator
 // transaction may be credited with, and false when the registration must be
 // refused outright.

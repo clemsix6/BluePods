@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
+	"slices"
 	"sync"
 	"time"
 )
@@ -119,6 +121,13 @@ func (j *Journal) all() []Event {
 	defer j.mu.Unlock()
 
 	return append([]Event{}, j.events...)
+}
+
+// Replay goes through every event recorded so far, whatever its name, in append order.
+// It serves a scenario that recomputes something from a node's history, where the order
+// between events of different names matters; Events is enough for the rest.
+func (j *Journal) Replay() iter.Seq[Event] {
+	return slices.Values(j.all())
 }
 
 // Events returns matching events across all segments, in append order.

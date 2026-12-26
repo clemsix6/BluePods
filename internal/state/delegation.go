@@ -1,10 +1,10 @@
 package state
 
 import (
-	"bytes"
 	"encoding/binary"
 
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // delegationContentSize is the serialized length of a delegation position's
@@ -12,57 +12,39 @@ import (
 // mirrors the consensus codec layout.
 const delegationContentSize = 32 + 8
 
-// DelegationEntry is one delegator's stake position with a validator, as
-// enumerated for the epoch-boundary reward split. It is the result type of the
-// consensus DelegationEnumerator contract (defined here so consensus depends on
-// this data type without state ever importing consensus, which would cycle).
-type DelegationEntry struct {
-	Delegator [32]byte // Delegator is the position owner.
-	Amount    uint64   // Amount is the delegated stake.
-}
-
-// DelegationsFor returns every delegation position targeting validator. It scans
-// the object store, decoding each object that is a delegation position and whose
-// target is validator. It satisfies the consensus DelegationEnumerator contract
+// Delegations returns every delegation position, grouped by the validator it
+// targets. It scans the object store once, in key order, so each group is in the
+// same order on every node. It satisfies the consensus DelegationEnumerator contract
 // used by the epoch-boundary reward split.
 // TODO: index per validator when delegation count grows.
-func (s *State) DelegationsFor(validator [32]byte) []DelegationEntry {
-	var entries []DelegationEntry
+func (s *State) Delegations() map[validators.Hash][]validators.Delegation {
+	groups := make(map[validators.Hash][]validators.Delegation)
 
 	_ = IterateObjects(s.db, func(_ [32]byte, data []byte) error {
-		if entry, ok := decodeDelegationPosition(data, validator); ok {
-			entries = append(entries, entry)
+		if validator, position, ok := decodeDelegationPosition(data); ok {
+			groups[validator] = append(groups[validator], position)
 		}
 
 		return nil
 	})
 
-	return entries
+	return groups
 }
 
 // decodeDelegationPosition decodes a delegation position from serialized object
-// bytes, returning its entry when it targets validator. ok is false for any other
-// object, one shaped like a position included.
-func decodeDelegationPosition(value []byte, validator [32]byte) (DelegationEntry, bool) {
+// bytes, returning the validator it targets. ok is false for any other object, one
+// shaped like a position included.
+func decodeDelegationPosition(value []byte) (validator validators.Hash, position validators.Delegation, ok bool) {
 	obj := types.GetRootAsObject(value, 0)
 
-	content := obj.ContentBytes()
-	if obj.Kind() != types.ObjectKindDelegation || len(content) != delegationContentSize {
-		return DelegationEntry{}, false
+	content, owner := obj.ContentBytes(), obj.OwnerBytes()
+	if obj.Kind() != types.ObjectKindDelegation || len(content) != delegationContentSize || len(owner) != 32 {
+		return validator, position, false
 	}
 
-	if !bytes.Equal(content[:32], validator[:]) {
-		return DelegationEntry{}, false
-	}
+	copy(validator[:], content[:32])
+	copy(position.Delegator[:], owner)
+	position.Amount = binary.LittleEndian.Uint64(content[32:])
 
-	owner := obj.OwnerBytes()
-	if len(owner) != 32 {
-		return DelegationEntry{}, false
-	}
-
-	var entry DelegationEntry
-	copy(entry.Delegator[:], owner)
-	entry.Amount = binary.LittleEndian.Uint64(content[32:40])
-
-	return entry, true
+	return validator, position, true
 }
