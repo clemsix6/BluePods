@@ -125,10 +125,10 @@ Every validator has a **ration** of 5,000 gas for each decided round: 2,500 for 
 | Such a call run by every node from the start, because its holders are not drawn yet or too few validators are left. It pays the price of a run by everyone | Every validator's | Everywhere |
 | Such a call given later to a voice that replaces a silent one | That voice's | Objects, catching up |
 | Such a call run by every node because two voices differ, or because it has been open for too long | Every validator's | Objects, catching up |
-| Any of them, for the validators that do not run it, or if it fails before running: 8 gas for each object it modifies or creates, the coin that pays included, and 1 gas for each 192 bytes it weighs, rounded up, objects and signatures included | Every validator's | That of the transaction |
+| Any of them, for the validators that do not run it, or if it fails before running: **the part of everyone**, 8 gas for each leaf of the state tree it changes and 1 gas for each 192 bytes it weighs, rounded up, objects and signatures included | Every validator's | That of the transaction |
 
-- **The last line is what a transaction costs every node whatever its verdict**: receiving it, keeping it while it waits, checking it, and updating the state tree. Without the bytes, 7 USD of calls that declare 100 gas and weigh 256 KB each would fill the line with 1.7 GB on every node. With them, a round carries at most 1 MB, three copies of which fit in the share of the link that consensus has, and the full line weighs at most 48 MB. It is part of the gas declared: a transaction that declares less is refused for its form. It counts in the half of its own kind, so that one kind cannot close the round to the other.
-- **A transaction declares at most 2,500 gas**, one half, instead of 10,000 today: 2.5 million instructions. Shuffling a deck and finding the best hand of ten poker players takes 568, measured without any optimization. Everything therefore fits in one round. With larger ones, a call could wait for ever: it needs all its voices free in the same round, and two large calls that take turns never let that happen.
+- **The part of everyone is what a transaction costs every node whatever its verdict**: receiving it, keeping it while it waits, checking it, and updating the state tree. The protocol constants design counts the leaves: one for each coin or object held by all that it modifies or creates, the coin that pays included, two for each object kept by its holders, and one for its own result, or two when holders run it. That is 27 gas for a payment, and 49 for a call that modifies one object of 1 KB. Without the bytes, 7 USD of calls that declare 100 gas and weigh 256 KB each would fill the line with 1.7 GB on every node. With them, a round carries at most 1 MB, three copies of which fit in the share of the link that consensus has, and the full line weighs at most 48 MB. It is part of the gas declared: a transaction that declares less is refused for its form, and its code may run what is left. It counts in the half of its own kind, so that one kind cannot close the round to the other.
+- **A transaction declares at most 2,500 gas**, one half, instead of 10,000 today: about 2.4 million instructions once the part of everyone is taken. Shuffling a deck and finding the best hand of ten poker players takes 568, measured without any optimization. Everything therefore fits in one round. With larger ones, a call could wait for ever: it needs all its voices free in the same round, and two large calls that take turns never let that happen.
 - **Catching up and the line take turns to go first in the objects' half**, one in even rounds, the other in odd ones, and each takes what the other leaves. Neither can hold back the other for more than one round.
 - **A replacement is called in the round where it has room**, so its time to answer starts there, and nobody is set aside for having been busy.
 - **What the calls leave at the end of the round goes to the payments**, which then use up to 5,000.
@@ -282,7 +282,7 @@ An idle network slows down to two rounds per second. The rule that decides wheth
 | Fill the line of calls | Calls wait or are sent back. Payments keep their half. The price of calls goes up with the line, for the attacker first |
 | Fill the line of payments | The same, the other way round |
 | Validators fill it themselves to raise the price | They lose money: what exceeds the normal price is destroyed |
-| Send transactions that are refused on entry | They pay their fee, and use what they cost everyone: about 130 per round and per half. Beyond, they are not ordered |
+| Send transactions that are refused on entry | They pay their fee, and use what they cost everyone: about 90 payments per round, and 50 calls. Beyond, they are not ordered |
 | Declare ten times the gas needed | Takes ten times the room, and pays for it |
 | Name someone else's object to hold it back | To modify it: refused when it is ordered, and pays. To read it: the owner does not wait |
 | Fill the line with transactions that wait for a content | They count like the others, in the length and in the price |
@@ -324,7 +324,7 @@ Neither half depends on the other. Carrying can be built first.
 |---|---|---|
 | Transaction lifetime (#40) | The last epoch, which bounds how long a transaction is carried | Both |
 | Three-round commit (#16) | The production loop, the pace rule, the capped stake in the draw of the leader, one call at each decided round, skipped ones included | Both |
-| Protocol constants | The limits, the largest gas a transaction declares, the gas per object and per byte, the step of the price, in the network file | Line |
+| Protocol constants | The limits, the largest gas a transaction declares, the part of everyone, the step of the price, in the network file | Line |
 | Provable state | The record that holds the line, and what a joining node receives. A coin that cannot pay is no longer among the refusals it remembers | Line |
 | Validators' entry and exit | A registration pays nothing today, so it would enter the line for free. It has to pay, or to be limited | Line |
 | Content hash in the state | The voices, the settling and the inputs it keeps. The size of the line, what happens when it is full and the order on one object are defined here, for both designs | Line |
