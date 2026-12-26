@@ -104,7 +104,7 @@ func (n *Node) relayVertex(data []byte) {
 // set instead of misparsing the bytes as a vertex.
 func (n *Node) GossipTx(tx []byte) {
 	if n.network != nil {
-		_ = n.network.Broadcast(network.EncodeGossipTx(tx))
+		n.network.Broadcast(network.EncodeGossipTx(tx))
 	}
 }
 

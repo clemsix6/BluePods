@@ -237,9 +237,9 @@ func (n *Node) Connect(addr string) (*Peer, error) {
 	return peer, nil
 }
 
-// Broadcast sends a message to all connected peers.
-func (n *Node) Broadcast(data []byte) error {
-	return n.fanOut(n.snapshotPeers(), data)
+// Broadcast sends a message to all connected peers, without waiting for any of them.
+func (n *Node) Broadcast(data []byte) {
+	n.fanOut(n.snapshotPeers(), data)
 }
 
 // snapshotPeers returns the currently connected peers.
@@ -255,54 +255,31 @@ func (n *Node) snapshotPeers() []*Peer {
 	return peers
 }
 
-// fanOut sends data to every peer concurrently and returns the last error, or
-// nil when every send succeeded.
+// fanOut starts sending data to every peer and returns without waiting for any of them.
+// The caller must not change data afterwards.
 //
-// Concurrently, because Send is bounded per peer and a serial fan-out adds those
-// bounds up: with several peers not keeping up, the caller pays the timeout once
-// per peer. That sum is what the per-peer bound exists to prevent, and it lands
-// on the client's own request goroutine — handleSubmitTx gossips the transaction
-// inline — where it overran the client's deadline while every individual send was
-// well inside its own. The peers are independent and Send serialises per peer, so
-// there is nothing to order here: the cost is the slowest peer, not their total.
-func (n *Node) fanOut(peers []*Peer, data []byte) error {
-	var mu sync.Mutex
-	var lastErr error
-
-	var wg sync.WaitGroup
+// Waiting would let any peer set the pace of this node. A peer decides alone how many
+// streams it accepts, and one that accepts none makes a send last until its timeout. The
+// callers are the loop that produces vertices, the relay of what other peers send, and
+// the requests of clients: all of them would run at the speed of the worst peer.
+func (n *Node) fanOut(peers []*Peer, data []byte) {
 	for _, p := range peers {
-		wg.Add(1)
-
-		go func(p *Peer) {
-			defer wg.Done()
-
-			if err := p.Send(data); err != nil {
-				logger.Debug("send failed", "peer", p.address, "error", err)
-
-				mu.Lock()
-				lastErr = err
-				mu.Unlock()
-			}
-		}(p)
+		p.sendLater(data)
 	}
-	wg.Wait()
-
-	return lastErr
 }
 
-// Gossip sends data to a random subset of connected peers.
-// If fanout >= peer count, sends to all peers (same as Broadcast).
+// Gossip starts sending data to a random subset of connected peers, all of them when
+// fanout covers them, and returns without waiting. The error is always nil: a peer that
+// cannot be reached is not one for the caller.
 func (n *Node) Gossip(data []byte, fanout int) error {
 	peers := n.snapshotPeers()
-	if len(peers) == 0 {
-		return nil // No peers to send to
-	}
-
 	selected := selectRandomPeers(peers, fanout)
 
 	logger.Debug("gossip sending", "totalPeers", len(peers), "selected", len(selected), "fanout", fanout)
 
-	return n.fanOut(selected, data)
+	n.fanOut(selected, data)
+
+	return nil
 }
 
 // selectRandomPeers returns up to n random peers from the slice.
