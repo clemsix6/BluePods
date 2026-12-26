@@ -14,6 +14,7 @@ import (
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -24,6 +25,11 @@ const (
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32
+
+	// maxSnapshotSize is the largest snapshot a node will decompress. It bounds the
+	// memory a source can make a joining node reserve, far above any real state that
+	// fits in one snapshot message.
+	maxSnapshotSize = 1 << 30
 )
 
 // keyIterator is the read surface CreateSnapshot needs to collect the objects: prefix
@@ -438,9 +444,10 @@ func CompressSnapshot(data []byte) ([]byte, error) {
 	return encoder.EncodeAll(data, nil), nil
 }
 
-// DecompressSnapshot decompresses zstd-compressed snapshot data.
+// DecompressSnapshot decompresses zstd-compressed snapshot data, refusing one that
+// would expand beyond maxSnapshotSize: a few bytes can announce any size.
 func DecompressSnapshot(data []byte) ([]byte, error) {
-	decoder, err := zstd.NewReader(nil)
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxSnapshotSize))
 	if err != nil {
 		return nil, fmt.Errorf("create decoder:\n%w", err)
 	}
@@ -453,7 +460,14 @@ func DecompressSnapshot(data []byte) ([]byte, error) {
 // data directory can hold what an earlier join wrote before it was refused or killed,
 // and whatever is left of it would be state this node alone has. A snapshot that is
 // refused changes nothing.
+//
+// The snapshot is the word of a node this one cannot trust yet, so its whole structure is
+// checked before anything reads or writes it, down to the objects and vertices it carries.
 func ApplySnapshot(db *storage.Storage, data []byte) (*types.Snapshot, error) {
+	if err := validation.VerifySnapshot(data); err != nil {
+		return nil, err
+	}
+
 	snapshot := types.GetRootAsSnapshot(data, 0)
 
 	// Reject any version other than the current one: a stale or future snapshot

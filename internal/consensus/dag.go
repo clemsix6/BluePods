@@ -3,6 +3,8 @@ package consensus
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 const (
@@ -507,17 +510,19 @@ func (d *DAG) Start() {
 // causal batch containing it can still complete, and served on request, but
 // reported as not-for-relay so this node never amplifies it.
 func (d *DAG) AddVertex(data []byte) bool {
+	// Before anything reads, buffers or stores it: past this point a vertex is read
+	// again at commit, on every node at once.
+	if err := validation.VerifyVertex(data); err != nil {
+		logger.Debug("vertex rejected", "error", err)
+		events.VertexRejected(Hash{}, "malformed")
+		return false
+	}
+
 	vertex := types.GetRootAsVertex(data, 0)
 
 	// Use the hash stored inside the vertex, not a hash of the entire buffer.
 	// The hash field is computed over the unsigned vertex data.
-	var hash Hash
-	if hashBytes := vertex.HashBytes(); len(hashBytes) == 32 {
-		copy(hash[:], hashBytes)
-	} else {
-		logger.Warn("vertex missing hash field")
-		return false
-	}
+	hash := hashFrom(vertex.HashBytes())
 
 	// Check if already stored or pending
 	if d.store.has(hash) {
@@ -580,11 +585,19 @@ func (d *DAG) AddVertex(data []byte) bool {
 	return !quarantined
 }
 
-// SubmitTx adds a transaction to be included in the next vertex. A listener keeps
-// none: only production takes them out, so they would pile up for as long as it
-// runs.
+// SubmitTx adds a serialized attested transaction to be included in the next vertex. A
+// listener keeps none: only production takes them out, so they would pile up for as long
+// as it runs.
+//
+// One the other nodes would refuse is dropped here, by the very check AddVertex runs:
+// they would refuse the whole vertex, and with it everything else it carries.
 func (d *DAG) SubmitTx(tx []byte) {
 	if d.listenerMode {
+		return
+	}
+
+	if err := validation.VerifyAttestedTx(tx); err != nil {
+		logger.Warn("transaction dropped", "error", err)
 		return
 	}
 
@@ -1599,33 +1612,64 @@ func (d *DAG) bufferPendingVertex(hash Hash, data []byte) {
 // buffered. These are the roots of buffered cascades — a vertex cut mid-broadcast
 // is never re-pushed by gossip, its descendants from the peers that hold it pile
 // up here, and the stored frontier stays causally closed, so no store walk can
-// surface the gap. Only an explicit fetch of these hashes can. Deduplicated;
-// order is not significant (the fetcher deduplicates in flight).
+// surface the gap. Only an explicit fetch of these hashes can.
+//
+// The names come from vertices other nodes wrote, and only so many are fetched at once.
+// A vertex by an unknown producer is therefore left out: it waits for its producer, and
+// anyone can write one. The rest are listed by turns, so that a validator naming parents
+// nobody has does not keep out those the others name, even by naming them too.
 func (d *DAG) pendingMissingParents() []Hash {
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
 
-	seen := make(map[Hash]bool)
-	var missing []Hash
+	type naming struct{ producer, parent Hash }
+
+	seen := make(map[naming]bool)
+	missing := make(map[Hash][]Hash) // missing lists the parents by producer of the vertex naming them
 
 	for _, data := range d.pendingVertices {
 		vertex := types.GetRootAsVertex(data, 0)
 
+		producer := extractProducer(vertex)
+		if !d.validators.Contains(producer) {
+			continue
+		}
+
 		for _, parent := range appendParentHashes(nil, vertex) {
-			if seen[parent] {
+			if seen[naming{producer, parent}] {
 				continue
 			}
-			seen[parent] = true
+			seen[naming{producer, parent}] = true
 
 			if _, buffered := d.pendingVertices[parent]; buffered || d.store.has(parent) {
 				continue
 			}
 
-			missing = append(missing, parent)
+			missing[producer] = append(missing[producer], parent)
 		}
 	}
 
-	return missing
+	return byTurns(slices.Collect(maps.Values(missing)))
+}
+
+// byTurns takes one hash from each list, then a second from each, until none is left. A
+// hash on several lists is taken once, at the first of its turns.
+func byTurns(lists [][]Hash) []Hash {
+	var out []Hash
+	taken := make(map[Hash]bool)
+
+	for turn := 0; len(lists) > 0; turn++ {
+		lists = slices.DeleteFunc(lists, func(list []Hash) bool { return turn == len(list) })
+
+		for _, list := range lists {
+			if hash := list[turn]; !taken[hash] {
+				taken[hash] = true
+				out = append(out, hash)
+			}
+		}
+	}
+
+	return out
 }
 
 // highestPendingRound returns the greatest round among the buffered pending

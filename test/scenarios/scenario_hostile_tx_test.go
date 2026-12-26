@@ -322,7 +322,9 @@ func requireOwnerCanWrite(t *testing.T, c *harness.Cluster, cli *client.Client, 
 			continue
 		}
 
-		if obj := client.ParseObject(data); string(obj.Content[len(obj.Content)-len(content):]) != content {
+		obj, err := client.ParseObject(data)
+		requireNoErr(t, err)
+		if string(obj.Content[len(obj.Content)-len(content):]) != content {
 			t.Fatalf("node %d holds %q, want the owner's write", n.Index, obj.Content)
 		}
 	}

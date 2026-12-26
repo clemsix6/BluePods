@@ -242,7 +242,7 @@ func TestProduceVertex(t *testing.T) {
 	defer dag.Close()
 
 	// Submit a transaction to trigger vertex production (round 0 has no parents)
-	dag.SubmitTx([]byte("test tx"))
+	dag.SubmitTx(buildTestATX(t, "test_func", nil, nil, 0))
 
 	// Wait for vertex production
 	time.Sleep(50 * time.Millisecond)

@@ -11,81 +11,57 @@ import (
 
 	"BluePods/internal/index"
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
-// TestTryRebuildAttestedTx_MalformedNoPanic verifies that garbage bytes
-// do not crash the node — tryRebuildAttestedTx returns (0, false).
-func TestTryRebuildAttestedTx_MalformedNoPanic(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(1)
+// newWaitingDAG returns the DAG of a node that is no validator yet: it keeps the
+// transactions it receives, and produces nothing that would take them out.
+func newWaitingDAG(t *testing.T) *DAG {
+	t.Helper()
 
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
-	defer dag.Close()
+	outsiders, _ := newTestValidatorSet(1)
+	_, vs := newTestValidatorSet(1)
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 1, outsiders[0].privKey, nil)
+	t.Cleanup(func() { dag.Close() })
 
-	builder := flatbuffers.NewBuilder(256)
+	return dag
+}
 
-	// Garbage bytes long enough to pass the len<8 check
-	garbage := []byte{0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9, 0xF8, 0xF7, 0xF6}
+// TestSubmitTx_DropsWhatOthersWouldRefuse checks a transaction whose structure is broken
+// never reaches a vertex, and that the vertex built next, with a sound one, is a vertex
+// every node accepts.
+func TestSubmitTx_DropsWhatOthersWouldRefuse(t *testing.T) {
+	dag := newWaitingDAG(t)
 
-	offset, ok := dag.tryRebuildAttestedTx(builder, garbage)
-	if ok {
-		t.Fatal("expected ok=false for garbage data")
+	sound := buildTestATX(t, "test_func", nil, nil, 0)
+
+	for name, tx := range map[string][]byte{
+		"garbage":   {0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9, 0xF8, 0xF7, 0xF6},
+		"nothing":   nil,
+		"truncated": sound[:len(sound)/2],
+	} {
+		if dag.SubmitTx(tx); len(dag.takePendingTxs()) != 0 {
+			t.Fatalf("%s kept for the next vertex", name)
+		}
 	}
 
-	if offset != 0 {
-		t.Fatalf("expected offset=0, got %d", offset)
+	dag.SubmitTx(sound)
+
+	vertex := dag.buildVertex(0, nil, dag.takePendingTxs())
+	if err := validation.VerifyVertex(vertex); err != nil {
+		t.Fatalf("own vertex refused: %v", err)
+	}
+	if got := types.GetRootAsVertex(vertex, 0).TransactionsLength(); got != 1 {
+		t.Fatalf("vertex carries %d transactions, want 1", got)
 	}
 }
 
-// TestTryRebuildAttestedTx_TruncatedNoPanic verifies that a valid ATX header
-// with a truncated body does not crash — returns (0, false).
-func TestTryRebuildAttestedTx_TruncatedNoPanic(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(1)
-
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
-	defer dag.Close()
-
-	builder := flatbuffers.NewBuilder(256)
-
-	// Build a valid ATX, then truncate it
+// TestRebuildAttestedTx_ValidRoundtrip verifies that a valid ATX is rebuilt correctly.
+func TestRebuildAttestedTx_ValidRoundtrip(t *testing.T) {
 	validATX := buildTestATX(t, "test_func", nil, nil, 0)
-	truncated := validATX[:len(validATX)/2]
-
-	offset, ok := dag.tryRebuildAttestedTx(builder, truncated)
-	if ok {
-		t.Fatal("expected ok=false for truncated data")
-	}
-
-	if offset != 0 {
-		t.Fatalf("expected offset=0, got %d", offset)
-	}
-}
-
-// TestTryRebuildAttestedTx_ValidRoundtrip verifies that a valid ATX is rebuilt correctly.
-func TestTryRebuildAttestedTx_ValidRoundtrip(t *testing.T) {
-	db := newTestStorage(t)
-	validators, vs := newTestValidatorSet(1)
-
-	dag := New(db, vs, nil, testSystemPod, 1, validators[0].privKey, nil)
-	defer dag.Close()
-
-	builder := flatbuffers.NewBuilder(1024)
-
-	validATX := buildTestATX(t, "test_func", nil, nil, 0)
-
-	offset, ok := dag.tryRebuildAttestedTx(builder, validATX)
-	if !ok {
-		t.Fatal("expected ok=true for valid ATX data")
-	}
-
-	if offset == 0 {
-		t.Fatal("expected non-zero offset for valid ATX")
-	}
+	rebuilt := serializeAttestedTx(types.GetRootAsAttestedTransaction(validATX, 0))
 
 	// Verify the rebuilt ATX is readable
-	builder.Finish(offset)
-	rebuilt := builder.FinishedBytes()
 	atx := types.GetRootAsAttestedTransaction(rebuilt, 0)
 	tx := atx.Transaction(nil)
 

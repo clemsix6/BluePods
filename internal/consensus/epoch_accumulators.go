@@ -162,12 +162,14 @@ func encodePerEpochCounters(m map[uint64]map[Hash]uint64) []byte {
 // count-0 record decodes as nil. An epoch whose inner counter set is empty is dropped,
 // matching the empty-bucket convention decodeCounterSet returns.
 func decodePerEpochCounters(data []byte) map[uint64]map[Hash]uint64 {
+	const smallestRecord = 8 + 4
+
 	if len(data) < 4 {
 		return nil
 	}
 
 	count := int(binary.BigEndian.Uint32(data))
-	if count == 0 {
+	if count == 0 || len(data) < 4+count*smallestRecord {
 		return nil
 	}
 

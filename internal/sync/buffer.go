@@ -7,6 +7,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/types"
+	"BluePods/internal/validation"
 )
 
 // VertexBuffer stores vertices received during sync.
@@ -30,8 +31,12 @@ func NewVertexBuffer() *VertexBuffer {
 }
 
 // Add stores a vertex in the buffer.
-// Returns true if the vertex was new, false if it was a duplicate.
+// Returns true if the vertex was new, false if it was malformed or a duplicate.
 func (b *VertexBuffer) Add(data []byte) bool {
+	if err := validation.VerifyVertex(data); err != nil {
+		return false
+	}
+
 	hash := blake3.Sum256(data)
 
 	b.mu.Lock()
