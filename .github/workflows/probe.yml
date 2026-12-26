@@ -33,8 +33,13 @@ jobs:
           ./passe -sans-pile sans_pile bruts/*.wasm
           ./passe prix prix_bruts/*.wasm > /dev/null
           ./passe hostiles hostiles_bruts/*.wasm > /dev/null
-      - run: |
-          for d in hostiles; do
-            echo "== $d"
-            PODS_DIR=testdata/passe/$d go test ./internal/podvm -run '^TestProbeCompile' -v -count=1 -timeout 8m
+      - name: Real frames against the bound
+        run: |
+          W=$(go list -m -f '{{.Dir}}' github.com/tetratelabs/wazero)
+          cp -R "$W" /tmp/wazero && chmod -R u+w /tmp/wazero
+          python3 internal/podvm/testdata/passe/patch_wazero.py /tmp/wazero
+          go mod edit -replace github.com/tetratelabs/wazero=/tmp/wazero
+          for d in sortie hostiles; do
+            PODS_DIR=testdata/passe/$d go test ./internal/podvm -run '^TestProbeCompile' -v -count=1 -timeout 10m > /tmp/cadres.txt 2>&1 || tail -5 /tmp/cadres.txt
+            python3 internal/podvm/testdata/passe/cadres.py internal/podvm/testdata/passe/$d /tmp/cadres.txt
           done

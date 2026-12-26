@@ -4,6 +4,7 @@ package main
 type cout struct {
 	Instr, Blocs, Vars, Prof, Octets, Appels, Virgules, Charges int
 	Phi                                                         int // Phi compte, pour chaque bloc où plusieurs chemins se rejoignent, les variables écrites dedans
+	Carres, MaxVers                                             int // Carres somme, sur les étiquettes, le carré du nombre de sauts qui les visent
 	Sauts                                                       int // Sauts compte les branches : br, br_if, et chaque entrée de br_table
 	Boucles, Poids                                              int // Boucles est la plus grande profondeur de boucles, Poids la somme sur les blocs des boucles qui les entourent
 	Valeurs                                                     int // Valeurs compte les instructions qui rendent une valeur nouvelle
@@ -22,6 +23,7 @@ type segment struct{ cout int64 }
 type cadre struct {
 	op    byte
 	vise  bool
+	n     int
 	mort  bool
 	ecrit map[uint32]bool // ecrit garde les variables écrites dans le bloc
 	rend  int             // rend est le nombre de valeurs du bloc
@@ -80,6 +82,7 @@ func (m *module) lisCorps(l *lecteur, fin int, f *fonction) {
 			refuse("branche hors de la fonction, octet %d", l.p)
 		}
 		pile[len(pile)-1-int(d)].vise = true
+		pile[len(pile)-1-int(d)].n++
 	}
 	for len(pile) > 0 {
 		ou := l.p
@@ -127,6 +130,8 @@ func (m *module) lisCorps(l *lecteur, fin int, f *fonction) {
 		case op == 0x0B:
 			c := *haut
 			pile = pile[:len(pile)-1]
+			f.c.Carres += c.n * c.n
+			f.c.MaxVers = max(f.c.MaxVers, c.n)
 			if len(pile) == 0 {
 				break
 			}
