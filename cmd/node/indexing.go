@@ -59,6 +59,9 @@ import (
 // only on the nodes that were there. Quarantine is per-node evidence, not
 // replicated state; stage 3's commit re-check is what makes the verdict
 // converge, on every node, when the lie reaches a committed batch.
+//
+// The loops themselves are held back until the caller has wired what can only be
+// wired on a built DAG, the fee system first: it must call Start at the end.
 func (n *Node) committedStateOpts() []consensus.Option {
 	n.idxManager = index.NewManager()
 
@@ -66,6 +69,7 @@ func (n *Node) committedStateOpts() []consensus.Option {
 		consensus.WithDomainStore(n.state),
 		consensus.WithFeeParams(n.feeParams()),
 		consensus.WithIndexer(n.idxManager),
+		consensus.WithDeferredStart(),
 	}
 }
 
