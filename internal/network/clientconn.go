@@ -19,7 +19,7 @@ const (
 	// maxClientStreamsPerIP caps concurrent in-flight request streams per IP.
 	maxClientStreamsPerIP = 64
 
-	// maxClientPendingBytesPerIP caps the unprocessed request bytes per IP.
+	// maxClientPendingBytesPerIP caps the memory the requests of one IP may hold.
 	maxClientPendingBytesPerIP = 8 << 20 // 8 MB
 
 	// clientRateBurst is the token-bucket burst size per IP.
@@ -47,7 +47,7 @@ func (e *ResourceLimitError) Error() string {
 type ipScope struct {
 	conns        int       // conns is the number of live connections from this IP
 	streams      int       // streams is the number of in-flight request streams
-	pendingBytes int       // pendingBytes is unprocessed request bytes in flight
+	pendingBytes int       // pendingBytes is the memory held by requests in flight
 	tokens       float64   // tokens is the current token-bucket allowance
 	lastRefill   time.Time // lastRefill is when tokens were last replenished
 }
@@ -101,14 +101,23 @@ func (g *clientGate) releaseConn(ip string) {
 	}
 
 	s.conns--
-	if s.conns <= 0 && s.streams <= 0 && s.pendingBytes <= 0 {
+	g.forgetIfIdle(ip, s)
+}
+
+// forgetIfIdle drops the scope of an IP nothing is open from any more. A connection may
+// end before its last request does, so both ends check it. Caller holds mu.
+func (g *clientGate) forgetIfIdle(ip string, s *ipScope) {
+	if s.conns <= 0 && s.streams <= 0 {
 		delete(g.scopes, ip)
 	}
 }
 
-// admitStream reserves a stream slot plus its pending-byte budget for an IP and
-// consumes one rate-limiter token. It returns a typed ResourceLimitError when
-// any cap or the rate limit is exceeded, before any handler work runs.
+// admitStream reserves a stream slot for an IP, for a request announcing size bytes,
+// and consumes one rate-limiter token. It returns a typed ResourceLimitError when a cap
+// or the rate limit is exceeded, or when the request could never fit in the byte budget.
+//
+// The announced bytes are not counted: four bytes would otherwise fill the budget every
+// client behind the same IP shares. reserveBytes counts those the request really holds.
 func (g *clientGate) admitStream(ip string, size int) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -119,7 +128,7 @@ func (g *clientGate) admitStream(ip string, size int) error {
 		return &ResourceLimitError{Resource: "streams-per-ip"}
 	}
 
-	if s.pendingBytes+size > maxClientPendingBytesPerIP {
+	if size > maxClientPendingBytesPerIP {
 		return &ResourceLimitError{Resource: "pending-bytes-per-ip"}
 	}
 
@@ -128,13 +137,28 @@ func (g *clientGate) admitStream(ip string, size int) error {
 	}
 
 	s.streams++
+
+	return nil
+}
+
+// reserveBytes counts size more bytes held by a request of an IP. It returns a typed
+// ResourceLimitError when they exceed the IP's budget.
+func (g *clientGate) reserveBytes(ip string, size int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	s := g.scopeFor(ip)
+	if s.pendingBytes+size > maxClientPendingBytesPerIP {
+		return &ResourceLimitError{Resource: "pending-bytes-per-ip"}
+	}
+
 	s.pendingBytes += size
 
 	return nil
 }
 
-// releaseStream frees a stream slot and its pending-byte budget for an IP.
-func (g *clientGate) releaseStream(ip string, size int) {
+// releaseStream frees the stream slot of a request and the bytes it had reserved.
+func (g *clientGate) releaseStream(ip string, reserved int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -144,11 +168,8 @@ func (g *clientGate) releaseStream(ip string, size int) {
 	}
 
 	s.streams--
-	s.pendingBytes -= size
-
-	if s.pendingBytes < 0 {
-		s.pendingBytes = 0
-	}
+	s.pendingBytes -= reserved
+	g.forgetIfIdle(ip, s)
 }
 
 // takeToken refills the bucket by elapsed time and consumes one token.
@@ -202,9 +223,9 @@ func (n *Node) handleClientConn(conn *quic.Conn) {
 	}
 }
 
-// serveClientStream enforces the per-IP gates on the length a request announces,
-// then reads it, dispatches it through the request handler, and writes the response.
-// The gates come before the body, so a request over an IP's budget is never read.
+// serveClientStream passes a request through the per-IP gates, reads it, dispatches it
+// through the request handler, and writes the response. A request is refused as soon as
+// a gate says so, whatever is left to read of it.
 func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
 	defer releaseStream(stream)
 
@@ -219,10 +240,21 @@ func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
 		logger.Debug("client request rejected", "ip", ip, "reason", err)
 		return
 	}
-	defer n.clientGate.releaseStream(ip, length)
 
-	data, err := readPayload(stream, length)
+	reserved := 0
+	defer func() { n.clientGate.releaseStream(ip, reserved) }()
+
+	data, err := readPayload(stream, length, func(size int) error {
+		if err := n.clientGate.reserveBytes(ip, size); err != nil {
+			return err
+		}
+
+		reserved += size
+
+		return nil
+	})
 	if err != nil {
+		logger.Debug("client request abandoned", "ip", ip, "reason", err)
 		return
 	}
 

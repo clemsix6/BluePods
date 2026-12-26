@@ -2,7 +2,9 @@ package consensus
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -73,5 +75,64 @@ func TestRawRange_AnySpan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRawRange_CostIgnoresTheHistory checks a request for every round costs what it
+// returns, however many rounds the store holds beyond it.
+func TestRawRange_CostIgnoresTheHistory(t *testing.T) {
+	const (
+		rounds = 200_000
+		budget = 256 << 10
+	)
+
+	v := newTestValidator()
+	s := newStore(newTestStorage(t))
+	first, hash := buildRoundVertex(t, v, 0, nil)
+	s.add(first, hash, 0, v.pubKey)
+
+	for round := uint64(1); round < rounds; round++ {
+		var hash Hash
+		binary.BigEndian.PutUint64(hash[:], round)
+		s.indexLocked(round, hash)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := s.rawRange(0, math.MaxUint64, 1)
+	runtime.ReadMemStats(&after)
+
+	if len(got) != 1 || !bytes.Equal(got[0], first) {
+		t.Fatalf("got %d vertices, want the first one", len(got))
+	}
+
+	if spent := after.TotalAlloc - before.TotalAlloc; spent > budget {
+		t.Fatalf("one vertex out of %d rounds cost %d bytes", rounds, spent)
+	}
+}
+
+// TestRawRange_AfterRestart checks the rounds are found again, in order, by a store
+// reopened over the same data.
+func TestRawRange_AfterRestart(t *testing.T) {
+	v := newTestValidator()
+	db := newTestStorage(t)
+	s := newStore(db)
+
+	want := make([][]byte, 0, 4)
+	for _, round := range []uint64{12, 2, 900, 300} {
+		data, hash := buildRoundVertex(t, v, round, nil)
+		s.add(data, hash, round, v.pubKey)
+		want = append(want, data)
+	}
+
+	got := newStore(db).rawRange(0, math.MaxUint64, 256)
+	if len(got) != len(want) {
+		t.Fatalf("got %d vertices, want %d", len(got), len(want))
+	}
+
+	for i, at := range []int{1, 0, 3, 2} {
+		if !bytes.Equal(got[i], want[at]) {
+			t.Fatalf("vertex %d is out of order", i)
+		}
 	}
 }
