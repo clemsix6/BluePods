@@ -8,9 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"BluePods/internal/attest"
+	"BluePods/internal/network"
 	"BluePods/internal/types"
 	"BluePods/internal/validators"
 )
@@ -217,7 +216,7 @@ func (d *Daemon) attestRoundTrip(ctx context.Context, addr string, id [32]byte, 
 	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
 	defer dialCancel()
 
-	conn, err := quic.DialAddr(dialCtx, addr, d.tlsConfig, d.quicConfig)
+	conn, err := network.Dial(dialCtx, addr, d.tlsConfig, d.quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("dial holder:\n%w", err)
 	}
