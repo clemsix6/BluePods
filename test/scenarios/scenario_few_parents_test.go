@@ -39,9 +39,9 @@ func TestScenarioFewParents(t *testing.T) {
 	liar.RelayTo(apart)
 
 	lie(t, c, liar, "names_only_itself_while_a_node_is_cut_off", func(t *testing.T) {
-		for led := (ledAbove{}); !led.next || !led.second; {
+		for led := (ledAbove{}); !led.everywhere(); {
 			if led.cuts == mostCuts {
-				t.Fatalf("the liar never led both one and two rounds above an honest node in %d cuts: nothing was tried", mostCuts)
+				t.Fatalf("the liar did not lead above each kind of round in %d cuts, so not everything was tried: %+v", mostCuts, led)
 			}
 
 			first := liar.Round()
@@ -51,7 +51,7 @@ func TestScenarioFewParents(t *testing.T) {
 
 			requireHonestProgress(t, c)
 			requireSameCommits(t, c, before)
-			led.count(t, []*harness.Node{c.Node(0), c.Node(1)}, liar, first, first+cutRounds)
+			led.count(t, c, liar, apart, first, first+cutRounds)
 		}
 	})
 
@@ -59,35 +59,45 @@ func TestScenarioFewParents(t *testing.T) {
 }
 
 // ledAbove tells which rounds the liar led while a node was cut off. The scenario tries
-// something only where the liar leads just above a node the others still hear, and who leads
-// a round is drawn from its number: without this, it could pass having tried nothing.
+// something only where the liar leads just above an honest node, and who leads a round is
+// drawn from its number: without this, it could pass having tried nothing.
 type ledAbove struct {
 	cuts   int  // cuts is how many cuts were looked at
-	next   bool // next reports whether it led a round right above such a round
-	second bool // second reports whether it led a round two above such a round
+	next   bool // next reports whether it led right above a round of a node still heard
+	second bool // second reports whether it led two above such a round
+	apart  bool // apart reports whether it led two above a round of the node cut off
 }
 
-// count looks at who led the rounds of one cut, from first to last. The nodes of heard are
-// the ones still heard.
-func (l *ledAbove) count(t *testing.T, heard []*harness.Node, liar *harness.Liar, first, last uint64) {
+// everywhere reports whether the liar led above each kind of round.
+func (l *ledAbove) everywhere() bool {
+	return l.next && l.second && l.apart
+}
+
+// count looks at who led the rounds of one cut, from first to last, as node 0 saw them.
+func (l *ledAbove) count(t *testing.T, c *harness.Cluster, liar *harness.Liar, apart int, first, last uint64) {
 	t.Helper()
 
 	l.cuts++
 
 	leaders := make(map[uint64]any)
-	for _, e := range heard[0].Journal().Events("consensus.round.advanced", harness.AttrGE("round", first)) {
+	for _, e := range c.Node(0).Journal().Events("consensus.round.advanced", harness.AttrGE("round", first)) {
 		round, _ := e.Attrs["round"].(float64)
 		leaders[uint64(round)] = e.Attrs["designated"]
 	}
 
 	lies := hexID(liar.Pubkey())
+	cutOff := hexID(walletFromNodeKey(t, c.Node(apart)).Pubkey())
+
 	for round := first; round+2 <= last; round++ {
-		for _, n := range heard {
-			if leaders[round] != hexID(walletFromNodeKey(t, n).Pubkey()) {
-				continue
-			}
-			l.next = l.next || leaders[round+1] == lies
-			l.second = l.second || leaders[round+2] == lies
+		next, second := leaders[round+1] == lies, leaders[round+2] == lies
+
+		switch leaders[round] {
+		case lies:
+		case cutOff:
+			l.apart = l.apart || second
+		default:
+			l.next = l.next || next
+			l.second = l.second || second
 		}
 	}
 }
