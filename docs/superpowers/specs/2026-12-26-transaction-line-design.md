@@ -189,7 +189,7 @@ The version expected of an object that a transaction modifies is the one it will
 - **Its last epoch and its price are not judged again.** A transaction ordered in its last epoch runs, even if its turn falls in the next one.
 - **One that signed a content other than the settled one is refused in the round that settles it.**
 - **A refusal or a failure costs the same wherever it comes.** The fee is not given back. It goes to the rewards of the epoch that ordered the transaction, and the deposit of one that did not succeed to those of the epoch of its turn.
-- **A refund goes to the coin that paid if it still belongs to who paid.** Otherwise it is destroyed, as today when the coin no longer exists.
+- **A refund goes to the coin that paid if it still belongs to who paid.** Otherwise it goes to the rewards of the epoch, like all that has no owner: only the price above the normal one is destroyed here.
 - **It cannot be withdrawn.** Its place is final, and so is its order among the transactions on its objects.
 - **While it waits, nothing it does has happened.** A coin it gives away still belongs to its sender, who can still pay fees with it. The receiver counts on the coin once the transaction ran, not before.
 - **It sees the time of the round that runs it.**
@@ -256,7 +256,7 @@ The line decides what every node runs, so it belongs to the state that every nod
 
 | Entry | Content |
 |---|---|
-| Each waiting transaction, in order | the hash of its body, its key among the transactions, the epoch that ordered it, the deposit taken, the objects whose content it still awaits |
+| Each waiting transaction, in order | the hash of its body, its key among the transactions, the epoch that ordered it, the deposit taken, the number of copies of each object it modifies, the objects whose content it still awaits |
 
 The totals are computed from these entries. Full everywhere, with 19 copies per object and the smallest gas, the line has 5,000 entries, about 0.6 MB, plus 48 MB of bodies at most. In normal times it is empty.
 
@@ -308,7 +308,7 @@ To accept a higher price, a sender signs the same transaction again with another
 
 The answer about an object says that it is busy, with a number of rounds.
 
-**Events.** New: `tx.queued` when a transaction enters the line without running, with its round; `tx.not_ordered` when an applied vertex carries one that is not ordered, with the reason: no room, price, coin. `tx.committed` keeps its meaning, the verdict, and comes at the turn. Its round is then the round of the turn, not of the vertex.
+**Events.** New: `tx.queued` when a transaction enters the line without running, with its round; `tx.not_ordered` when an applied vertex carries one that is not ordered, with the reason: no room, price, coin. `tx.committed` keeps its meaning, the verdict, and comes at the turn. For a transaction that waited it names no vertex: a node that restarted could not tell which one, and `tx.queued` says it. Its round is then the round of the turn, not of the vertex.
 
 **Network.** A node no longer passes on the transactions it receives from validators. Today each of them reaches a node about eleven times before any vertex does.
 
