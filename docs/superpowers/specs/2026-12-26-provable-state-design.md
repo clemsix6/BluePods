@@ -151,7 +151,7 @@ A node keeps the last **ten** cuts, 5,000 rounds: for each, a storage snapshot a
 
 Two requests replace `GetSnapshot`:
 
-- **`GetCut(judge)`** names the committee the caller trusts, as a list of keys and already capped weights, 1,000 at most, none twice. The server takes the highest round of its anchor window (16 rounds today) where that committee reaches two thirds, and returns every signed header it holds for it, the four section roots of that round, the list of its record entries with their hashes, the last-cut entry, and the same for the cut: its four section roots, its record entries and its transaction epochs. About 35 KB with 100 validators. When it cannot answer, it says why: it has no cut yet, or that committee reaches two thirds on none of these rounds. A refusal proves nothing, so it never stops the caller, which asks again. The signatures of each round are gathered once per decided round, whoever asks, so a request only costs a sum of weights.
+- **`GetCut(judge)`** names the committee the caller trusts, as a list of keys and already capped weights, 1,000 at most, none twice. The server takes the highest round of its anchor window (16 rounds today) where that committee reaches two thirds, and returns every signed header it holds for it, the four section roots of that round, the list of its record entries with their hashes, the last-cut entry, and the same for the cut: its four section roots, its record entries and its transaction epochs. About 35 KB with 100 validators. When it cannot answer, it says why: it has no cut yet, that committee reaches two thirds on none of these rounds, or it stores its state in another format than the caller, whose request carries its own. Without that last reason, a node of another version would look like a liar. A refusal proves nothing, so it never stops the caller, which asks again. The signatures of each round are gathered once per decided round, whoever asks, so a request only costs a sum of weights.
 - **`GetState(cut, section, prefixes, hashes)`** returns what sits under each prefix, in order, until the answer reaches **1 MiB**. A prefix whose leaves fit in that limit gets its leaves, each singleton with its body, unless the caller asked for hashes. Otherwise it gets the 16 hashes four levels down, each marked empty, single leaf or subtree. For the record, a prefix is the name of an entry. A request names 256 prefixes at most, sorted, none inside another.
 
 The server knows the size of an answer before reading anything. A stored leaf keeps the size of what it stands for and the tree keeps the total of each subtree, and neither is hashed: they only guide the server. With objects limited to 4 KB, a group of 16 leaves always fits.
@@ -181,6 +181,8 @@ Several requests can be in flight at once, all to one source. The node changes s
 | 1,000 | 4 MB | 2,200 |
 | 10,000 | 35 MB | 13,200 |
 | 100,000 | 178 MB | 54,500 |
+
+This ends as long as the state changes more slowly than the node downloads. A change spread at random costs up to 4 KB, so 60 MB per second keeps up with about 15,000 changed objects per second. A cut that lasts longer than a full download is therefore a comfort, not a condition: the node then changes cut less often.
 
 **What a lie costs the joiner:**
 

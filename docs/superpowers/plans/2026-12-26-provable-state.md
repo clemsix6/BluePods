@@ -372,6 +372,7 @@ func (c *Cut) Acquire() (release func())                     // an answer in pro
 - `Network.CutInterval` (`cut_interval`) is refused outside 1 to 500. The network template writes 500.
 - Event `sync.cut.created` with `round` and `state_root`.
 
+- [ ] **Test** `TestCutOutlivesItsDownload`: nine intervals of the network template, at the fastest pace of a loaded network, last longer than the download of 100 million objects over half of a 1 Gbit/s link. The bytes per object are measured on the answers of this design, not taken from the old snapshot (146 once compressed). The failure says what happens: a newcomer has to change cut during its first pass, and downloads again what changed.
 - [ ] **Test:** the eleventh cut closes the snapshot of the first, unless an answer still reads it. The state after round C does not name C, the one after C + 1 does. A node killed between the two writes the same `lastCut` as the others. The first decided round is a cut. A node that joined from a snapshot keeps the `lastCut` it received. A reader of an old cut sees none of the later writes.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `Nodes keep common cuts of the state`
@@ -384,8 +385,8 @@ func (c *Cut) Acquire() (release func())                     // an answer in pro
 
 ```go
 type JudgeMember struct { Key [32]byte; Weight uint64 }
-type GetCutRequest struct { Judge []JudgeMember }
-type CutRefusal byte                 // none, no cut yet, or a judge that reaches two thirds on no recent round
+type GetCutRequest struct { Format [8]byte; Judge []JudgeMember }
+type CutRefusal byte                 // none, no cut yet, a judge that reaches two thirds on no recent round, or another format
 type GetCutResponse struct {
 	Refusal     CutRefusal             // nothing below is set when there is one
 	Frontier    uint64
@@ -405,6 +406,7 @@ type GetStateResponse struct { Found bool; Answers []StateAnswer } // may stop b
 ```
 
 - Decoders refuse trailing bytes, lengths past the message, a judge out of order, repeated or above 1,000, prefixes out of order, nested, above 256 or with a depth that is not a multiple of 4.
+- `Format` is the one a data directory carries (`internal/storage`, #83). A server in another format refuses, whatever the judge. The caller then asks other nodes, as after any refusal, and when all give that reason it says that its version does not match the network.
 - A state response is compressed as one block. The decoder gives up past 1 MiB plus the fixed cost of its framing, whatever size is announced.
 
 - [ ] **Test:** round trips, one case per refusal above, a compressed block that expands without end stops at the limit, a fuzz target for each of the four decoders.
