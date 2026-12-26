@@ -320,7 +320,7 @@ func (n *Node) fetchBody(ctx context.Context, id [32]byte) bool                 
 **Files:** Modify `internal/consensus/commit.go` (`creditLiveness`), `internal/consensus/epoch.go` (`distributeEpochRewards`, `rewardWeight`), `internal/consensus/epoch_accumulators.go`, `internal/provable/record.go`, `test/harness/invariants.go` (the supply check), `test/TESTING.md`.
 
 - `creditLiveness` counts a round of a validator set aside in a second bucket per epoch, `epochRoundsAside`. `producedMembers` does not change.
-- The total weight counts both buckets. The share of the second leaves the total supply before the remainder is credited, once per settled epoch, with the event `supply.burned` and the reason `silence`, as the protocol constants design names it (#86, section 4). It is not a leftover: it goes to no later epoch.
+- The total weight counts both buckets. The share of the second leaves the total supply before the remainder is credited, once per settled epoch, with the event `supply.burned` and the reason `set_aside`, as the protocol constants design names it (#86, section 4). It is not a leftover: it goes to no later epoch.
 
 - [ ] **Test** `TestAsideEarnsNothing`: five validators, one aside for half of an epoch: it earns half, the others exactly what they would have earned without it, and the supply falls by the difference, which is the amount of one `supply.burned`. The same for one set aside for a wrong statement.
 - [ ] **Test:** everyone aside for the whole epoch: the pool is destroyed, nothing divides by zero. Delegators of a validator set aside follow it.
