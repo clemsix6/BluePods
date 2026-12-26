@@ -88,7 +88,7 @@ The count itself lags by two to three epochs behind the installations: it needs 
 3. When the version is decided, it gives the exact epoch.
 4. It signs no vertex of that epoch.
 5. It stops as soon as it holds a quorum of the last round of the epoch before, with an error that names the version to install. In any case, it never commits that round.
-6. Started again without the right release, it stops at once, before contacting anyone. Its directory holds the decision and that quorum.
+6. Started again without the right release, it stops at once, before contacting anyone. Its directory holds the decision and that quorum. So does a node whose directory is already under a version its release does not know, because its operator went back to an older one.
 
 **Why it stops before the boundary round, not after.** That round carries the change of state of the new version, which the old release does not know. Once committed without it, the round is never run again, and the node would differ from the others for good. And the last rounds of an epoch are settled by vertices of the next one: if the new version changes their form, a node waiting to commit would wait forever, without a word. So the last two or three rounds of the epoch are left to the new release.
 
@@ -176,7 +176,7 @@ One case stays: when almost all the validators are small and late, some objects 
 - **Delay:** a version accepted, then no longer, then again; two versions one after the other; 90% reached before, during and after the delay; a network stopped during the delay, which starts again after the date; a version in force, over several boundaries, is not accepted again.
 - **Same decision everywhere:** nodes that commit the rounds around a boundary in different batches decide the same version for the same epoch. So does a node restarted between the count and the switch, and one that joined there. A vertex as late as the common depth allows counts the same everywhere.
 - **Switch:** a transaction signed before and committed after pays the new price. The last round before and the first after follow their own rules, on a node that is ahead, one that lags and one that replays.
-- **Node left behind:** it warns at each step, signs nothing past its last epoch, never commits its last round, and stops again when restarted. It stops as well when the new version changes the form of vertices. With the new release it reaches the same state as the others, with a version that changes the state at its entry.
+- **Node left behind:** it warns at each step, signs nothing past its last epoch, never commits its last round, and stops again when restarted. So does a node that crossed the switch and is started again with the old release. It stops as well when the new version changes the form of vertices. With the new release it reaches the same state as the others, with a version that changes the state at its entry.
 - **Joining:** refused by name when the version is unknown, whatever the peer claims.
 - **On a cluster**, `TestScenarioRuleChange`: five nodes with a delay of a few seconds, updated one by one while transactions flow. A second node binary, built with a tag only the test uses, knows a version 2 that changes one price and writes one mark in the state at its entry. The price changes at the same round on the nodes that have it, the fifth one warns, stops with its message, then returns with the new binary. Money is conserved throughout.
 
@@ -186,7 +186,7 @@ New events: `rules.accepted` (version, date), `rules.decided` (version, epoch), 
 
 - **After** the prices are in the network file (batch 4 of the protocol constants), since `Rules` starts from them, and after network time, which measures the delay.
 - **After the common depth of causal batches.** Without it, a node that joined applies fewer vertices than the others, and could count another version.
-- **After the signed record of provable state**, for joining. Without it, whoever serves the state chooses the version, and nothing catches the lie.
+- **After the signed record of provable state**, which every entry of the state must join. Without it, whoever serves the state chooses the version, and nothing catches the lie.
 - **In force only with the content hash** in the state (section 10). The code can land before it.
 - **The field in the vertex** changes its canonical body, which the consensus work and the check of outside bytes describe. It can go first, alone: every node announces version 1 and nothing reads it.
 - **The network file** gains the delay.

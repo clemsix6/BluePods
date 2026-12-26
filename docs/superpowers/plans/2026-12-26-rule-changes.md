@@ -22,8 +22,8 @@
 |---|---|---|---|---|
 | 1 | The version in the vertex | 5, 12 | Batch 6 of the three-round commit plan (#16), where the signed bytes become the bytes that travel | own pull request |
 | 2 | The rules of an epoch | 4 | Batch 4 of the protocol constants | `review`, complex |
-| 3 | The count, the decision and the switch | 5, 6, 8 | Batch 2, network time, the common depth (`2026-12-26-common-dag-depth.md`), batch 4 of #16 for strict production | `review`, complex |
-| 4 | What people see, and who is turned away | 6, 8 | Batch 3, the signed record of provable state (#58), the page of the node (#77) | |
+| 3 | The count, the decision and the switch | 5, 6, 8 | Batch 2, network time, the common depth (`2026-12-26-common-dag-depth.md`), batch 4 of #16 for strict production, the signed record of provable state (#58) | `review`, complex |
+| 4 | What people see, and who is turned away | 6, 8 | Batch 3, the page of the node (#77) | |
 | 5 | The switch on a cluster, and the documents | 11, 12 | Batch 4 | |
 
 Batch 1 goes first and alone because it changes a format: it has to land before a network that lasts. The others can follow later without changing the vertex again.
@@ -57,7 +57,7 @@ Nothing changes on the network in this batch. Every existing test passes unmodif
 
 **Files:** `internal/genesis/rules.go`.
 
-- [ ] `Rules` holds the version, the prices, the minimum stake, and the minimum of copies if its batch has landed. It may also carry one function that changes the state when the version enters. The first version has none. `RulesOf(version, network)` returns those of the network file for the first version, and false for any other.
+- [ ] `Rules` holds the version, the prices, the minimum stake, and the minimum of copies if its batch has landed. It may also carry one function that changes the state when the version enters. The first version has none. `genesis` declares the small interface of reads and writes that function receives, since `internal/state` imports `genesis` and not the reverse. They go through the write of the boundary round. `RulesOf(version, network)` returns those of the network file for the first version, and false for any other.
 - [ ] `NextRules(version)` returns the version this release is ready for once `version` is in force: the one that follows it if the release knows one, else `version` itself.
 - [ ] A test walks the known versions: each one follows a known one, and none follows itself.
 
@@ -86,9 +86,9 @@ Nothing changes on the network in this batch. Every existing test passes unmodif
 
 - [ ] For each epoch in flight, the lowest version each producer announced. It is updated in `applyBatch`, for **every** vertex applied, in the epoch of its round (`commitEpochForRound`). Counting only the first vertex of a round would let two vertices of one producer give two answers.
 - [ ] It is written with the commit cursor, with the four accumulators already there. Its encoding is sorted, so two nodes write the same bytes.
-- [ ] It is carried to joining nodes as an entry of its own. Missing or cut short, it is refused by name: `readEpochAccumulators` turns such a tail into empty counts, which would be another count without a word.
+- [ ] It joins the signed record in this task: a node stops when it writes a key the record does not know. A joining node reads it there and nowhere else. Missing or cut short, it is refused by name, never read as an empty count.
 - [ ] Production announces `NextRules` of the version in force in the epoch of the vertex's **round**. The epoch field of the header follows the commit cursor, and is not it.
-- [ ] Tests: two versions in one epoch, in either order, keep the lowest; two vertices in one round; a vertex of the closing epoch applied after the boundary counts for its own epoch; a restart and a join in the middle of an epoch change nothing; the tail cut at every length is refused.
+- [ ] Tests: two versions in one epoch, in either order, keep the lowest; two vertices in one round; a vertex of the closing epoch applied after the boundary counts for its own epoch; a restart and a join in the middle of an epoch change nothing; the entry cut at every length is refused.
 - [ ] Relation test: the common depth is no longer than the shortest epoch the network file allows. A vertex as late as the depth allows is counted by every node, one that joined included.
 
 ### Task 3.2: The decision at a boundary (complex)
@@ -99,11 +99,11 @@ Nothing changes on the network in this batch. Every existing test passes unmodif
 - [ ] The two thresholds are constants of the engine, in thousandths: 800 to accept, 900 to skip the delay.
 - [ ] `decideRules` runs in `transitionEpoch`, once the committee of the new epoch is frozen. It reads the announcements of the epoch whose rewards this boundary settles, weighs them in the **new** committee with `cappedStakeOf`, then forgets them.
 - [ ] In order:
-  1. if a version is decided for the epoch that opens, it is in force: its function on the state runs, in the write of this round. The accepted version and the decided one are both cleared, and the announcements read are ignored;
+  1. if a version is decided for the epoch that opens, it is in force: its function on the state runs, in the write of this round and after the new committee is frozen, so a change to the stakes counts from the next boundary. The accepted version and the decided one are both cleared, and the announcements read are ignored;
   2. if a version is decided for later, nothing else happens;
   3. a version above the one in force, announced by at least the first threshold, is accepted. The network time of the boundary is kept the first time, and stays until **another** version is accepted;
   4. an accepted version still at the threshold is decided if the delay has passed, or at once at the second threshold. It is in force from the epoch after the one that opens.
-- [ ] The versions and the date are written with the epoch state, and carried to joining nodes. They join the signed record of provable state in batch 4.
+- [ ] The version in force, the one accepted with its date and the one decided with its epoch are written with the epoch state, and join the signed record in this task.
 - [ ] A committee without stake accepts nothing, as `quorumReached` already refuses.
 - [ ] Events: `rules.accepted` (version, date), `rules.decided` (version, epoch), `rules.activated` (version, epoch).
 - [ ] Tests: each threshold, one unit of weight under and exactly on it; a validator above the voting cap counts for the cap; one that signed nothing, one that announces a version nobody knows, one that left or entered between the announcements and the count; accepted, lost, then accepted again keeps the first date; 90% before, during and after the delay; two versions one after the other; five boundaries after a switch, nothing is accepted nor decided again, and the next version is; a network whose time does not move decides nothing; one that stops during the delay and starts again after the date decides at its first boundary.
@@ -114,7 +114,8 @@ Nothing changes on the network in this batch. Every existing test passes unmodif
 **Files:** `internal/consensus/epoch.go`, `internal/consensus/commit.go`, the production of vertices, `cmd/node/node.go`, `cmd/node/init.go`, `internal/events/`.
 
 - [ ] Production signs a round only if its epoch is at most the one after `currentEpoch`, and only under rules it knows. The version of an epoch is decided at the boundary that opens the epoch before it, so the first condition ensures that a node never signs without knowing the decision. Strict production (#16, Task 4.2) allows one round more: its committee is that of the previous round. Test at the first round of the epoch after next.
-- [ ] **The node stops as soon as it holds a quorum of the last round of an epoch, when the version of the next one is decided and unknown to it.** It checks this when a vertex arrives, when a boundary is committed, and at start, from its directory, before it opens any connection. The engine tells the node, which leaves with an error naming the version it needs, and a non-zero code.
+- [ ] **The node stops as soon as it holds a quorum of the last round of an epoch, when the version of the next one is decided and unknown to it.** It checks this when a vertex arrives, when its own vertex is added, once that one is sent, when a boundary is committed, and at start, from its directory, before it opens any connection. The engine tells the node, which leaves with an error naming the version it needs, and a non-zero code.
+- [ ] **At start, a node also stops if it does not know the version in force**, quorum or not: its operator went back to an older release after the switch. Same error, same event. Test: cross the switch, then start the old release on the same directory.
 - [ ] The commit loop refuses to commit a boundary round that opens an epoch whose rules it does not know. The round and the change of state of the new version stay for the release that knows it, which runs them in one write.
 - [ ] Event: `rules.unknown` (version, step), once per step. Here, the step is `stopped`.
 - [ ] Tests, on the node left behind: nothing is signed for the next epoch; the last round is not committed; a second start stops the same way, without opening a connection. Given a function that knows the version and changes the state at its entry, the same directory resumes, runs that change once, and reaches the state of the others.
@@ -131,15 +132,14 @@ Nothing changes on the network in this batch. Every existing test passes unmodif
 
 - [ ] The status gives the version in force and its prices, the highest version this release knows, the one accepted with the date from which it may be decided, and the one decided with its epoch.
 - [ ] It also gives the share of the stake that announces another version, over the epoch being committed. This figure is information: nothing is decided on it.
-- [ ] A node says that a release exists as soon as one member of the committee announces a version it does not know, then that this version is accepted, with its date, then decided, with its epoch. Each step emits `rules.unknown` once, writes in the log at each boundary, and shows in a banner on the page of the node. `bpctl status` prints it first, with what to install.
-- [ ] Test: each of the three steps, and none on a node that knows the version.
+- [ ] A node says that a release exists as soon as one member of the committee announces a version it does not know. It names the unknown version with the most weight, and says it again when that one changes, so that an absurd number announced by one validator does not hide the real one. It then says that a version is accepted, with its date, then decided, with its epoch. Each step emits `rules.unknown` once, writes in the log at each boundary, and shows in a banner on the page of the node. `bpctl status` prints it first, with what to install.
+- [ ] Test: each of the three steps, an absurd version announced before the real one, and none on a node that knows the version.
 
 ### Task 4.2: Joining and signing (integration)
 
-**Files:** `internal/sync/`, `cmd/node/sync.go`, `pkg/client/client.go`, the signed record.
+**Files:** `internal/sync/`, `cmd/node/sync.go`, `pkg/client/client.go`.
 
-- [ ] The version in force, the one accepted with its date, the one decided with its epoch and the announcements join the signed record. A joining node reads them there and nowhere else.
-- [ ] It reads them before it applies anything it received, and refuses by name a network whose version it does not know, in force or decided.
+- [ ] A joining node reads the versions in the signed record before it applies anything it received, and refuses by name a network whose version it does not know, in force or decided.
 - [ ] The client library takes the version from the same reading of the status as the epoch (`currentEpoch`), which it already asks again once it is no longer fresh, and after a refusal. It signs nothing under a version it does not know, and its error names it. Prices come from the status, not from the network file.
 - [ ] A vertex or a transaction in a form that only a later version allows is a matter for the release that brings it. This batch adds no such form.
 - [ ] Tests: a joiner facing each of the two cases; **a peer that lies about the version**, in both directions; a node that joined between the count and the switch, and switches with the others; a client whose session crosses the switch, to a version it knows and to one it does not.
