@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
+	"slices"
 	"sync"
 	"time"
 )
@@ -110,14 +112,22 @@ func (j *Journal) currentSegment() int {
 	return j.seg
 }
 
-// All returns every event recorded so far, across all segments, in append
-// order, regardless of name. It serves a reader that replays a node's history, where
-// the order between events of different names matters; Events is enough for the rest.
-func (j *Journal) All() []Event {
+// all returns every event recorded so far, across all segments, in append
+// order, regardless of name. It is internal to the harness (Cluster.Dump
+// uses it for diagnostics); scenario code goes through Events for a specific
+// name.
+func (j *Journal) all() []Event {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	return append([]Event{}, j.events...)
+}
+
+// Replay goes through every event recorded so far, whatever its name, in append order.
+// It serves a scenario that recomputes something from a node's history, where the order
+// between events of different names matters; Events is enough for the rest.
+func (j *Journal) Replay() iter.Seq[Event] {
+	return slices.Values(j.all())
 }
 
 // Events returns matching events across all segments, in append order.

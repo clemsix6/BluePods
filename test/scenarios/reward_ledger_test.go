@@ -72,7 +72,7 @@ func replayRewards(t *testing.T, node *harness.Node, founder string, supply, epo
 	}
 	l.committee[0] = copyStakes(l.live)
 
-	for _, ev := range node.Journal().All() {
+	for ev := range node.Journal().Replay() {
 		l.read(ev)
 
 		if ev.Name == "epoch.transitioned" && l.epoch == epoch {

@@ -489,7 +489,7 @@ A fee has two parts that are accounted differently. The consumed part (compute, 
 
 | Destination | Share of consumed fee | Timing |
 |---|---|---|
-| Epoch rewards | 100% | Accumulated and distributed at epoch boundary |
+| Epoch rewards | 100% | Accumulated over the epoch, distributed one epoch after it closes |
 
 One hundred percent of consumed fees go to validators. There is no scarcity burn. The native token is utility-first and stability-oriented (Section 10), and a burn creates appreciation pressure that works against that goal; the token is left mildly inflationary instead. The earlier 70/30 split (and the off-chain aggregation design's 70/30) is superseded.
 
@@ -543,11 +543,13 @@ The genesis epoch is the exception: it holds no frozen snapshot. Its set is stil
 
 At each epoch boundary, the protocol executes the following steps in order:
 
-1. **Settlement**: the epoch that closed one boundary earlier is paid. The thermostat (when enabled) adjusts the per-epoch issuance rate and mints into that epoch's reward pool, then the pool (its consumed fees plus issuance) is distributed by `effective_stake x liveness`. The delay is deliberate: the last vertices of an epoch may enter committed history after its own boundary, and by the next one every node has counted the same ones.
-2. **End of departures**: a validator that lost its seat at an earlier boundary, and whose last epoch is now paid, gets its self-stake back and leaves the validator set.
-3. **Validator set snapshot**: the members that did not ask to leave are frozen as `epochHolders` for the new epoch, each with its stake and the delegations behind it. Churn limiting applies to arrivals and departures alike.
-4. **Counter reset**: the fees and round production counters of the settled epoch, and the pending additions, are cleared.
+1. **Issuance and reward distribution**: the epoch that closed one boundary earlier is settled. The thermostat (when enabled) adjusts the per-epoch issuance rate and mints into that epoch's reward pool, then the pool (accumulated consumed fees plus issuance) is distributed to validators by `effective_stake x liveness`. Distribution runs before removals so an outgoing validator still receives its share.
+2. **Removal application**: pending validator removals are applied, subject to churn limiting.
+3. **Validator set snapshot**: the current set is frozen as `epochHolders` for the new epoch.
+4. **Counter reset**: pending additions are cleared, along with the fees and round production counters of the epoch just settled.
 5. **Epoch increment**: the epoch counter advances.
+
+Applying a removal has two halves, one boundary apart. The first keeps the validator out of the new snapshot. The second, once its last epoch has been settled by step 1, returns its self-stake and takes it out of the validator set.
 
 ### Registration and deregistration
 
@@ -580,7 +582,7 @@ Most of the supply on an adopted cloud is user working capital, not validator st
 
 ### Reward distribution
 
-At each epoch boundary, the reward pool of the epoch that closed one boundary earlier (its consumed fees plus any issuance) is distributed to validators by a weighted formula:
+Each epoch's reward pool (its accumulated consumed fees plus any issuance) is distributed to validators by a weighted formula, one full epoch after that epoch closes. Vertices of rounds around a boundary are committed in different batches on different nodes, so the wait is what guarantees that every node settles the same fees and the same liveness. The formula is:
 
 ```
 weight_i = effective_stake_i × liveness_i
@@ -621,7 +623,7 @@ The supply invariant the protocol holds is:
 sum(coin balances) + total_bonded + sum(locked storage deposits) + fees_in_flight == total_supply
 ```
 
-`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the consumed fees not yet credited to validators: those of the open epoch, and those of the closed one until the next boundary pays it. The invariant is an exact equality after every committed round. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
+`total_bonded` is the sum of effective stake over the active set. Locked storage deposits are the `fees` fields of live objects. `fees_in_flight` is the epoch's accumulated consumed fees not yet credited to validators; it is zero immediately after an epoch boundary, so the invariant is asserted as exact equality at the boundary. Because the storage component of a fee is locked in the object rather than pooled, it stays accounted as a deposit until 95% is refunded and 5% is burned on deletion, and the counter only ever moves by issuance (up) and the deletion burn (down).
 
 The commit path maintains `sum(coin balances)` as a counter too, updated at each movement of value. Because a coin is recognizable by its kind, the same sum can be recounted from the coins themselves, which catches a balance that appeared or vanished without going through the counters.
 

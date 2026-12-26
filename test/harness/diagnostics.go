@@ -40,7 +40,7 @@ func (c *Cluster) dumpNode(t *testing.T, n *Node) {
 func (c *Cluster) dumpTailEvents(t *testing.T, n *Node) {
 	t.Helper()
 
-	events := n.Journal().All()
+	events := n.Journal().all()
 	if len(events) > dumpTailSize {
 		events = events[len(events)-dumpTailSize:]
 	}
