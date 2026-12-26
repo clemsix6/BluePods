@@ -58,5 +58,25 @@ func TestScenarioLateJoiner(t *testing.T) {
 		waitAnchorFrom(t, node0, n)
 	}
 
+	requireOldVerticesAtOnce(t, node0)
 	c.CheckInvariants(t)
+}
+
+// requireOldVerticesAtOnce requires n to have committed, in one round, more vertices than
+// the rounds the founder led alone. The founder does not wait for the others while it is
+// a quorum by itself, so their vertices pile up until it cites them all at once. Without
+// such a round, the last validator to join had nothing to apply differently.
+func requireOldVerticesAtOnce(t *testing.T, n *harness.Node) {
+	t.Helper()
+
+	var most float64
+	for _, ev := range n.Journal().Events("consensus.anchor.committed", harness.AttrGE("round", lateJoinerRound)) {
+		vertices, _ := ev.Attrs["vertices"].(float64)
+		most = max(most, vertices)
+	}
+
+	t.Logf("the largest round applied %.0f vertices", most)
+	if most < lateJoinerRound {
+		t.Fatalf("no round applied more than %.0f vertices: nothing had piled up, so nothing was tried", most)
+	}
 }
