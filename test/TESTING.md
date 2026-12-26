@@ -74,6 +74,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioFounders` | 3+1 |
 | functional | `TestScenarioJoinerStake` | 4+2 |
+| functional | `TestScenarioJoinTogether` | 3+9 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
