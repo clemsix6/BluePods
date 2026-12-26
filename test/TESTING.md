@@ -60,6 +60,7 @@ runs the corpus. The current corpus:
 |---|---|---|
 | functional | `TestScenarioBootstrap` | 1 |
 | functional | `TestScenarioConsensusBasics` | 5 |
+| functional | `TestScenarioSharedLead` | 5 |
 | functional | `TestScenarioFees` | 5 |
 | functional | `TestScenarioEpochs` | 10 |
 | functional | `TestScenarioObjects` | 12 |
