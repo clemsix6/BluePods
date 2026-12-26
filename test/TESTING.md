@@ -71,6 +71,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioInventedParentFlood` | 5 |
 | adversarial | `TestScenarioLaggingNode` | 5 |
 | adversarial | `TestScenarioSkippedRounds` | 5 |
+| adversarial | `TestScenarioFrozenNode` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -277,6 +278,7 @@ what to do when the checker is right to fail.
 | `(*Node) WaitEvent(ctx, name, preds...) (Event, error)` | Block until a matching event lands |
 | `(*Journal) Events(name, preds...) []Event` | Read a node's journal (`n.Journal()`) without blocking |
 | `(*Node) Stop() error` / `Kill()` / `Restart(syncFrom string) error` / `SetTrustCheckpoint(cp string)` | Process control |
+| `(*Node) Freeze(d) error` | Suspend the process, then let it go on, as when a connection drops |
 | `(*Node) Alive() bool` / `Journal() *Journal` / `ParseError() error` | Node introspection |
 | `harness.Attr(key, want) Pred` / `AttrGE(key, min) Pred` | Event attribute predicates |
 | `harness.WithEpochLength/WithMaxChurn/WithoutStakeSetup/WithoutInvariants` | Cluster tuning options |
