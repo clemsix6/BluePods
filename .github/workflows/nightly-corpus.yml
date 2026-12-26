@@ -143,8 +143,8 @@ jobs:
           fi
           exit "$code"
 
-      - name: Keep what a red scenario leaves
-        if: failure()
+      - name: Keep what every scenario leaves
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.label }}
