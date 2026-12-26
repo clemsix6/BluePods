@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -12,6 +13,8 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"BluePods/internal/network"
+	"BluePods/internal/types"
+	"BluePods/internal/validation"
 	"BluePods/internal/validators"
 )
 
@@ -128,7 +131,8 @@ func (d *Daemon) SyncValidators() error {
 }
 
 // GetObject fetches an object FlatBuffer by ID from a node. It returns nil bytes
-// and a nil error when the object is not found.
+// and a nil error when the object is not found. A node is not trusted to answer what
+// it was asked: bytes that are not a well-formed object with that ID are an error.
 func (d *Daemon) GetObject(id [32]byte) ([]byte, error) {
 	resp, err := d.roundTrip(network.EncodeGetObject(&network.GetObjectRequest{ObjectID: id}))
 	if err != nil {
@@ -142,6 +146,14 @@ func (d *Daemon) GetObject(id [32]byte) ([]byte, error) {
 
 	if !parsed.Found {
 		return nil, nil
+	}
+
+	if err := validation.VerifyObject(parsed.Data); err != nil {
+		return nil, err
+	}
+
+	if got := types.GetRootAsObject(parsed.Data, 0).IdBytes(); !bytes.Equal(got, id[:]) {
+		return nil, fmt.Errorf("node answered object %x for %x", got, id)
 	}
 
 	return parsed.Data, nil

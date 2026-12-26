@@ -21,7 +21,7 @@ import (
 // touches it), so seedGenesisState can be exercised directly. db is opened at
 // dir; the caller closes it (directly, or by building a fresh session over the
 // same dir to simulate a restart).
-func bootstrapTestNode(t *testing.T, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
+func bootstrapTestNode(t testing.TB, dir string, privKey ed25519.PrivateKey) (*Node, *storage.Storage) {
 	t.Helper()
 
 	db, err := storage.New(dir)

@@ -64,7 +64,7 @@ func TestExecuteTx_ReplicatedDeletionAccountsUniformly(t *testing.T) {
 		coinStore.SetObject(buildTestCoinObject(gasCoinID, initialBal, owner, 0))
 
 		// Every node's tracker records the replicated object's storage deposit.
-		dag.tracker.trackObject(objID, 0, replication, deposit, 0, Hash{})
+		dag.tracker.trackObject(objID, 0, replication, deposit, keyRootKind, owner)
 
 		atxBytes := buildDeletionATX(owner, gasCoinID, 500, objID, replication, owner)
 		atx := types.GetRootAsAttestedTransaction(atxBytes, 0)

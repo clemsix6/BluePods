@@ -490,7 +490,9 @@ func requireCoinBalanceEverywhere(t *testing.T, c *harness.Cluster, coinID [32]b
 			t.Fatalf("node %d: coin %x missing locally", n.Index, coinID[:4])
 		}
 
-		if got := coinBalance(client.ParseObject(data)); got != want {
+		coin, err := client.ParseObject(data)
+		requireNoErr(t, err)
+		if got := coinBalance(coin); got != want {
 			t.Fatalf("node %d: coin %x balance: got %d, want %d", n.Index, coinID[:4], got, want)
 		}
 	}

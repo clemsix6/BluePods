@@ -108,7 +108,7 @@ func TestATXVerifierRejectsRewrittenOwner(t *testing.T) {
 // buildVerifierFixture builds a validator set whose BLS keys are derived from a
 // seed, plus a one-proof ATX over a replicated object stamped with attestationEpoch.
 // It returns the validator set and the serialized ATX.
-func buildVerifierFixture(t *testing.T, attestationEpoch uint64) (*validators.ValidatorSet, []byte) {
+func buildVerifierFixture(t testing.TB, attestationEpoch uint64) (*validators.ValidatorSet, []byte) {
 	t.Helper()
 
 	const n = 4

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -1106,10 +1107,10 @@ func TestApplySnapshot_RefusesForeignKeys(t *testing.T) {
 	for _, key := range hostile {
 		db, cleanup := createTestStorage(t)
 
-		data := buildSnapshot(9, []objectEntry{{id: key, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
+		data := buildSnapshot(9, []objectEntry{{id: key, data: buildTestObject([32]byte{1}, 1, nil)}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
 
-		if _, err := ApplySnapshot(db, data); err == nil {
-			t.Errorf("ApplySnapshot accepted an object keyed %q: a snapshot can write outside the object namespace", key)
+		if _, err := ApplySnapshot(db, data); err == nil || !strings.Contains(err.Error(), "key") {
+			t.Errorf("ApplySnapshot did not refuse, for its key, an object keyed %q: a snapshot can write outside the object namespace", key)
 		}
 
 		if got, err := db.Get(key); err == nil && len(got) > 0 {
