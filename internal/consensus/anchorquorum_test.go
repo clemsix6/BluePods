@@ -40,13 +40,14 @@ func newJoinerDAG(t *testing.T, mgr *index.Manager) ([]testValidator, *DAG) {
 	t.Helper()
 
 	vals, vs := newTestValidatorSet(4)
-	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
+	var opts []Option
+	if mgr != nil {
+		opts = append(opts, WithIndexer(presetIndexer{mgr}))
+	}
+
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, opts...)
 	t.Cleanup(func() { dag.Close() })
 	setEqualStake(dag, vals, 25)
-
-	if mgr != nil {
-		dag.SetIndexer(mgr)
-	}
 
 	return vals, dag
 }
