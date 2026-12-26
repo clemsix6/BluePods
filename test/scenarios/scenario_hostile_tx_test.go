@@ -59,6 +59,10 @@ func TestScenarioHostileTransactions(t *testing.T) {
 		testForgedWrapperIsRefused(t, c, cli, node0)
 	})
 
+	t.Run("deletion_stands_only_if_the_call_succeeds", func(t *testing.T) {
+		testDeletionBesideACall(t, c, cli, node0)
+	})
+
 	t.Run("naming_one_coin_twice_creates_no_money", func(t *testing.T) {
 		testDoubledReferenceIsRefused(t, c, cli, node0)
 	})
@@ -226,6 +230,41 @@ func testFailedCallOnReplicatedObject(t *testing.T, c *harness.Cluster, cli *cli
 	requireOwnerCanWrite(t, c, cli, owner, gas, objectID)
 }
 
+// testDeletionBesideACall declares a coin deleted beside a pod call. When the call
+// fails the coin must survive on every node, so its owner can still spend it. When a
+// merge empties the coin and succeeds, it must leave every node. The teardown
+// invariants then check that both paths accounted for its deposit.
+func testDeletionBesideACall(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	key := newHostileKey(t)
+	owner := client.NewWalletFromKey(key)
+	kept, source, gas := fundWallet(t, cli, node0, owner), fundWallet(t, cli, node0, owner), fundWallet(t, cli, node0, owner)
+
+	deleting := func(fn string) hostileTx {
+		return hostileTx{key: key, pod: cli.SystemPod(), fn: fn, gasCoin: gas[:], deleted: source[:],
+			refs: []genesis.ObjectRefData{currentRef(t, cli, kept), currentRef(t, cli, source)}}
+	}
+
+	failed := submitHostile(t, node0, deleting("no_such_function"))
+	requireVerdictAll(stepCtx(t), t, c, failed, false, "execution_error")
+	requireNoErr(t, owner.RefreshCoin(cli, source))
+	requireOwnerCanSpend(t, c, cli, owner, source)
+
+	merged := submitHostile(t, node0, deleting("merge"))
+	requireVerdictAll(stepCtx(t), t, c, merged, true, "")
+
+	for _, n := range c.Alive() {
+		data, err := client.NewQUICTransport(n.QUICAddr).GetObjectLocal(source)
+		requireNoErr(t, err)
+		if data != nil {
+			t.Fatalf("node %d still stores the deleted coin", n.Index)
+		}
+	}
+	requireNoErr(t, owner.RefreshCoin(cli, kept))
+	requireOwnerCanSpend(t, c, cli, owner, kept)
+}
+
 // requireFailedOnHoldersOnly asserts the nodes storing id recorded a failed
 // execution of hash and every other node, which never ran it, a success.
 func requireFailedOnHoldersOnly(ctx context.Context, t *testing.T, c *harness.Cluster, hash, id [32]byte) {
@@ -325,6 +364,7 @@ type hostileTx struct {
 	reps    []uint16                // reps are the created objects' replication factors
 	gasCoin []byte                  // gasCoin pays the fee, nil when absent
 	refs    []genesis.ObjectRefData // refs are the mutable references
+	deleted []byte                  // deleted is the declared deletion set
 	ops     []genesis.DeclaredOp    // ops are the declared operations
 }
 
@@ -334,12 +374,12 @@ func buildHostileTx(tx hostileTx) ([]byte, [32]byte) {
 
 	pub := tx.key.Public().(ed25519.PublicKey)
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,
-		tx.gasCoin, tx.refs, nil, genesis.Sponsorship{}, nil, tx.ops)
+		tx.gasCoin, tx.refs, nil, genesis.Sponsorship{}, tx.deleted, tx.ops)
 	hash := blake3.Sum256(unsigned)
 
 	builder := flatbuffers.NewBuilder(1024)
 	builder.Finish(genesis.BuildTxTableSponsored(builder, pub, tx.pod, tx.fn, tx.args, tx.reps, maxGas,
-		tx.gasCoin, hash, ed25519.Sign(tx.key, hash[:]), tx.refs, nil, genesis.Sponsorship{}, nil, nil, tx.ops))
+		tx.gasCoin, hash, ed25519.Sign(tx.key, hash[:]), tx.refs, nil, genesis.Sponsorship{}, nil, tx.deleted, tx.ops))
 
 	return builder.FinishedBytes(), hash
 }

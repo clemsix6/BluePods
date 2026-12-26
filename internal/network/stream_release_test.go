@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/quic-go/quic-go"
 )
 
 // streamTestTimeout is far above a local round-trip, so only a stream that never
@@ -65,7 +63,7 @@ func TestClientConn_FinishedRequestsReturnTheirStream(t *testing.T) {
 	defer cancel()
 
 	tlsConfig := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{alpnProtocol}}
-	conn, err := quic.DialAddr(ctx, n.Addr(), tlsConfig, nil)
+	conn, err := Dial(ctx, n.Addr(), tlsConfig, nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

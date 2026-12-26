@@ -5,8 +5,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/quic-go/quic-go"
 )
 
 // maxSaturatingStreams caps the streams the stall tests open while looking for
@@ -107,7 +105,7 @@ func connectClosedPeer(t *testing.T, n *Node) *Peer {
 	config := closed.quicConfig.Clone()
 	config.MaxIncomingUniStreams = -1
 
-	conn, err := quic.DialAddr(context.Background(), n.Addr(), closed.tlsConfig, config)
+	conn, err := Dial(context.Background(), n.Addr(), closed.tlsConfig, config)
 	if err != nil {
 		t.Fatalf("connect the closed peer: %v", err)
 	}
