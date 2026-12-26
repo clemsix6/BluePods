@@ -259,6 +259,9 @@ func readersOf(message reflect.Type) []fieldReader {
 		if method.Name == "Init" || method.Name == "Table" || strings.HasPrefix(method.Name, "Mutate") {
 			continue
 		}
+		if method.Name == "UnPackTo" {
+			continue // what UnPack does, into a copy the caller gives
+		}
 		if _, whole := message.MethodByName(method.Name + "Bytes"); whole {
 			continue // the same bytes, one at a time
 		}

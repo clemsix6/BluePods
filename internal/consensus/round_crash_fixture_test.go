@@ -219,7 +219,7 @@ func (p *crashPod) Execute(atxBytes []byte) error {
 	}
 
 	owner := toHash(tx.SenderBytes())
-	created := Hash(blake3.Sum256(tx.HashBytes()))
+	created := Hash(types.CreatedObjectID([32]byte(tx.HashBytes()), 0))
 	params := p.node.world.params
 	deposit := StorageDeposit(0, p.node.dag.validators.Len(), params.StorageFee, params.IndexEntryFee)
 

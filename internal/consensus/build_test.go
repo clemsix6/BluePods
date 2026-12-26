@@ -14,13 +14,24 @@ import (
 	"BluePods/internal/validation"
 )
 
+// newWaitingDAG returns the DAG of a node that is no validator yet: it keeps the
+// transactions it receives, and produces nothing that would take them out.
+func newWaitingDAG(t *testing.T) *DAG {
+	t.Helper()
+
+	outsiders, _ := newTestValidatorSet(1)
+	_, vs := newTestValidatorSet(1)
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 1, outsiders[0].privKey, nil)
+	t.Cleanup(func() { dag.Close() })
+
+	return dag
+}
+
 // TestSubmitTx_DropsWhatOthersWouldRefuse checks a transaction whose structure is broken
 // never reaches a vertex, and that the vertex built next, with a sound one, is a vertex
 // every node accepts.
 func TestSubmitTx_DropsWhatOthersWouldRefuse(t *testing.T) {
-	validators, vs := newTestValidatorSet(1)
-	dag := New(newTestStorage(t), vs, nil, testSystemPod, 1, validators[0].privKey, nil, WithListenerMode())
-	defer dag.Close()
+	dag := newWaitingDAG(t)
 
 	sound := buildTestATX(t, "test_func", nil, nil, 0)
 

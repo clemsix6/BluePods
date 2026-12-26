@@ -17,8 +17,9 @@ var schemaShapes = map[string][]*tableShape{
 	},
 }
 
-// scalarSizes gives the width of every scalar type the schemas use.
-var scalarSizes = map[string]uint64{"ubyte": 1, "bool": 1, "uint16": 2, "uint32": 4, "uint64": 8}
+// scalarSizes gives the width of every scalar type the schemas use, an enum's being the
+// width of the type it is stored as.
+var scalarSizes = map[string]uint64{"ubyte": 1, "bool": 1, "uint16": 2, "uint32": 4, "uint64": 8, "ObjectKind": 1}
 
 // declaredField is a field as a schema declares it.
 type declaredField struct {

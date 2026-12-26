@@ -79,10 +79,10 @@ type indexer interface {
 // index's only writer at a point where no other goroutine exists yet to race
 // it. It is not the trees' only out-of-loop writer overall, though: on a
 // fresh chain, SeedGenesisLedger (dag.go) feeds the reserve coin's edge into
-// the same trees while the commit loop is already running, and is ordered
-// against it not by construction timing but by holding d.commitMu for that
-// write — the same lock the commit loop's own writes serialize under (see
-// Manager's field comment in manager.go for both out-of-loop writers).
+// the same trees after New has returned. It holds d.commitMu for that write, the
+// lock the commit loop's own writes serialize under, so it is safe whether or not
+// that loop has started (see Manager's field comment in manager.go for both
+// out-of-loop writers).
 //
 // It covers all three boot paths uniformly, because each one installs its
 // committed state through options that ran above: a restart resumes the

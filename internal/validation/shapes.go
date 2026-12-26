@@ -112,6 +112,7 @@ var objectShape = &tableShape{name: "Object", fields: []field{
 	blob("content"),
 	scalar("fees", 8),
 	scalar("parent_kind", 1),
+	scalar("kind", 1),
 }}
 
 var objectRefShape = &tableShape{name: "ObjectRef", fields: []field{
@@ -236,4 +237,5 @@ var snapshotShape = &tableShape{name: "Snapshot", fields: []field{
 	scalar("coins_total", 8),
 	scalar("issuance_rate_micro", 8),
 	blob("epoch_state"),
+	blob("committed_txs"),
 }}

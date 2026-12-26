@@ -133,8 +133,8 @@ func TestTransactionLimit_SameAtEveryDoor(t *testing.T) {
 			receiver := New(newTestStorage(t), vs, nil, testSystemPod, 1, validators[1].privKey, nil, WithListenerMode())
 			defer receiver.Close()
 
-			tx := sparseATX(tc.args)
-			if producer.SubmitTx(tx); (len(producer.takePendingTxs()) == 1) != tc.taken {
+			tx, waiting := sparseATX(tc.args), newWaitingDAG(t)
+			if waiting.SubmitTx(tx); (len(waiting.takePendingTxs()) == 1) != tc.taken {
 				t.Fatalf("submitted: taken = %v, want %v", !tc.taken, tc.taken)
 			}
 

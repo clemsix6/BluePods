@@ -54,11 +54,11 @@ func TestApplySnapshot_RefusesMalformed(t *testing.T) {
 	hostile := map[string][]byte{
 		"nothing": nil,
 		"object": buildSnapshot(1, entries([]byte("not an object")), nil,
-			vertices(buildTestVertex(1)), nil, nil, nil, 0, 0, 0, nil),
+			vertices(buildTestVertex(1)), nil, nil, nil, 0, 0, 0, nil, nil),
 		"vertex": buildSnapshot(1, entries(whole), nil,
-			vertices([]byte("not a vertex")), nil, nil, nil, 0, 0, 0, nil),
+			vertices([]byte("not a vertex")), nil, nil, nil, 0, 0, 0, nil, nil),
 		"announced objects": announceObjects(buildSnapshot(1, entries(whole), nil,
-			vertices(buildTestVertex(1)), nil, nil, nil, 0, 0, 0, nil), 1<<18),
+			vertices(buildTestVertex(1)), nil, nil, nil, 0, 0, 0, nil, nil), 1<<18),
 	}
 
 	for name, data := range hostile {
@@ -91,7 +91,7 @@ func TestApplySnapshot_SurvivesEveryAlteredByte(t *testing.T) {
 		[]consensus.VertexEntry{{Round: 1, Data: buildTestVertex(1)}},
 		[]consensus.ObjectTrackerEntry{{ID: object, Version: 1}},
 		[]state.DomainEntry{{Name: "name", ObjectID: object}},
-		[]sigEntry{{id: object, version: 1, sig: make([]byte, 96)}}, 10, 10, 0, make([]byte, 17))
+		[]sigEntry{{id: object, version: 1, sig: make([]byte, 96)}}, 10, 10, 0, make([]byte, 17), make([]byte, 32))
 
 	if !applyAndRead(db, whole) {
 		t.Fatal("whole snapshot refused")
@@ -137,7 +137,7 @@ func sealSnapshot(data []byte) {
 	sortDomainEntries(domains)
 
 	sum := computeChecksumWithInfo(s.Version(), s.LastCommittedRound(), objects, validators, ExtractTrackerEntries(s),
-		domains, extractSignatures(s), s.TotalSupply(), s.CoinsTotal(), s.IssuanceRateMicro(), s.EpochStateBytes())
+		domains, extractSignatures(s), s.TotalSupply(), s.CoinsTotal(), s.IssuanceRateMicro(), s.EpochStateBytes(), s.CommittedTxsBytes())
 	copy(s.ChecksumBytes(), sum[:])
 }
 

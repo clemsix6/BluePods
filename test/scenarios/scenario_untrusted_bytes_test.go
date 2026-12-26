@@ -13,7 +13,6 @@ import (
 
 	"BluePods/internal/network"
 	"BluePods/internal/types"
-	"BluePods/pkg/client"
 	"BluePods/test/harness"
 )
 
@@ -52,17 +51,6 @@ func TestScenarioUntrustedBytes(t *testing.T) {
 	if got := len(c.Alive()); got != untrustedScenarioSize {
 		t.Fatalf("%d nodes still running, want %d", got, untrustedScenarioSize)
 	}
-}
-
-// requireSplitEverywhere commits one split and requires its success on every running
-// node.
-func requireSplitEverywhere(t *testing.T, c *harness.Cluster, cli *client.Client, w *client.Wallet, coin [32]byte) {
-	t.Helper()
-
-	_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
-	requireNoErr(t, err)
-	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
-	requireNoErr(t, w.RefreshCoin(cli, coin))
 }
 
 // sendHostileBytes connects a stranger to every node and sends each hostile message
