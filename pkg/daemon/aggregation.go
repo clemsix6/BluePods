@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"BluePods/internal/attest"
-	"BluePods/internal/network"
 	"BluePods/internal/types"
 	"BluePods/internal/validators"
 )
@@ -152,7 +151,9 @@ func (d *Daemon) requestQuorum(ctx context.Context, vs *validators.ValidatorSet,
 // requestOne asks one holder for an attestation and verifies the returned
 // signature is on the expected hash before forwarding it.
 func (d *Daemon) requestOne(ctx context.Context, index int, addr string, blsPub [48]byte, id [32]byte, version uint64, hash [32]byte, results chan<- holderSig, failures chan<- struct{}) {
-	resp, err := d.attestRoundTrip(ctx, addr, id, version)
+	request := attest.EncodeRequest(&attest.AttestationRequest{ObjectID: id, Version: version})
+
+	resp, err := ask(ctx, addr, request)
 	if err != nil {
 		failures <- struct{}{}
 		return
@@ -209,38 +210,6 @@ func collectUntilQuorum(results <-chan holderSig, failures <-chan struct{}, tota
 			}
 		}
 	}
-}
-
-// attestRoundTrip dials a holder over QUIC and performs one attestation request.
-func (d *Daemon) attestRoundTrip(ctx context.Context, addr string, id [32]byte, version uint64) ([]byte, error) {
-	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
-	defer dialCancel()
-
-	conn, err := network.Dial(dialCtx, addr, d.tlsConfig, d.quicConfig)
-	if err != nil {
-		return nil, fmt.Errorf("dial holder:\n%w", err)
-	}
-	defer conn.CloseWithError(0, "")
-
-	reqCtx, reqCancel := context.WithTimeout(ctx, requestTimeout)
-	defer reqCancel()
-
-	stream, err := conn.OpenStreamSync(reqCtx)
-	if err != nil {
-		return nil, fmt.Errorf("open stream:\n%w", err)
-	}
-	defer stream.Close()
-
-	if deadline, ok := reqCtx.Deadline(); ok {
-		stream.SetDeadline(deadline)
-	}
-
-	request := attest.EncodeRequest(&attest.AttestationRequest{ObjectID: id, Version: version})
-	if err := writeFrame(stream, request); err != nil {
-		return nil, fmt.Errorf("write request:\n%w", err)
-	}
-
-	return readFrame(stream)
 }
 
 // backoff sleeps a bounded randomized delay before a retry.

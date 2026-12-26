@@ -18,7 +18,7 @@ import (
 type Client struct {
 	nodeAddr  string         // nodeAddr is the node's QUIC address (e.g. "127.0.0.1:9000")
 	systemPod [32]byte       // systemPod is the system pod ID
-	transport *QUICTransport // transport is the SDK's QUIC request transport
+	transport *Transport     // transport asks the node
 	daemon    *daemon.Daemon // daemon collects attestations for replicated objects
 }
 
@@ -224,7 +224,7 @@ func (c *Client) Fingerprint() (*network.FingerprintResponse, error) {
 }
 
 // GetIndexAnchor returns the node's cached quorum-attested index anchor
-// bundle (see QUICTransport.GetIndexAnchor).
+// bundle (see Transport.GetIndexAnchor).
 func (c *Client) GetIndexAnchor() (*network.GetIndexAnchorResponse, error) {
 	return c.transport.GetIndexAnchor()
 }

@@ -4,13 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"testing"
 	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-
-	"github.com/quic-go/quic-go"
 
 	"BluePods/internal/attest"
 	"BluePods/internal/network"
@@ -119,12 +116,7 @@ func newDaemonWithHolders(holders []*mockHolder) *Daemon {
 	}
 
 	return &Daemon{
-		nodeAddrs: addrs,
-		tlsConfig: &tls.Config{
-			InsecureSkipVerify: true,
-			NextProtos:         []string{alpnProtocol},
-		},
-		quicConfig:   &quic.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second},
+		nodeAddrs:    addrs,
 		validatorSet: vs,
 		epoch:        0,
 	}
