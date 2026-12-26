@@ -36,12 +36,27 @@ func (f *field) inlineSize() uint64 {
 	return offsetSize
 }
 
+// writtenOut returns how many bytes the field takes when it is written out and empty:
+// its place in the table, and the length of the vector it leads to.
+func (f *field) writtenOut() uint64 {
+	if f.kind == vectorField || f.kind == tablesField {
+		return f.inlineSize() + offsetSize
+	}
+
+	return f.inlineSize()
+}
+
 // tableShape describes a table: its fields, in the schema's order, which is the order
 // of their slots.
 type tableShape struct {
 	name   string  // name is the table's name in the schema
 	fields []field // fields are the table's fields
+	atMost uint64  // atMost is the largest content allowed for the table, zero for any
 }
+
+// maxTransactionContent is the largest content of an attested transaction, its objects
+// and proofs included. The verifier says how content is counted.
+const maxTransactionContent = 1 << 20
 
 // scalar describes a number of size bytes.
 func scalar(name string, size uint64) field {
@@ -140,7 +155,7 @@ var quorumProofShape = &tableShape{name: "QuorumProof", fields: []field{
 	blob("signer_bitmap"),
 }}
 
-var attestedTxShape = &tableShape{name: "AttestedTransaction", fields: []field{
+var attestedTxShape = &tableShape{name: "AttestedTransaction", atMost: maxTransactionContent, fields: []field{
 	must(table("transaction", transactionShape)),
 	tables("objects", objectShape),
 	tables("proofs", quorumProofShape),

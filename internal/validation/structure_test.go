@@ -359,6 +359,67 @@ func TestVerify_AcceptedMessagesAreReadable(t *testing.T) {
 	}
 }
 
+// TestVerifyAttestedTx_Limit checks the exact size at which a transaction is refused,
+// alone and inside a vertex, and that leaving a field out does not change its size.
+func TestVerifyAttestedTx_Limit(t *testing.T) {
+	build := func(args int, withFee bool) (alone, inVertex []byte) {
+		write := func(b *flatbuffers.Builder) flatbuffers.UOffsetT {
+			arguments, fee := b.CreateByteVector(make([]byte, args)), b.CreateByteVector(nil)
+
+			types.TransactionStart(b)
+			types.TransactionAddArgs(b, arguments)
+			if withFee {
+				types.TransactionAddFeePayer(b, fee)
+			}
+			tx := types.TransactionEnd(b)
+
+			types.AttestedTransactionStart(b)
+			types.AttestedTransactionAddTransaction(b, tx)
+
+			return types.AttestedTransactionEnd(b)
+		}
+
+		b := flatbuffers.NewBuilder(args)
+		b.Finish(write(b))
+		alone = b.FinishedBytes()
+
+		b = flatbuffers.NewBuilder(args)
+		finishVertex(b, 32, nil, []flatbuffers.UOffsetT{write(b)})
+
+		return alone, b.FinishedBytes()
+	}
+
+	content := func(data []byte) uint64 {
+		v := &verifier{data: data, room: uint64(len(data))}
+		root, _ := v.follow(0)
+		v.checkTable(root, attestedTxShape)
+
+		return v.content
+	}
+
+	for _, withFee := range []bool{false, true} {
+		empty, _ := build(0, withFee)
+		room := int(maxTransactionContent - content(empty))
+
+		for args, taken := range map[int]bool{room: true, room + 1: false} {
+			alone, inVertex := build(args, withFee)
+
+			if err := VerifyAttestedTx(alone); (err == nil) != taken {
+				t.Errorf("transaction of %d bytes: %v", content(alone), err)
+			}
+			if err := VerifyVertex(inVertex); (err == nil) != taken {
+				t.Errorf("vertex carrying a transaction of %d bytes: %v", content(alone), err)
+			}
+		}
+	}
+
+	without, _ := build(10, false)
+	with, _ := build(10, true)
+	if content(without) != content(with) {
+		t.Errorf("an empty field left out counts %d, written out %d", content(without), content(with))
+	}
+}
+
 // corrupted returns copies of data with misleading numbers written at one position.
 func corrupted(data []byte, at int) [][]byte {
 	size := uint32(len(data))
