@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -88,6 +89,84 @@ func TestClientGateRateLimiterThrottles(t *testing.T) {
 			if err := request(); err != nil {
 				t.Fatalf("still throttled a second later: %v", err)
 			}
+		})
+	}
+}
+
+// TestClientGate_ServesSeveralWalletsBehindAnAddress checks people who share an address are
+// never refused: six wallets that all submit at once, then follow their transactions, for
+// a minute. Every request of a second comes at its start, the hardest order for the gate.
+func TestClientGate_ServesSeveralWalletsBehindAnAddress(t *testing.T) {
+	const (
+		ip       = "10.0.0.6"
+		wallets  = 6
+		requests = 20      // requests is what a wallet following two transactions sends in a second
+		moved    = 1 << 10 // moved is more than such a request and its answer weigh
+	)
+
+	synctest.Test(t, func(t *testing.T) {
+		g := newClientGate()
+
+		for second := range 60 {
+			for i := range wallets * requests {
+				if err := g.admitStream(ip, 0); err != nil {
+					t.Fatalf("second %d, request %d: %v", second, i, err)
+				}
+				g.chargeBytes(ip, moved)
+				g.releaseStream(ip, 0)
+			}
+
+			time.Sleep(time.Second)
+		}
+	})
+}
+
+// TestClientGate_BytesCostAsMuchAsRequests checks an IP that moves many bytes waits until it
+// has paid for them, however few its requests are, and that no other IP waits with it.
+func TestClientGate_BytesCostAsMuchAsRequests(t *testing.T) {
+	const (
+		ip   = "10.0.0.7"
+		debt = 3 * time.Second // debt is how long the IP must wait once its burst is spent
+		size = (clientRateBurst + clientRatePerSecond*int(debt/time.Second)) * clientBytesPerToken
+	)
+
+	for name, move := range map[string]func(g *clientGate){
+		"received": func(g *clientGate) {
+			for range size / maxClientPendingBytesPerIP {
+				if err := g.reserveBytes(ip, maxClientPendingBytesPerIP); err != nil {
+					t.Fatalf("reserve: %v", err)
+				}
+				g.scopes[ip].pendingBytes = 0
+			}
+			g.reserveBytes(ip, size%maxClientPendingBytesPerIP)
+		},
+		"sent": func(g *clientGate) { g.chargeBytes(ip, size) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newClientGate()
+				if err := g.admitStream(ip, 0); err != nil {
+					t.Fatalf("admit: %v", err)
+				}
+
+				// The time a request takes earns nothing to an IP whose allowance is whole.
+				time.Sleep(clientIdleTimeout)
+				move(g)
+
+				var limitErr *ResourceLimitError
+				time.Sleep(debt)
+				if err := g.admitStream(ip, 0); !errors.As(err, &limitErr) || limitErr.Resource != "rate-limit-per-ip" {
+					t.Fatalf("before the bytes are paid for: got %v", err)
+				}
+				if err := g.admitStream("10.0.0.8", 0); err != nil {
+					t.Fatalf("another IP: %v", err)
+				}
+
+				time.Sleep(time.Second)
+				if err := g.admitStream(ip, 0); err != nil {
+					t.Fatalf("once the bytes are paid for: %v", err)
+				}
+			})
 		})
 	}
 }
