@@ -1,6 +1,9 @@
 package consensus
 
 import (
+	"bytes"
+	"encoding/binary"
+	"reflect"
 	"testing"
 
 	"BluePods/internal/types"
@@ -105,6 +108,7 @@ func TestPodCallDeletion_NeedsEveryNode(t *testing.T) {
 	body := replicatedBody(target, owner, 1, borshBytes("before"))
 	overwrite := append(target[:], borshBytes("after")...)
 
+	var totals []uint64
 	for _, holds := range []bool{true, false} {
 		rig := newCommitRig(t, holds)
 		rig.fund(gas, owner, 500_000)
@@ -127,33 +131,82 @@ func TestPodCallDeletion_NeedsEveryNode(t *testing.T) {
 		if verdict := rig.commit(t, rig.sign(set)); !verdict.Success {
 			t.Fatalf("holder=%v: the object is no longer usable: %+v", holds, verdict)
 		}
+		totals = append(totals, rig.supply(t, gas))
+	}
+
+	if totals[0] != totals[1] {
+		t.Fatalf("a holder accounts for %d, a node that executes nothing for %d", totals[0], totals[1])
 	}
 }
 
 // TestUnusedDeposit_JoinsThePool declares more objects than the pod creates. The
-// sender paid a deposit for each, and what no object locks goes to the reward pool.
+// sender paid a deposit for each, and what no object locks goes to the reward pool,
+// in the same amount on a node that stores the created object and on one that does not.
 func TestUnusedDeposit_JoinsThePool(t *testing.T) {
 	const funded = 500_000
 
 	key, owner := newAccount(t)
 	coin, gas := Hash{0xE6}, Hash{0xE7}
 
-	rig := newCommitRig(t, true)
-	rig.fund(coin, owner, funded)
-	rig.fund(gas, owner, funded)
+	cases := map[string]rigTx{
+		"singleton":  {key: key, fn: "split", args: splitArgs(1000, owner), reps: []uint16{0, 0, 0}, gasCoin: gas[:], mutable: refAt(coin, 1)},
+		"replicated": {key: key, fn: "create_object", args: createArgs(owner, 3, "body"), reps: []uint16{3, 3}, gasCoin: gas[:]},
+	}
 
-	split := rigTx{key: key, fn: "split", args: splitArgs(1000, owner), reps: []uint16{0, 0, 0}, gasCoin: gas[:], mutable: refAt(coin, 1)}
-	atx := rig.sign(split)
-	if verdict := rig.commit(t, atx); !verdict.Success {
-		t.Fatalf("split refused: %+v", verdict)
+	for name, spec := range cases {
+		t.Run(name, func(t *testing.T) {
+			var nodes []*commitRig
+			for _, holds := range []bool{true, false} {
+				rig := newCommitRig(t, holds)
+				rig.fund(coin, owner, funded)
+				rig.fund(gas, owner, funded)
+
+				created := rig.commitCreation(t, spec)
+				if stored := rig.st.GetObject(created) != nil; stored != (holds || name == "singleton") {
+					t.Fatalf("holder=%v: created object stored = %v", holds, stored)
+				}
+
+				coins := []Hash{coin, gas}
+				if name == "singleton" {
+					coins = append(coins, created)
+				}
+				if got := rig.supply(t, coins...); got != 2*funded {
+					t.Fatalf("holder=%v: %d funded, %d accounted for", holds, 2*funded, got)
+				}
+
+				nodes = append(nodes, rig)
+			}
+
+			if nodes[0].pooled != nodes[1].pooled {
+				t.Fatalf("pool: %d on a holder, %d elsewhere", nodes[0].pooled, nodes[1].pooled)
+			}
+			if a, b := nodes[0].dag.tracker.Export(), nodes[1].dag.tracker.Export(); !reflect.DeepEqual(a, b) {
+				t.Fatalf("tracker:\nholder    %+v\nelsewhere %+v", a, b)
+			}
+		})
+	}
+}
+
+// commitCreation commits a transaction whose pod creates one object, checks that the
+// object locks a deposit, and returns its ID.
+func (r *commitRig) commitCreation(t *testing.T, spec rigTx) Hash {
+	t.Helper()
+
+	atx := r.sign(spec)
+	if verdict := r.commit(t, atx); !verdict.Success {
+		t.Fatalf("%s refused: %+v", spec.fn, verdict)
 	}
 
 	hash := Hash(types.GetRootAsAttestedTransaction(atx, 0).Transaction(nil).HashBytes())
 	created := Hash(types.CreatedObjectID(hash, 0))
-	if rig.dag.tracker.getFees(created) == 0 {
-		t.Fatal("the created coin locks no deposit")
+	if r.dag.tracker.getFees(created) == 0 {
+		t.Fatal("the created object locks no deposit")
 	}
-	if got := rig.supply(t, coin, gas, created); got != 2*funded {
-		t.Fatalf("%d funded, %d accounted for", 2*funded, got)
-	}
+
+	return created
+}
+
+// createArgs encodes the system pod's create_object arguments.
+func createArgs(owner Hash, replication uint16, content string) []byte {
+	return append(binary.LittleEndian.AppendUint16(bytes.Clone(owner[:]), replication), borshBytes(content)...)
 }
