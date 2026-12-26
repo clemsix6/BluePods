@@ -13,6 +13,11 @@ import "BluePods/internal/storage"
 func (d *DAG) freezeFounders(founders *ValidatorSet) {
 	d.startCommittedMembers(founders)
 
+	d.faultFounders = make(map[Hash]bool)
+	for _, v := range founders.All() {
+		d.faultFounders[v.Pubkey] = true
+	}
+
 	switch d.currentEpoch {
 	case 0:
 		// Epoch 0 has no previous epoch, and its forward proxy is itself.

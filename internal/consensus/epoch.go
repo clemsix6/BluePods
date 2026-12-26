@@ -528,7 +528,11 @@ func (d *DAG) snapshotEpochHolders() {
 
 		// Include validator if it was NOT a new addition, or if churn allowed it in.
 		if !additionSet[v.Pubkey] || allowedSet[v.Pubkey] {
-			d.epochHolders.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
+			stake := v.SelfStake
+			if !d.faultFounders[v.Pubkey] {
+				stake = 0
+			}
+			d.epochHolders.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, stake, v.DelegatedTotal, v.Jailed)
 		}
 	}
 }

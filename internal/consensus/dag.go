@@ -119,6 +119,8 @@ type DAG struct {
 
 	// Committed membership (regime.go), the input to every boundary's committee
 	// freeze. Guarded by commitMu.
+	faultFounders map[Hash]bool // faultFounders are the founders, whose stake alone the fault counts
+
 	committedMembers map[Hash]bool // committedMembers are the founders and the validators admitted by COMMITTED registrations
 	regimeDirty      bool          // regimeDirty flags that the committed members or an adopted epoch state must be persisted with the cursor
 
