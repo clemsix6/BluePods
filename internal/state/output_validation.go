@@ -17,8 +17,8 @@ const (
 )
 
 // validateOutput enforces every pod-output invariant before any mutation is
-// applied: creation limits, the domain-registration rejection, the
-// creation-permission rule, what a pod may create and update, the conservation of
+// applied: creation limits, the domain-registration rejection, the size of every
+// content, the creation-permission rule, what a pod may create and update, the conservation of
 // coins, and the pod-output deletion carve-out. The first failing check reverts
 // the whole output (fees stay kept by the caller).
 func (s *State) validateOutput(output *types.PodExecuteOutput, tx *types.Transaction, txHash Hash, inputs []*types.Object) error {
@@ -27,6 +27,10 @@ func (s *State) validateOutput(output *types.PodExecuteOutput, tx *types.Transac
 	}
 
 	if err := validateDomainRegistrations(output); err != nil {
+		return err
+	}
+
+	if err := validateContentSizes(output); err != nil {
 		return err
 	}
 
