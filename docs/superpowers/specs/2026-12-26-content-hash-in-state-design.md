@@ -87,14 +87,14 @@ No result ever rests on a delay. Cutting an honest voice off the network costs t
 
 A validator that missed a statement, or made a wrong one, is set aside for **ten minutes of network time**. It comes back after that, once a vertex it made in the meantime is applied. An old one that arrives late does not count.
 
-**The list of those set aside is read once, at the start of each round.** Whoever is set aside or called back during a round counts as such from the next one. Otherwise the voices of a call, and the price of the transactions that follow, would depend on the vertices already read.
+**The list of those set aside is read once, at the start of each round.** Whoever is set aside or called back during a round counts as such from the next one. Otherwise the voices of a call, and the price of the transactions that follow, would depend on the vertices already read. Only replacements know more: they are chosen at the end of the round, never among those it has just set aside.
 
 It keeps its objects, its place in consensus and its right to propose. **It earns nothing while it is set aside**, and its stake is untouched.
 
 - **A crash is noticed once**, by the calls of about twenty-four rounds. After that, nobody waits for the dead machine.
 - **What it does not earn is destroyed.** Shared among the others, it would pay them to cut each other off: with 20 validators in 100, an attacker would go from 20 to 34 % of the income. The rounds spent aside still count in the choice of leaders.
 - **A restart or a faulty memory** costs its owner those ten minutes of income, 1 to 2 USD at the figures of the protocol constants design. Restarting three validators in ten within ten minutes makes every node run every call until they are back, so updates are better spread out.
-- **A node must never pause for more than ten rounds**, for example while it copies its state to disk. It would be set aside each time.
+- **A node must never pause for more than ten rounds.** It would be set aside each time. Copying the state to disk does not stop the rounds (provable state design).
 - **Going silent on purpose** loses nearly all the income, for a poor result. If a fifth of the validators do it for ever, each as soon as it is called again, 2 % of the calls take twenty rounds instead of six. If a third do, every node runs every call, and hardly any is slowed. Coming back after one minute instead of ten, a fifth of them would slow 19 %.
 - **Leaving the network** ends it, with the entry of the member.
 
