@@ -6,8 +6,8 @@ real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
 every scenario ends with an automatic check of the cardinal invariants
-(convergence, zero rollback, one vertex per round, held objects, supply
-conservation, frozen validator sets, liveness) before the cluster tears down.
+(convergence, zero rollback, one vertex per round, same verdicts, held
+objects, supply conservation, frozen validator sets, liveness) before the cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
 mechanisms; this document covers the scenario corpus only.
@@ -223,6 +223,7 @@ when an earlier one failed, and every violation is reported.
 | schema drift | every JSON line a node printed parses |
 | zero rollback | a round is decided once and for all: decided rounds strictly increase within a process segment, and any round decided by two nodes, dead or alive, carries the same decision, whether that is an anchor or a skip, over the same number of vertices |
 | one vertex per round | no validator ever signed two different vertices for the same round, a restarted one included: its peers would disregard both, and the cluster would still agree |
+| same verdicts | every node decides each appearance of a transaction alike: accepted in the same vertex, refused elsewhere for the same reason. Only a pod's own failure may differ, since only holders run it |
 | convergence | all alive nodes reach the same committed round and the same state fingerprint, polled with a bounded wait for laggards |
 | held objects | every object body a node holds carries the version and the owner its own tracker says, and two holders of one version hold the same bytes |
 | supply | `coins_total + total_bonded + deposits + fees_in_flight == total_supply`, and `coins_total` equals the balances really stored in coin objects |
