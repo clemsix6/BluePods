@@ -60,7 +60,13 @@ It would be a failure, even if everything else worked, that:
 
 `--dashboard <port>` opens it. It is off by default, and a node that did not open it measures and keeps nothing for it. Only the port is a choice: the node listens on the two addresses that never leave the machine, `127.0.0.1` and `::1`. It refuses to open the door without a key file, since such a node changes identity at each start. If another program holds the port on either address, the node starts without the door, and says so in its log and in an event.
 
-From another machine, the owner opens a tunnel of their own, for example `ssh -L 9100:localhost:9100 <machine>`. The node knows nothing about it.
+From another machine, the owner opens a tunnel of their own. The node knows nothing about it.
+
+```
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:9100:localhost:9100 -L '[::1]:9100:localhost:9100' <machine>
+```
+
+Both addresses are named so that `ssh` stops if another program already holds one of them. A shorter command goes on with the other, and the browser may then pick the wrong one.
 
 ### Getting in
 
@@ -68,7 +74,7 @@ Each start writes a small file beside the key of the node, readable by the same 
 
 **The page lives under that name:** `http://<name>.localhost:9100/`. A browser sends every name that ends in `.localhost` to the machine it runs on.
 
-1. **`bpctl --key <path> dashboard` prints a link:** that address, then `#<code>`. The code lasts five minutes and works once. The part after `#` is never sent to a server, and the page erases it from the address bar.
+1. **`bpctl --key <path> dashboard` prints a link,** once it has made sure that the node is the one that answers: that address, then `#<code>`. The code lasts five minutes and works once. The part after `#` is never sent to a server, and the page erases it from the address bar.
 2. **The page makes a key pair of its own,** in a form it cannot read back itself, and sends the public half with the code.
 3. **The node answers with a pass:** that public key and an end date thirty days away, authenticated with the secret. A page that is used gets a new one.
 4. **Every request is signed by the page's key,** over what it asks, the name, the time, and a number that works once. It is refused after thirty seconds.
@@ -79,7 +85,7 @@ Each start writes a small file beside the key of the node, readable by the same 
 
 - While the node does not answer, the open page says that it is stopped, and keeps trying.
 - When it answers again under another name, it refuses the page with a reason of its own. The page then shows "the node restarted, print a new link", with the full command to copy. It never shows a connection error for this.
-- An old address opened or reloaded gives the same message, in a page without any script. The command there leaves out the path of the key, since that page is given to anyone on the machine.
+- An old address opened or reloaded says to print a new link, as the first time, in a page without any script. It shows no command: a program that took the port can still answer at that address, and an owner must not learn to paste what they read there.
 
 **Why a stop ends everything.** While a node is stopped, any program of any account of the machine can take the port. The open page then talks to it, and the browser trusts it as if it were the node: it can use the key kept under that address, and leave behind a worker that answers in place of the real page later. With an address that stays the same, that worker reads the next link and gets in. With a new name, it is never called.
 
@@ -100,7 +106,7 @@ Any page open in the owner's browser can send requests to `127.0.0.1`. This is w
 | Publish the door by mistake, through a web server that forwards to it | Everything but the files of the page is a `POST`, whose `Origin` then names the public address. Refused |
 
 - **What the network says is hostile.** Names, objects and addresses come from strangers and are shown on a page that can act. They are only ever inserted as text. The page also carries a content policy: scripts, the worker, WebAssembly, images and connections from its own address only, and nothing written inside the page can run.
-- **What is left.** A site can still guess, from the time a refusal takes, that something listens on this port. An extension the owner allowed to act on every page can use this one while it is open. So can another account of the owner's own computer that takes the port there when a tunnel drops, if the owner then reloads the page. Section 6 says what that is worth.
+- **What is left.** A site can still guess, from the time a refusal takes, that something listens on this port. An extension the owner allowed to act on every page can use this one while it is open. So can another account of the owner's own computer that takes the port there when a tunnel drops, if the owner then reloads the page. And every account of a machine can read the arguments of the programs that run: a link handed to a command that opens it, rather than pasted, can be used by someone else first. The page then says that the code was already used. Section 6 says what that is worth.
 
 **Tried** in Chrome, Firefox, Safari and an iOS 27.0 simulator, with throwaway doors. The last three were also tried on Linux, in Chrome and Firefox:
 
