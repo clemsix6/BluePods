@@ -275,6 +275,33 @@ func TestDeparture_CapKeepsTheSeatNotOnlyTheStake(t *testing.T) {
 	}
 }
 
+// TestDeparture_BeforeTheFirstSeatUsesNoPlace checks a validator that joins and asks to
+// leave within one epoch does not take the place of another under the cap, even while
+// its stake waits for a coin to go back to.
+func TestDeparture_BeforeTheFirstSeatUsesNoPlace(t *testing.T) {
+	dag, _, _ := rewardsDAG(t, []uint64{100})
+	dag.maxChurnPerEpoch = 1
+	dag.transitionEpoch(10)
+
+	gone, stays := Hash{0x01}, Hash{0x02} // the cap admits the lowest key first
+	for _, joining := range []Hash{gone, stays} {
+		dag.validators.Add(joining, "", [48]byte{})
+		dag.validators.SetSelfStake(joining, 100)
+		dag.committedMembers[joining] = true
+		dag.epochAdditions = append(dag.epochAdditions, joining)
+	}
+	dag.pendingRemovals[gone] = true
+	dag.transitionEpoch(20)
+
+	if !dag.validators.Contains(gone) {
+		t.Fatal("setup: the departure was not held back")
+	}
+	if dag.EpochHolders().Contains(gone) || !dag.EpochHolders().Contains(stays) {
+		t.Errorf("seated: the one leaving %v, the one staying %v; want only the one staying",
+			dag.EpochHolders().Contains(gone), dag.EpochHolders().Contains(stays))
+	}
+}
+
 // TestDeparture_WaitsForTheLastDelegatorReward checks what happens when a delegator
 // withdraws to let its validator go: its reward for the last epoch is still paid, in a
 // position that holds the departure until it is withdrawn too. Nothing is lost.
