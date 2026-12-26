@@ -323,22 +323,27 @@ func (c *Client) newTerms() (genesis.Terms, error) {
 }
 
 // currentEpoch returns the epoch the node announces, asking it again only once the last
-// answer is no longer fresh. Callers that arrive together wait for one request.
+// answer is no longer fresh. The lock is never held while asking: callers that share a
+// client would otherwise wait for a silent node one after the other.
 func (c *Client) currentEpoch() (uint64, error) {
 	c.epochMu.Lock()
-	defer c.epochMu.Unlock()
+	epoch, fresh := c.epoch, time.Since(c.epochAt) < epochFreshness
+	c.epochMu.Unlock()
 
-	if !c.epochAt.IsZero() && time.Since(c.epochAt) < epochFreshness {
-		return c.epoch, nil
+	if fresh {
+		return epoch, nil
 	}
 
 	status, err := c.Status()
 	if err != nil {
 		return 0, err
 	}
+
+	c.epochMu.Lock()
+	defer c.epochMu.Unlock()
 	c.epoch, c.epochAt = status.Epoch, time.Now()
 
-	return c.epoch, nil
+	return status.Epoch, nil
 }
 
 // RefreshCoin updates a coin's version and balance from the network.

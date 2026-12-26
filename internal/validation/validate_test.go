@@ -54,6 +54,34 @@ func TestValidateTx_TamperedHash(t *testing.T) {
 	}
 }
 
+// TestValidateTx_TermsAreSigned changes the last epoch, then the nonce, of a transaction
+// someone signed. A nonce left out of the signature would let anyone turn one payment
+// into as many as they like.
+func TestValidateTx_TermsAreSigned(t *testing.T) {
+	const until, nonce = 0xC7C7C7C7C7C7C7C7, 0xD8D8D8D8D8D8D8D8
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	signed := genesis.BuildDeregisterValidatorRawTx(key, [32]byte{0xAB}, genesis.Terms{ValidUntil: until, Nonce: nonce})
+	if err := ValidateTx(signed); err != nil {
+		t.Fatalf("the transaction its sender signed is refused: %v", err)
+	}
+
+	for name, value := range map[string]uint64{"last epoch": until, "nonce": nonce} {
+		field := binary.LittleEndian.AppendUint64(nil, value)
+		if count := bytes.Count(signed, field); count != 1 {
+			t.Fatalf("the %s appears %d times in the transaction, want 1", name, count)
+		}
+
+		if err := ValidateTx(bytes.Replace(signed, field, []byte("changed!"), 1)); err == nil {
+			t.Errorf("a transaction with another %s was accepted", name)
+		}
+	}
+}
+
 func TestValidateTx_MissingSender(t *testing.T) {
 	txData := buildTestRawTx(t, func(o *txOptions) {
 		o.senderSize = 0

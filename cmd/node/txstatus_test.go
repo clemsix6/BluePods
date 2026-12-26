@@ -58,3 +58,28 @@ func TestTxStatus_FinalizedStays(t *testing.T) {
 		}
 	}
 }
+
+// TestTxStatus_SentAgainAfterBeingTooEarly sends a transaction whose last epoch is too far
+// ahead, then the same bytes once it is within reach. Meanwhile it is pending, not refused:
+// a wallet told that a payment failed would make it twice. Other refusals stand.
+func TestTxStatus_SentAgainAfterBeingTooEarly(t *testing.T) {
+	for reason, want := range map[consensus.FailReason]uint8{
+		consensus.FailTooFar:  network.TxStatePending,
+		consensus.FailExpired: network.TxStateFailed,
+		consensus.FailVersion: network.TxStateFailed,
+	} {
+		x := newTxStatusIndex()
+		hash := [32]byte{0xCC}
+
+		x.markPending(hash, 100)
+		x.markCommitted(consensus.CommittedTx{Hash: hash, Reason: reason, Round: 102})
+		if state, _ := x.get(hash); state != network.TxStateFailed {
+			t.Fatalf("%v: state = %d once refused, want failed", reason, state)
+		}
+
+		x.markPending(hash, 1100)
+		if state, _ := x.get(hash); state != want {
+			t.Errorf("%v: state = %d once sent again, want %d", reason, state, want)
+		}
+	}
+}

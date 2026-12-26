@@ -17,11 +17,12 @@ import (
 // recordingNode is a node that announces an epoch of its choice and keeps every
 // transaction it is handed.
 type recordingNode struct {
-	mu    sync.Mutex // mu guards the other fields
-	epoch uint64     // epoch is the one it announces
-	mute  bool       // mute makes it leave status requests without an answer
-	kept  [][]byte   // kept are the submitted transactions, in order
-	asked int        // asked counts the status requests
+	mu    sync.Mutex      // mu guards the other fields
+	epoch uint64          // epoch is the one it announces
+	mute  bool            // mute makes it leave status requests without an answer
+	meet  *sync.WaitGroup // meet makes a status request wait for others, nil to answer at once
+	kept  [][]byte        // kept are the submitted transactions, in order
+	asked int             // asked counts the status requests
 }
 
 // newRecordingNode starts a node announcing the given epoch, and a client talking to it.
@@ -52,15 +53,21 @@ func newRecordingNode(t *testing.T, epoch uint64) (*recordingNode, *Client) {
 	return node, cli
 }
 
-// answer serves the three requests a submission makes.
+// answer serves the requests a submission makes. It knows no object, which leaves the
+// checks on them to the validators.
 func (n *recordingNode) answer(data []byte) ([]byte, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
 	tag, err := network.MessageTag(data)
 	if err != nil {
 		return nil, err
 	}
+
+	if tag == network.MsgTagStatus && n.meet != nil {
+		n.meet.Done()
+		n.meet.Wait()
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
 
 	switch tag {
 	case network.MsgTagStatus:
@@ -70,6 +77,8 @@ func (n *recordingNode) answer(data []byte) ([]byte, error) {
 		}
 
 		return network.EncodeStatusResp(&network.StatusResponse{Epoch: n.epoch}), nil
+	case network.MsgTagGetObject:
+		return network.EncodeGetObjectResp(&network.GetObjectResponse{}), nil
 	case network.MsgTagGetValidators:
 		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{Epoch: n.epoch}), nil
 	}
@@ -212,5 +221,64 @@ func TestSubmit_AnUnansweredEpochIsNotReplaced(t *testing.T) {
 	}
 	if got, want := node.received(t, 1).ValidUntil(), genesis.NewTerms(40).ValidUntil; got != want {
 		t.Errorf("valid until epoch %d, want %d", got, want)
+	}
+}
+
+// TestSubmit_ASlowNodeIsAskedOnceByEach has several goroutines need the epoch at the same
+// time, from a node that answers none before it has heard them all. One that kept the
+// others waiting while it asked would make them add up their waits on a silent node.
+func TestSubmit_ASlowNodeIsAskedOnceByEach(t *testing.T) {
+	const callers = 4
+
+	node, cli := newRecordingNode(t, 3)
+	node.meet = new(sync.WaitGroup)
+	node.meet.Add(callers)
+
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Go(func() {
+			if terms, err := cli.newTerms(); err != nil || terms.ValidUntil != genesis.NewTerms(3).ValidUntil {
+				t.Errorf("got %+v, %v", terms, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestSubmit_EveryOperationOutlivesTheNodesEpoch sends one transaction of each kind to a
+// node far from the first epoch. Whichever one signs for another epoch, or for the current
+// one alone, is over before it commits.
+func TestSubmit_EveryOperationOutlivesTheNodesEpoch(t *testing.T) {
+	const epoch = 300
+
+	node, cli := newRecordingNode(t, epoch)
+	wallet := NewWallet()
+	coin, other := [32]byte{0xC1}, [32]byte{0xC2}
+	wallet.coins[coin] = &CoinInfo{ID: coin, Version: 1, Balance: 1000}
+
+	operations := []struct {
+		name string       // name is the wallet's operation
+		send func() error // send submits it
+	}{
+		{"split", func() error { _, _, err := wallet.Split(cli, coin, 1, other); return err }},
+		{"transfer", func() error { _, err := wallet.Transfer(cli, coin, other); return err }},
+		{"create", func() error { _, _, err := wallet.CreateObject(cli, 0, []byte("x"), coin); return err }},
+		{"bond", func() error { _, err := wallet.Bond(cli, coin, 1, 1); return err }},
+		{"unbond", func() error { _, err := wallet.Unbond(cli, coin, 1, 1); return err }},
+		{"delegate", func() error { _, _, err := wallet.Delegate(cli, coin, 1, other, 1); return err }},
+		{"undelegate", func() error { _, err := wallet.Undelegate(cli, coin, 1, other); return err }},
+		{"merge", func() error { _, err := wallet.Merge(cli, coin, 1, []*CoinInfo{{ID: other, Version: 1}}); return err }},
+		{"domain", func() error { _, err := wallet.DomainDelete(cli, "shop", coin); return err }},
+		{"register", func() error { return wallet.RegisterValidator(cli, "127.0.0.1:9000", [32]byte{}) }},
+		{"deregister", func() error { return wallet.DeregisterValidator(cli) }},
+	}
+
+	for i, op := range operations {
+		if err := op.send(); err != nil {
+			t.Fatalf("%s: %v", op.name, err)
+		}
+		if last := node.received(t, i).ValidUntil(); last <= epoch || last > epoch+genesis.MaxTxLifetime {
+			t.Errorf("%s: valid until epoch %d, signed during epoch %d", op.name, last, epoch)
+		}
 	}
 }
