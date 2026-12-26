@@ -14,7 +14,7 @@ mechanisms; this document covers the scenario corpus only.
 
 ## Prerequisites
 
-- Go 1.26 or newer.
+- Go 1.27 or newer.
 - The system pod built once: `cd pods/pod-system && make release && cd ../..`.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
@@ -367,6 +367,9 @@ Past a transaction's last epoch the nodes forget it, so a replay reads `duplicat
 before that boundary and `expired` after it. `expired` is final. A transaction
 refused as `valid_until_too_far` can still commit, once its last epoch is near
 enough, so the two carry distinct failure reasons in a status query as well.
+
+`version_conflict` is charged like any other failure, storage deposit included. It
+stays the verdict when the coin cannot cover the fee.
 
 `duplicate` is decided on the hash a transaction declares, before its proofs and
 its signature. A copy with a damaged signature or a forged proof therefore reads

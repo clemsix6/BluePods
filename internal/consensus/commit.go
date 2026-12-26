@@ -731,15 +731,23 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		d.tracker.markCommitted(tx.ValidUntil(), hash)
 	}
 
+	// Protocol-level fee deduction (before execution)
+	feeSplit, storageDeposit, proceed := d.deductFees(tx, producer)
+
+	// A transaction that fails from here on creates no object, so nothing will lock
+	// the storage deposit deductFees already debited: every failure pools it, and
+	// the debited fee stays accounted.
+	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
+
+	// A conflict pays like any other failure: the vertex carried the transaction and
+	// every node checked it. The verdict stays the conflict even when the coin could
+	// not cover the fee, because refreshing the references is what the sender must do.
 	if !current {
 		logger.Debug("version conflict", "func", funcName)
 		d.emitTransaction(tx, false, FailVersion)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "version_conflict")
-		return FeeSplit{}
+		return failedSplit
 	}
-
-	// Protocol-level fee deduction (before execution)
-	feeSplit, storageDeposit, proceed := d.deductFees(tx, atx, producer)
 
 	// If fee deduction rejected tx (insufficient funds, invalid gas_coin, gas budget out of bounds)
 	if !proceed {
@@ -748,11 +756,6 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "fee_rejected")
 		return feeSplit
 	}
-
-	// A transaction that fails from here on creates no object, so nothing will lock
-	// the storage deposit deductFees already debited: every failure pools it, and
-	// the debited fee stays accounted.
-	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
 
 	// Declared protocol operations (reparent, transfer, delete) apply here, on
 	// every node, without pod execution, and never fall through to a pod call.
@@ -823,7 +826,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// created_objects_replication > 0 → ALL validators execute (holder unknown
 	// until after execution).
 	// Otherwise → only holders of mutable objects execute.
-	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(atx, tx) {
+	if tx.CreatedObjectsReplicationLength() == 0 && !d.shouldExecute(tx) {
 		logger.Debug("skipping execution (not holder)", "func", funcName)
 		d.emitTransaction(tx, true, FailNone)
 		events.TxCommitted(txHash, vertexHash, commitRound, true, "")
@@ -1126,7 +1129,7 @@ func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, v
 // proceed=true means fees were successfully handled (or no coin store is wired).
 // proceed=false means tx must be rejected (missing/invalid gas_coin, a gas budget
 // out of bounds, insufficient funds).
-func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, producer Hash) (FeeSplit, uint64, bool) {
+func (d *DAG) deductFees(tx *types.Transaction, producer Hash) (FeeSplit, uint64, bool) {
 	if d.coinStore == nil {
 		return FeeSplit{}, 0, true
 	}
@@ -1166,8 +1169,10 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 
 	// Split the fee: the consumed part (compute, transit, domain and the declared
 	// operations' flat fees and rent) feeds the pool; storage is the object's
-	// locked deposit, debited from the coin but never pooled.
-	consumed, storage := d.calculateTxFeeSplit(tx, atx)
+	// locked deposit, debited from the coin but never pooled. Replication comes from
+	// the tracker: the attached copies of a conflicting transaction are not checked,
+	// and whoever wrapped it could otherwise choose what its sender pays.
+	consumed, storage := d.splitTxFee(tx, d.tracker.getReplication)
 	fee := consumed + storage
 	if fee == 0 {
 		return FeeSplit{}, 0, true
@@ -1196,7 +1201,22 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 	return SplitFee(consumed, *params), storage, true
 }
 
-// calculateTxFeeSplit splits a transaction's fee into the consumed portion (fed
+// calculateTxFeeSplit prices a transaction from the bytes of its wrapper alone. A fee
+// summary is checked when a vertex arrives, before the rounds under it have
+// committed, so it cannot depend on what a node has tracked so far.
+func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTransaction) (consumed, storage uint64) {
+	return d.splitTxFee(tx, attachedReplication(atx))
+}
+
+// attachedReplication reads an object's replication from the copies a transaction
+// carries. One without a copy counts as a singleton, which is never attached.
+func attachedReplication(atx *types.AttestedTransaction) func(Hash) uint16 {
+	attached := buildReplicationMap(atx)
+
+	return func(id Hash) uint16 { return attached[id] }
+}
+
+// splitTxFee splits a transaction's fee into the consumed portion (fed
 // to the epoch reward pool) and the storage portion (locked in the created
 // objects as a refundable deposit, never pooled). Declared-operation fees, a
 // domain lease's rent included, are consumed: a lease buys epochs of service
@@ -1204,7 +1224,7 @@ func (d *DAG) deductFees(tx *types.Transaction, atx *types.AttestedTransaction, 
 // term sums StorageDeposit over the created objects using the SAME live
 // validator count state.computeStorageDeposit reads, so the debited storage
 // equals the stamped deposit and total_supply is unchanged at create time.
-func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTransaction) (consumed, storage uint64) {
+func (d *DAG) splitTxFee(tx *types.Transaction, replicationOf func(Hash) uint16) (consumed, storage uint64) {
 	params := d.mustFeeParams() // fail loud: see mustFeeParams
 
 	totalValidators := d.validators.Len()
@@ -1212,7 +1232,7 @@ func (d *DAG) calculateTxFeeSplit(tx *types.Transaction, atx *types.AttestedTran
 		storage = safeAdd(storage, StorageDeposit(rep, totalValidators, params.StorageFee, params.IndexEntryFee))
 	}
 
-	full := d.calculateTxFee(tx, atx)
+	full := d.calculateTxFee(tx, replicationOf)
 	if full < storage {
 		return 0, full // defensive: never let storage exceed the full fee
 	}
@@ -1320,13 +1340,14 @@ func (d *DAG) mutableRefOwnedBy(ref *types.ObjectRef, sender Hash) bool {
 	return true
 }
 
-// calculateTxFee computes the total fee from transaction header fields.
-func (d *DAG) calculateTxFee(tx *types.Transaction, atx *types.AttestedTransaction) uint64 {
+// calculateTxFee computes the total fee from transaction header fields and the
+// replication of the objects they name.
+func (d *DAG) calculateTxFee(tx *types.Transaction, replicationOf func(Hash) uint16) uint64 {
 	// Build mutable refs for replication ratio
-	mutableRefs := extractMutableObjectRefs(tx, atx)
+	mutableRefs := namedRefs(tx.MutableRefsLength(), tx.MutableRefs, replicationOf)
 
 	// Count standard objects (non-singletons in read + mutable refs)
-	readRefs := extractReadObjectRefs(tx, atx)
+	readRefs := namedRefs(tx.ReadRefsLength(), tx.ReadRefs, replicationOf)
 	allRefs := append(mutableRefs, readRefs...)
 	standardCount := CountStandardObjects(allRefs)
 
@@ -1360,71 +1381,20 @@ func (d *DAG) calculateTxFee(tx *types.Transaction, atx *types.AttestedTransacti
 	)
 }
 
-// extractMutableObjectRefs builds ObjectRef slice from tx mutable refs + ATX replication map.
-func extractMutableObjectRefs(tx *types.Transaction, atx *types.AttestedTransaction) []ObjectRef {
-	count := tx.MutableRefsLength()
-	if count == 0 {
-		return nil
-	}
-
-	repMap := buildReplicationMap(atx)
+// namedRefs lists the objects one of a transaction's reference lists names by ID,
+// each with its replication.
+func namedRefs(count int, at func(*types.ObjectRef, int) bool, replicationOf func(Hash) uint16) []ObjectRef {
 	refs := make([]ObjectRef, 0, count)
+
 	var ref types.ObjectRef
-
-	for i := 0; i < count; i++ {
-		if !tx.MutableRefs(&ref, i) {
+	for i := range count {
+		if !at(&ref, i) {
 			continue
 		}
 
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
+		if id, ok := mutableRefID(&ref); ok {
+			refs = append(refs, ObjectRef{ID: id, Replication: replicationOf(id)})
 		}
-
-		var id [32]byte
-		copy(id[:], idBytes)
-
-		replication := uint16(0)
-		if rep, found := repMap[id]; found {
-			replication = rep
-		}
-
-		refs = append(refs, ObjectRef{ID: id, Replication: replication})
-	}
-
-	return refs
-}
-
-// extractReadObjectRefs builds ObjectRef slice from tx read refs + ATX replication map.
-func extractReadObjectRefs(tx *types.Transaction, atx *types.AttestedTransaction) []ObjectRef {
-	count := tx.ReadRefsLength()
-	if count == 0 {
-		return nil
-	}
-
-	repMap := buildReplicationMap(atx)
-	refs := make([]ObjectRef, 0, count)
-	var ref types.ObjectRef
-
-	for i := 0; i < count; i++ {
-		if !tx.ReadRefs(&ref, i) {
-			continue
-		}
-
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
-		}
-
-		var id [32]byte
-		copy(id[:], idBytes)
-
-		replication := uint16(0)
-		if rep, found := repMap[id]; found {
-			replication = rep
-		}
-
-		refs = append(refs, ObjectRef{ID: id, Replication: replication})
 	}
 
 	return refs
@@ -1447,34 +1417,14 @@ func extractCreatedObjectsReplication(tx *types.Transaction) []uint16 {
 
 // shouldExecute returns true if this node should execute the transaction.
 // A node executes if it is a holder of at least one object in MutableRefs.
-// Singletons (replication=0, not in ATX objects) are held by all validators.
-func (d *DAG) shouldExecute(atx *types.AttestedTransaction, tx *types.Transaction) bool {
+// Singletons are held by all validators.
+func (d *DAG) shouldExecute(tx *types.Transaction) bool {
 	if d.isHolder == nil {
 		return true
 	}
 
-	replicationMap := buildReplicationMap(atx)
-
-	var ref types.ObjectRef
-	for i := 0; i < tx.MutableRefsLength(); i++ {
-		if !tx.MutableRefs(&ref, i) {
-			continue
-		}
-
-		idBytes := ref.IdBytes()
-		if len(idBytes) != 32 {
-			continue
-		}
-
-		var objectID [32]byte
-		copy(objectID[:], idBytes)
-
-		replication, found := replicationMap[objectID]
-		if !found {
-			replication = 0
-		}
-
-		if d.isHolder(objectID, replication) {
+	for _, ref := range namedRefs(tx.MutableRefsLength(), tx.MutableRefs, d.tracker.getReplication) {
+		if d.isHolder(ref.ID, ref.Replication) {
 			return true
 		}
 	}

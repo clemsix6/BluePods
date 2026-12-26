@@ -211,8 +211,13 @@ func TestRepeatedDials_KeepOneConnection(t *testing.T) {
 
 // dialUnrecorded connects a to b once more without a taking note of it yet, and waits until
 // b has closed the connection this one replaces.
+//
+// b must have recorded the first connection before the second is opened: it takes each one
+// on its own, so it could otherwise record them in the opposite order and keep the first.
 func dialUnrecorded(t *testing.T, a, b *Node, replaced *Peer) *quic.Conn {
 	t.Helper()
+
+	waitFor(t, "b has the first connection", func() bool { return b.GetPeer(a.PublicKey()) != nil })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

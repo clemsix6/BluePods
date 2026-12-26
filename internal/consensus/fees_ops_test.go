@@ -54,7 +54,7 @@ func TestDeclaredOpFees_AgreeAcrossSites(t *testing.T) {
 
 			want := base + tc.opFee
 
-			if got := env.dag.calculateTxFee(tx, atx); got != want {
+			if got := env.dag.calculateTxFee(tx, attachedReplication(atx)); got != want {
 				t.Errorf("ingress fee = %d, want %d (min_gas floor + op fee)", got, want)
 			}
 
@@ -150,7 +150,7 @@ func TestDomainRegisterFee_RentReachesEpochPool(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	split, storage, proceed := env.dag.deductFees(tx, atx, env.producer.pubKey)
+	split, storage, proceed := env.dag.deductFees(tx, env.producer.pubKey)
 	if !proceed {
 		t.Fatal("deductFees must proceed for a funded gas coin")
 	}
@@ -193,7 +193,7 @@ func TestOpsTxPaysMinGasCompute(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(opsOnly, 0)
 
 	want := env.params.MinGas*env.params.GasPrice + env.params.ReparentFee
-	if got := env.dag.calculateTxFee(atx.Transaction(nil), atx); got != want {
+	if got := env.dag.calculateTxFee(atx.Transaction(nil), attachedReplication(atx)); got != want {
 		t.Errorf("ops-only fee = %d, want %d (min_gas compute, not max_gas)", got, want)
 	}
 
@@ -204,7 +204,7 @@ func TestOpsTxPaysMinGasCompute(t *testing.T) {
 	mixedATX := types.GetRootAsAttestedTransaction(mixed, 0)
 
 	wantMixed := hugeGas*env.params.GasPrice + env.params.ReparentFee
-	if got := env.dag.calculateTxFee(mixedATX.Transaction(nil), mixedATX); got != wantMixed {
+	if got := env.dag.calculateTxFee(mixedATX.Transaction(nil), attachedReplication(mixedATX)); got != wantMixed {
 		t.Errorf("mixed-tx fee = %d, want %d (full compute, the floor is for ops-only)", got, wantMixed)
 	}
 }
@@ -246,7 +246,7 @@ func TestDomainLeaseCap_FollowsGovernedParam(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 
 	want := params.MinGas*params.GasPrice + 4*params.RentalRatePerEpoch
-	if got := env.dag.calculateTxFee(atx.Transaction(nil), atx); got != want {
+	if got := env.dag.calculateTxFee(atx.Transaction(nil), attachedReplication(atx)); got != want {
 		t.Errorf("fee at the cap = %d, want %d (rate x the term the cap allows)", got, want)
 	}
 }
@@ -269,7 +269,7 @@ func TestDomainRentOverflow_Saturates(t *testing.T) {
 	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
 	tx := atx.Transaction(nil)
 
-	if got := env.dag.calculateTxFee(tx, atx); got != math.MaxUint64 {
+	if got := env.dag.calculateTxFee(tx, attachedReplication(atx)); got != math.MaxUint64 {
 		t.Errorf("saturated fee = %d, want %d", got, uint64(math.MaxUint64))
 	}
 
