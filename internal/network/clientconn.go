@@ -205,7 +205,7 @@ func (n *Node) handleClientConn(conn *quic.Conn) {
 // serveClientStream reads one request, enforces the per-IP gates, dispatches it
 // through the request handler, and writes the response.
 func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
-	defer stream.Close()
+	defer releaseStream(stream)
 
 	stream.SetReadDeadline(time.Now().Add(clientIdleTimeout))
 
