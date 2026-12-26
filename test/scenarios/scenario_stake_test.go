@@ -201,7 +201,8 @@ func requireNotValidator(t *testing.T, cli *client.Client, pubkey ed25519.Public
 // validator deregisters, and the cluster crosses the boundary that takes its seat, then
 // the one that would return its stake. That second step waits while the delegated stake
 // is bonded, so the delegated total never leaves total_bonded uncredited and the
-// per-node supply identity stays exact across both boundaries. Once the delegator
+// per-node supply identity stays exact across both boundaries. Meanwhile every node
+// refuses a new delegation to the leaver and its new registration. Once the delegator
 // withdraws, the departure completes and the validator gets its stake back. Teardown
 // re-checks convergence and the identity cluster-wide.
 func TestScenarioDeregisterWithDelegators(t *testing.T) {
@@ -238,6 +239,8 @@ func TestScenarioDeregisterWithDelegators(t *testing.T) {
 		harness.Attr("validator", hexID(validatorPub)))
 	requireNoErr(t, err)
 
+	requireLeaverRefusals(t, c, cli, validator, delegator, coinID)
+
 	// Cross both, then assert the supply identity holds on every node and the stake is
 	// still there: the departure waits while the delegation is outstanding.
 	waitNextBoundary(t, node0)
@@ -259,6 +262,24 @@ func TestScenarioDeregisterWithDelegators(t *testing.T) {
 		t.Fatalf("stake released %d times once the delegator withdrew, want 1", len(got))
 	}
 	requireSupplyIdentity(t, c)
+}
+
+// requireLeaverRefusals checks every node refuses what would hold back or half cancel a
+// departure under way: a new delegation to validator, and its new registration.
+func requireLeaverRefusals(t *testing.T, c *harness.Cluster, cli *client.Client, validator, delegator *client.Wallet, coinID [32]byte) {
+	t.Helper()
+
+	requireNoErr(t, delegator.RefreshCoin(cli, coinID))
+	_, hash, err := delegator.Delegate(cli, coinID, delegator.GetCoin(coinID).Version, validator.Pubkey(), topUpAmount)
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, false, "stake_rejected")
+
+	requireNoErr(t, validator.RegisterValidator(cli, c.Node(1).QUICAddr, [32]byte{}))
+	for _, n := range c.Alive() {
+		_, err := n.WaitEvent(stepCtx(t), "tx.committed",
+			harness.Attr("success", false), harness.Attr("reason", "validator_leaving"))
+		requireNoErr(t, err)
+	}
 }
 
 // testUnbondCreditsCoin has validator (a non-founder validator whose wallet is
