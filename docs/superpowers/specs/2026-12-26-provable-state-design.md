@@ -40,7 +40,7 @@ Three ways to fingerprint the state, beside a tree like the existing ones. Times
 | 1,000 changes, 10,000 objects | 1.7 ms | 9 ms | 15 ms | 8 ms |
 | 1,000 changes, 1,000,000 objects | 5 ms | 39 ms | 76 ms | 21 ms |
 | Memory, 1,000,000 objects | 645 MiB | 11 MiB | storage cache | 2 KiB |
-| Extra bytes written | none | under 40 B per change | 3 to 6 KB per change | 2 KB per round |
+| Extra bytes written | none | about 70 B per change | 3 to 6 KB per change | 2 KB per round |
 | Rebuilt at start, 1,000,000 objects | 2.8 s | 0.8 s | no | no |
 | Proof of one object, 10,000 objects | 468 B | 468 B | 468 B | impossible |
 | Proof of one object, 1,000,000 objects | 680 B | 680 B | 680 B | impossible |
@@ -58,13 +58,12 @@ The levels in memory are never modified in place. An old version of the tree is 
 
 | Memory per object | 10 objects per owner | 1 object per owner |
 |---|---|---|
-| The four existing trees, before #53 | 784 B | 1,709 B |
-| The same since #53, which made adding a child cheap | 1,309 B | 2,949 B |
+| The four existing trees | 1,086 B | 1,854 B |
 | The state tree | 12 B | 12 B |
 
 The state tree is on disk from the start. It takes 56 MiB at 5 million objects, measured, and grows in proportion.
 
-The four others stay in memory for now, and they are what limits a node: 16 GiB are full between 6 and 13 million objects, before counting anything else the node holds. Part of the cost of #53 is a duplicate copy of the entries, whose removal is under way. The four trees can move to the same structure. That is a separate change, to be done **before the network reaches 3 million objects**: at one object per owner, they then fill half of those 16 GiB.
+The four others stay in memory for now, and they are what limits a node: 16 GiB are full between 9 and 16 million objects, before counting anything else the node holds. They can move to the same structure. That is a separate change, to be done **before the network reaches 4 million objects**: at one object per owner, they then fill almost half of those 16 GiB.
 
 ## 4. What producers sign
 
@@ -87,8 +86,9 @@ state(F) = blake3("bluepods/state/v1" || F || objects || domains || transactions
 | `transactions` | last epoch, then transaction hash | none |
 | `record` | name of the entry | every other shared value (below) |
 
-- **Every object has a leaf**: every tracked object, and every stored singleton. The tracking entry becomes the stored leaf. Delegation positions have no tracking entry today, so nothing would cover them, while rewards are shared out from them. They get a leaf whose tracking fields are zero, and stay out of the parent trees.
-- **Hash rules** are those of the existing trees, with one difference: an object ID and a transaction hash are already hash outputs, so they are the position themselves. Leaves are then stored in tree order. Domain entries are stored under the hash of their name for the same reason.
+- **Every object has a leaf**: every tracked object, and every stored singleton. Delegation positions have no tracking entry, so nothing would cover them, while rewards are shared out from them. Their leaf takes zeros for the tracking fields.
+- **Leaves are stored apart**, each as the hash of its value and the size of what it stands for, under a family of keys that only the tree writes. The formats of objects, tracking entries and domains do not change, and the whole family can be computed again from them.
+- **Hash rules** are those of the existing trees, with one difference: an object ID and a transaction hash are already hash outputs, so they are the position themselves. Leaves are then stored in tree order. A domain's leaf also keeps its name, since its position is the hash of it.
 - **Content hash** is `attest.ComputeObjectHash`, the hash holders attest. It covers the fields and not the bytes of their encoding, so a different layout cannot split the network. It is filled for singletons only, and zero for a replicated object: a node that does not hold it does not know its content, and every node must compute the same root.
 - **Transactions** form one tree per last epoch; the section root hashes the sorted list of (epoch, root). Forgetting an epoch drops one tree.
 
@@ -111,7 +111,7 @@ Cuts are common so that a joiner can change source in the middle of a download. 
 
 ### Nothing can be left out
 
-The set of changed entries is **read from the write batch of the round**, just before it is committed, and never reported by the code that makes a change. A write cannot bypass the root.
+The set of changed entries is **read from the write batch of the round**, just before it is committed, and never reported by the code that makes a change. A write cannot bypass the root. A range deletion is listed there by its two bounds, without its keys. It is accepted for whole epochs of transactions only, whose tree is dropped; anywhere else in the shared state it stops the node.
 
 Every family of storage keys, and every single key of the consensus metadata, is declared as one of three: *proven* (in a section), *derived* (rebuilt from proven data), or *local* (never sent, never adopted). A round that writes a key of no declared family stops the node, so a test catches the omission before a network does.
 
@@ -130,7 +130,7 @@ Two requests replace `GetSnapshot`:
 - **`GetCut(judge)`** names the committee the caller trusts, as a list of keys and already capped weights, 1,000 at most, none twice. The server takes the highest round of its anchor window (16 rounds today) where that committee reaches two thirds, and returns every signed header it holds for it, the four section roots of that round, the list of its record entries with their hashes, the last-cut entry, and the four section roots of the cut. About 30 KB with 100 validators. If no round qualifies, it says so. The signatures of each round are gathered once per decided round, whoever asks, so a request only costs a sum of weights.
 - **`GetState(cut, section, prefixes, hashes)`** returns what sits under each prefix, in order, until the answer reaches **1 MiB**. A prefix whose leaves fit in that limit gets its leaves, each singleton with its body, unless the caller asked for hashes. Otherwise it gets the 16 hashes four levels down, each marked empty, single leaf or subtree. For the record, a prefix is the name of an entry. A request names 256 prefixes at most, sorted, none inside another.
 
-The server knows the size of an answer before reading anything. A stored leaf keeps the length of its body and the tree keeps the total of each subtree, and neither is hashed: they only guide the server. With objects limited to 4 KB, a group of 16 leaves always fits.
+The server knows the size of an answer before reading anything. A stored leaf keeps the size of what it stands for and the tree keeps the total of each subtree, and neither is hashed: they only guide the server. With objects limited to 4 KB, a group of 16 leaves always fits.
 
 An answer is compressed on its own and decompressed into a buffer of the fixed limit, so its claimed size does not matter. A state request counts against the caller's per-address allowance for what it makes the server read: the size of its answer before compression, plus one group of leaves per prefix. Counting the bytes sent would not do, since an object full of zeros compresses to almost nothing.
 
@@ -140,7 +140,7 @@ An answer is compressed on its own and decompressed into a buffer of the fixed l
 2. **Get a root.** Ask several known nodes for `GetCut`. An answer counts if two thirds of the judge's stake signed its state root, whatever the current epoch. Unfold it down to the root of the cut, and keep the highest valid cut. Nothing has been written yet.
 3. **Mark the directory** as syncing towards that cut. While the mark is there, the node does nothing but sync, including after a restart.
 4. **Fetch the record**, then **set the following rounds aside**: whole rounds from the floor of the common depth below the cut, plus what arrives by gossip. Starting at the cut would not do: some vertices of the rounds just below it are not applied yet. Those the record lists as applied are skipped, and if their bodies arrive anyway they stay marked as applied, or they would be applied twice. The node lacks these bodies for good, so it never presents those rounds as complete to its peers. The record also gives the committees that say which producers are known. These are ordinary vertices under the ordinary checks, signature and form included. A cut carries none.
-5. **Descend from the root.** For each prefix, compare the hash of what is stored locally with the expected one. On a directory that already held a state, the content hash of every singleton is first computed again from its body: a leaf can be right while the body beside it is not. Equal: skip. Different: request the leaves, or the hashes if there is already something substantial to compare. Check the answer against the expected hash, then replace what is under that prefix in one write. A singleton's body is encoded again from its fields, so nothing the hash does not cover is stored.
+5. **Descend from the root.** For each prefix, compare the hash of what is stored locally with the expected one. On a directory that already held a state, every leaf is first computed again from the data it stands for: a leaf can be right while the body beside it is not. Equal: skip. Different: request the leaves, or the hashes if there is already something substantial to compare. Check the answer against the expected hash, then replace what is under that prefix in one write. A singleton's body is encoded again from its fields, so nothing the hash does not cover is stored.
 6. **Adopt.** Recompute the state root from the node's own storage, bodies included, and compare: this catches a value received, proven, and then not stored. Then install the record, the commit cursor and the end of the mark in one write, and rebuild the derived data.
 7. **Catch up** from the first round after the cut, decided locally. The node goes live as today, once a quorum of the committee of a later round, which the adopted state proves, attests the two roots the node computed itself.
 
@@ -225,7 +225,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 - **Same root**: random operations against the reference computation; two nodes fed the same transactions in a different arrival order; a joiner and its source at every round after the join.
 - **Quorum**: producers that skip the round of a cut still prove it. A judge that is now a minority of the committee gets a round that satisfies it.
 - **Waiting lines**: more entries than the cap, and a joiner seats the same validators as the others.
-- **Key families**: an undeclared family, or an undeclared metadata key, stops the round.
+- **Key families**: an undeclared family, an undeclared metadata key, or a range deletion outside the transactions stops the round.
 - **Divergence**: two balances are altered on disk and only one is spent. The node stops by itself, and its next start repairs both and downloads nothing else.
 - **Applied vertices**: the body of a listed vertex arrives after the join, and is not applied again.
 - **Interruptions**: a node killed at each step restarts and finishes; a source that stops halfway; two sources in turn; a cut that expires during the download; a round set aside that nobody has any more.
@@ -235,7 +235,7 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 
 ## 11. Observable changes
 
-- **Breaking, formats:** the vertex header, the sync messages, domain and object tracking keys and values. No public network runs; existing data directories are recreated.
+- **Breaking, formats:** the vertex header, the sync messages, the order in which epoch sets are encoded on disk, a new family of keys for the leaves. No public network runs; existing data directories are recreated.
 - **Breaking, clients:** signed headers are 32 bytes longer. An old client refuses every anchor bundle.
 - **Breaking, events:** `sync.snapshot.created` becomes `sync.cut.created` and `sync.snapshot.applied` becomes `sync.cut.adopted`, both with the round and the state root. New: `sync.source.refused`, with the reason, and `consensus.state.diverged`, with the round and both roots.
 
@@ -243,4 +243,4 @@ Removing the source's signatures from today's snapshot does not wait for any of 
 
 ## 12. Measurements
 
-Apple M3 Max, Go 1.26, storage on a memory disk with the node's settings. Reads that miss the cache cost more on a real disk. A leaf is 87 bytes plus its 32-byte key, and changes hit objects at random, which is the worst case for the cache. The benchmarks are throwaway prototypes of each structure, not the final code. Times were taken on a machine shared with other work: under heavy load, 1,000 changes among a million objects took 61 ms instead of 39. Counts, sizes and memory were measured again by a second reader and match. They measure the structure alone, not a running cluster, and downloads were simulated in memory without a network.
+Apple M3 Max, Go 1.26, storage on a memory disk with the node's settings. Reads that miss the cache cost more on a real disk. A leaf was measured at 87 bytes plus its 32-byte key, more than the 36 bytes finally stored, and changes hit objects at random, which is the worst case for the cache. The benchmarks are throwaway prototypes of each structure, not the final code. Times were taken on a machine shared with other work: under heavy load, 1,000 changes among a million objects took 61 ms instead of 39. Counts, sizes and memory were measured again by a second reader and match. They measure the structure alone, not a running cluster, and downloads were simulated in memory without a network.
