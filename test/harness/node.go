@@ -257,12 +257,13 @@ func (n *Node) pumpStdout(r io.Reader, done *sync.WaitGroup) {
 	}
 }
 
-// awaitExit waits for the process to exit and for its stdout pump to drain,
+// awaitExit waits for the stdout pump to drain and for the process to exit,
 // then closes done so Stop/Kill/WaitEvent can observe the generation as
-// fully finished.
+// fully finished. The pump comes first: Wait closes the pipe as soon as the
+// process is gone, and would drop the lines still in it.
 func (n *Node) awaitExit(cmd *exec.Cmd, done chan struct{}, pump *sync.WaitGroup) {
-	err := cmd.Wait()
 	pump.Wait()
+	err := cmd.Wait()
 
 	n.mu.Lock()
 	n.alive = false
