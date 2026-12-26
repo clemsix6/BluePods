@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"BluePods/internal/storage"
+	"BluePods/internal/types"
 )
 
 // newTrackerTestStorage creates a temporary storage for tracker tests.
@@ -672,4 +673,16 @@ func TestIncrementMutableObjects_PreservesParent(t *testing.T) {
 	if c := ot.childCount(parentID); c != 1 {
 		t.Fatalf("expected parent's child count unchanged at 1 after child's version bump, got %d", c)
 	}
+}
+
+// checkAndUpdate checks a transaction's versions and advances them on a match,
+// the two steps the commit path runs apart with its own checks in between.
+func (ot *objectTracker) checkAndUpdate(tx *types.Transaction) bool {
+	if !ot.checkVersions(tx) {
+		return false
+	}
+
+	ot.advanceVersions(tx)
+
+	return true
 }
