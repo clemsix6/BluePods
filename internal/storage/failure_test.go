@@ -77,7 +77,7 @@ func TestFailingDiskStopsTheNode(t *testing.T) {
 			if !errors.As(err, &exit) || strings.Contains(string(output), "still running") {
 				t.Fatalf("the node survived a failing disk (%v):\n%s", err, output)
 			}
-			for _, want := range []string{"storage failed, stopping the node", errDisk.Error()} {
+			for _, want := range []string{"storage failed, stopping the node", errDisk.Error(), "event=node.stopping reason=storage_failed"} {
 				if !strings.Contains(string(output), want) {
 					t.Errorf("the node stopped without saying %q:\n%s", want, output)
 				}

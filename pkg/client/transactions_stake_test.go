@@ -64,7 +64,7 @@ func TestRegisterValidatorTxCarriesRewardCoinAndNoGas(t *testing.T) {
 	var rewardCoin [32]byte
 	rewardCoin[0] = 0x55
 
-	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", walletBLSKey(t, w), rewardCoin)
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", rewardCoin)
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestRegisterValidatorTxWithoutRewardCoin(t *testing.T) {
 	}
 	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
 
-	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", walletBLSKey(t, w), [32]byte{})
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", [32]byte{})
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestRegisterValidatorTxProvesBLSKeyPossession(t *testing.T) {
 	w := newRegisteringTestWallet(t)
 	blsPubkey := walletBLSKey(t, w)
 
-	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", blsPubkey, [32]byte{})
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", [32]byte{})
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}
@@ -133,22 +133,6 @@ func TestRegisterValidatorTxProvesBLSKeyPossession(t *testing.T) {
 
 	if !attest.VerifyKeyPossession(gotPoP, w.Pubkey(), gotKey) {
 		t.Error("the registration must carry a valid proof of possession of the claimed key")
-	}
-}
-
-// TestRegisterValidatorTxRefusesForeignBLSKey verifies a wallet refuses to claim a
-// BLS key it cannot prove, instead of submitting a registration every node will
-// reject at commit.
-func TestRegisterValidatorTxRefusesForeignBLSKey(t *testing.T) {
-	w := newRegisteringTestWallet(t)
-
-	foreign, err := attest.GenerateBLSKey()
-	if err != nil {
-		t.Fatalf("generate foreign key: %v", err)
-	}
-
-	if _, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", foreign.PublicKeyBytes(), [32]byte{}); err == nil {
-		t.Error("claiming a foreign BLS key must be refused")
 	}
 }
 

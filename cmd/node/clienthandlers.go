@@ -13,6 +13,7 @@ import (
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
 	"BluePods/internal/network"
+	"BluePods/internal/sync"
 	"BluePods/internal/types"
 	"BluePods/internal/validation"
 )
@@ -27,8 +28,8 @@ const (
 )
 
 // handleClientMessage routes a tagged client message to its handler.
-// It is invoked for any request whose first byte is a client tag (>= 0x04),
-// from both ephemeral client connections and mesh peers (inter-node GetObject).
+// It is invoked for any request whose first byte is a client request tag, from
+// both ephemeral client connections and mesh peers.
 func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	tag, err := network.MessageTag(data)
 	if err != nil {
@@ -64,6 +65,8 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 		return n.handleGetAncestors(data)
 	case network.MsgTagGetValidatorTree:
 		return n.handleGetValidatorTree(data)
+	case network.MsgTagGetSnapshot:
+		return n.handleGetSnapshot()
 	case network.MsgTagStateFingerprint:
 		return n.handleStateFingerprint()
 	case network.MsgTagTestControl:
@@ -71,6 +74,15 @@ func (n *Node) handleClientMessage(data []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unhandled client message tag: 0x%02x", tag)
 	}
+}
+
+// handleGetSnapshot answers with the latest state snapshot this node serves.
+func (n *Node) handleGetSnapshot() ([]byte, error) {
+	if n.snapManager == nil {
+		return nil, fmt.Errorf("no snapshot manager")
+	}
+
+	return sync.HandleSnapshotRequest(n.snapManager)
 }
 
 // handleSubmitTx answers a submission request. The body is either a raw
@@ -354,7 +366,7 @@ func encodeObjectResp(data []byte) []byte {
 // the persistent QUIC mesh. It asks each holder for the object locally (the
 // remote handler returns not-found rather than re-routing), preventing cascades.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
-	if n.rendezvous == nil || n.dag == nil {
+	if n.dag == nil {
 		return nil
 	}
 
@@ -362,7 +374,7 @@ func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
 
-	for _, holder := range n.rendezvous.ComputeHolders(id, objectFetchProbeHolders) {
+	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
 		if holder == own {
 			continue
 		}

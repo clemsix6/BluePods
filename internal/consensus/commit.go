@@ -1526,11 +1526,13 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 // Network addresses are parsed from tx.Args.
 //
 // It returns the reason the whole transaction must be failed for: args that are
-// not a registration's (the pod could not read them either, and a validator
-// nobody can reach would still be elected to hold objects), or a BLS public key
-// the sender does not prove possession of (verifiedRegistrationBLSKey). Every
-// other outcome, including "this is not a registration at all", returns an empty
-// reason and leaves the transaction's fate to the rest of the commit path.
+// not a registration's, or an address that is empty or too long (a validator
+// nobody can reach would still be elected to hold objects), or no BLS public key
+// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// the address is judged: how an address parses depends on the version of the
+// library, and every node must reach the same verdict. Every other outcome,
+// including "this is not a registration at all", returns an empty reason and leaves
+// the transaction's fate to the rest of the commit path.
 func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64) string {
 	if !d.isRegisterValidatorTx(tx) {
 		return ""
@@ -1546,7 +1548,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction, commitRound uint64)
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
 	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-	if !wellFormed {
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
 		return reasonMalformedArgs
 	}
 
@@ -2008,7 +2010,10 @@ func txCommitHash(tx *types.Transaction) (Hash, bool) {
 	return hash, true
 }
 
-// emitTransaction sends a committed transaction to the output channel.
+// emitTransaction sends a committed transaction to the output channel. It runs
+// under commitMu and waits when the channel is full, so whoever reads the channel
+// must never take that lock: everything a reader needs travels with the
+// transaction.
 func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailReason) {
 	var txHash Hash
 	if hashBytes := tx.HashBytes(); len(hashBytes) == 32 {
@@ -2022,6 +2027,7 @@ func (d *DAG) emitTransaction(tx *types.Transaction, success bool, reason FailRe
 
 	committed := CommittedTx{
 		Hash:     txHash,
+		Round:    d.lastCommitted,
 		Success:  success,
 		Reason:   reason,
 		Function: string(tx.FunctionName()),

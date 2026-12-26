@@ -21,7 +21,7 @@ func TestTxStatusIndexLifecycle(t *testing.T) {
 		t.Fatalf("state = %d, want pending", st)
 	}
 
-	x.markCommitted(consensus.CommittedTx{Hash: h, Success: false, Reason: consensus.FailVersion}, 102)
+	x.markCommitted(consensus.CommittedTx{Hash: h, Round: 102, Success: false, Reason: consensus.FailVersion})
 	st, reason := x.get(h)
 	if st != network.TxStateFailed || reason != uint8(consensus.FailVersion) {
 		t.Fatalf("state=%d reason=%d, want failed/version", st, reason)
@@ -41,15 +41,15 @@ func TestTxStatus_FinalizedStays(t *testing.T) {
 	x := newTxStatusIndex()
 	hash := [32]byte{0xBB}
 
-	x.markCommitted(consensus.CommittedTx{Hash: hash, Reason: consensus.FailAuth}, 99)
+	x.markCommitted(consensus.CommittedTx{Hash: hash, Reason: consensus.FailAuth, Round: 99})
 	if state, _ := x.get(hash); state != network.TxStateFailed {
 		t.Fatalf("state = %d after a refused copy, want failed", state)
 	}
 
-	x.markCommitted(consensus.CommittedTx{Hash: hash, Success: true}, 100)
+	x.markCommitted(consensus.CommittedTx{Hash: hash, Success: true, Round: 100})
 	for _, refusal := range []consensus.FailReason{consensus.FailNone, consensus.FailExpired, consensus.FailAuth} {
 		if refusal != consensus.FailNone {
-			x.markCommitted(consensus.CommittedTx{Hash: hash, Reason: refusal}, 200)
+			x.markCommitted(consensus.CommittedTx{Hash: hash, Reason: refusal, Round: 200})
 		}
 		x.markPending(hash, 201)
 
