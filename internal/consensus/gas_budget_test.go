@@ -49,11 +49,12 @@ func TestGasBudget_OutOfBoundsRefused(t *testing.T) {
 	params := DefaultFeeParams()
 	key, owner := newAccount(t)
 	coin, gas := Hash{0xF2}, Hash{0xF3}
+	bls := testRegistrationBLSKey(t, owner)
 
 	calls := map[string]rigTx{
 		"paid call": {key: key, fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, gasCoin: gas[:], mutable: refAt(coin, 1)},
 		"free registration": {key: key, fn: "register_validator", reps: []uint16{0},
-			args: encodeRegisterValidatorArgsBorsh([]byte("127.0.0.1:9000"), nil, nil)},
+			args: encodeRegisterValidatorArgsBorsh([]byte("127.0.0.1:9000"), bls.PublicKeyBytes(), bls.ProveKeyPossession(owner))},
 	}
 
 	for name, call := range calls {
