@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"BluePods/internal/genesis"
 	"BluePods/internal/index"
 	"BluePods/internal/network"
 )
@@ -17,6 +18,10 @@ import (
 // Shared by every test file in this package that needs a committee, a
 // scripted node, or a checkpoint to pin — verify_test.go and
 // lightclient_test.go both consume it.
+
+// testTerms are the terms transactions are signed under where a test looks at
+// something else.
+var testTerms = genesis.Terms{ValidUntil: 3, Nonce: 5}
 
 // testValidator is one committee member: the key that signs vertex headers and
 // the leaf the validator tree hashes for it.
