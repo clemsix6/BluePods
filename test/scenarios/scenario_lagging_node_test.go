@@ -28,7 +28,10 @@ func TestScenarioLaggingNode(t *testing.T) {
 	requireTrusted(t, c, liar)
 
 	lie(t, c, liar, "nobody_in_its_way", func(t *testing.T) {
-		requireCatchUp(t, c, liar, func() {})
+		missed := cutUntilItLags(t, c, liar)
+		c.Heal()
+		requireCommitted(t, c, missed)
+		requireHonestProgress(t, c)
 	})
 
 	// These vertices wait on the lagging node alone, while it stores the ones it missed.
@@ -38,13 +41,17 @@ func TestScenarioLaggingNode(t *testing.T) {
 			size  = 2 << 20 // size is the filler of each
 		)
 
+		missed := cutUntilItLags(t, c, liar)
+		c.Heal()
+
 		var parents, children [count]harness.Forged
-		requireCatchUp(t, c, liar, func() {
-			for i := range count {
-				parents[i], children[i] = withholdParent(liar, size)
-				liar.SendTo(laggingIndex, children[i])
-			}
-		})
+		for i := range count {
+			parents[i], children[i] = withholdParent(liar, size)
+			liar.SendTo(laggingIndex, children[i])
+		}
+
+		requireCommitted(t, c, missed)
+		requireHonestProgress(t, c)
 
 		// Storing them once their parents come proves that they were there all along.
 		for i := range count {
@@ -54,33 +61,39 @@ func TestScenarioLaggingNode(t *testing.T) {
 	})
 
 	// A third of the peers it can ask take its requests and never answer. Whom it asks is
-	// up to chance, so it lags again until it has asked one of them.
+	// up to chance, so it lags again until it has asked one of them while catching up. What
+	// it asks while cut off does not count: nobody else can answer it then.
 	lie(t, c, liar, "a_third_of_its_peers_never_answer", func(t *testing.T) {
 		const attempts = 8
 
 		asked := c.AddMutePeers(laggingIndex, (lyingScenarioSize-1)/2)
 
 		for range attempts {
-			requireCatchUp(t, c, liar, func() {})
-			if asked() > 0 {
-				t.Logf("%d requests were left unanswered", asked())
+			missed := cutUntilItLags(t, c, liar)
+			before := asked()
+			c.Heal()
+			requireCommitted(t, c, missed)
+			unanswered := asked() - before
+			requireHonestProgress(t, c)
+
+			if unanswered > 0 {
+				t.Logf("%d requests were left unanswered while it caught up", unanswered)
 				return
 			}
 		}
 
-		t.Fatalf("the lagging node asked no mute peer in %d attempts", attempts)
+		t.Fatalf("the lagging node asked no mute peer while catching up, in %d attempts", attempts)
 	})
 
 	requireZeroRollback(t, c)
 }
 
-// requireCatchUp cuts the lagging node from every other for lag rounds, brings it back, runs
-// disturb at once and fails the test unless the node commits every round it missed within
-// lyingBudget.
+// cutUntilItLags cuts the lagging node from every other for lag rounds, and returns the
+// last round it missed. It is still cut then.
 //
 // The liar is cut from it too: were it to name a vertex that only the lagging node can
 // serve, the others would wait for that vertex and build nothing to lag behind.
-func requireCatchUp(t *testing.T, c *harness.Cluster, liar *harness.Liar, disturb func()) {
+func cutUntilItLags(t *testing.T, c *harness.Cluster, liar *harness.Liar) uint64 {
 	t.Helper()
 
 	var others []int
@@ -94,11 +107,7 @@ func requireCatchUp(t *testing.T, c *harness.Cluster, liar *harness.Liar, distur
 	missed := liar.Round() + lag
 	waitRound(t, liar, missed)
 
-	c.Heal()
-	disturb()
-
-	requireCommitted(t, c, missed)
-	requireHonestProgress(t, c)
+	return missed
 }
 
 // waitRound blocks until the honest nodes build round, failing the test after stepTimeout.
