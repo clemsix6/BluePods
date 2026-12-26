@@ -1,6 +1,8 @@
 package scenarios
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 
@@ -9,14 +11,23 @@ import (
 	"BluePods/test/harness"
 )
 
-// sponsoredScenarioSize is the validator count for TestScenarioSponsored.
-const sponsoredScenarioSize = 5
+const (
+	// sponsoredScenarioSize is the validator count for TestScenarioSponsored.
+	sponsoredScenarioSize = 5
+
+	// sponsoredEpochLength makes boundaries land often enough to outlive a
+	// transaction, and leaves one time to commit in the epoch it was signed for.
+	sponsoredEpochLength = 50
+)
 
 // TestScenarioSponsored drives a 5-node cluster through sponsored
 // transactions: a sender who owns the operated coin but has a distinct
 // sponsor pay gas from its own coin (the sender's signature authorizes the
-// operation, the sponsor's co-signature binds fee_payer/valid_until), and the
-// commit-time valid_until rejection when a sponsorship carries no bound.
+// operation, the sponsor's co-signature binds fee_payer/valid_until). It then
+// follows the lifetime every transaction has, sponsored or not: the same request
+// signed twice commits twice, a transaction sent again once its last epoch is over is
+// refused by nodes that no longer remember it, and a last epoch already past or too
+// far ahead costs nothing to anyone.
 //
 // Teardown is still red on the per-node supply identity: the default stake
 // setup's non-founder registrations each stamp a storage deposit no coin
@@ -27,7 +38,7 @@ func TestScenarioSponsored(t *testing.T) {
 		t.Skip("scenario")
 	}
 
-	c := harness.NewCluster(t, sponsoredScenarioSize)
+	c := harness.NewCluster(t, sponsoredScenarioSize, harness.WithEpochLength(sponsoredEpochLength))
 	node0 := c.Node(0)
 	cli := c.Client(0)
 
@@ -35,8 +46,20 @@ func TestScenarioSponsored(t *testing.T) {
 		testSponsoredSuccess(t, c, cli, node0)
 	})
 
-	t.Run("expired_sponsorship_rejected", func(t *testing.T) {
-		testExpiredSponsorshipRejected(t, c, cli, node0)
+	t.Run("same_request_signed_twice", func(t *testing.T) {
+		testSameRequestTwice(t, c, cli, node0)
+	})
+
+	t.Run("replay_after_last_epoch_refused", func(t *testing.T) {
+		testReplayAfterLastEpoch(t, c, cli, node0)
+	})
+
+	t.Run("expired_refused", func(t *testing.T) {
+		testOutsideLifetimeRefused(t, c, cli, node0, 0, "expired")
+	})
+
+	t.Run("too_far_ahead_refused", func(t *testing.T) {
+		testOutsideLifetimeRefused(t, c, cli, node0, 1_000_000, "valid_until_too_far")
 	})
 }
 
@@ -62,13 +85,7 @@ func testSponsoredSuccess(t *testing.T, c *harness.Cluster, cli *client.Client, 
 		MutableRefs: []genesis.ObjectRefData{{ID: coinID, Version: sender.GetCoin(coinID).Version}},
 	}
 
-	// Comfortably beyond any epoch this scenario could reach: the point of
-	// this step is a successful sponsorship, not a race against epoch
-	// transitions (see testExpiredSponsorshipRejected for the deterministic
-	// rejection case instead of chasing a real epoch boundary).
-	const farFutureEpoch = uint64(1_000_000)
-
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, farFutureEpoch)
+	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, genesis.MaxTxLifetime)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)
@@ -102,17 +119,75 @@ func testSponsoredSuccess(t *testing.T, c *harness.Cluster, cli *client.Client, 
 	}
 }
 
-// testExpiredSponsorshipRejected submits the same sponsored shape with a
-// valid_until of zero. sponsoredTxStillValid (internal/consensus/commit.go)
-// treats a sponsored transaction's zero valid_until as expired/unbounded
-// unconditionally, regardless of the current epoch: a real sponsorship must
-// always carry a positive bound, so this is a deterministic way to land on
-// the expired_sponsorship rejection without racing an actual epoch boundary.
-// It confirms every node rejects the transaction with that exact reason, and
-// that neither the sender's coin nor the sponsor's gas coin was touched: the
-// check runs before fee deduction, so an expired sponsorship never charges
-// anyone.
-func testExpiredSponsorshipRejected(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+// testSameRequestTwice creates the same object twice from the same coin. Nothing but
+// the nonce tells the two transactions apart, and both must commit.
+func testSameRequestTwice(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	owner, gas := fundedWallet(stepCtx(t), t, cli, node0, 1_000_000)
+
+	first, firstHash, err := owner.CreateObject(cli, 0, []byte("twice"), gas)
+	requireNoErr(t, err)
+	second, secondHash, err := owner.CreateObject(cli, 0, []byte("twice"), gas)
+	requireNoErr(t, err)
+
+	requireVerdictAll(stepCtx(t), t, c, firstHash, true, "")
+	requireVerdictAll(stepCtx(t), t, c, secondHash, true, "")
+
+	for _, id := range [][32]byte{first, second} {
+		requireUnchangedOwner(t, cli, id, owner.Pubkey())
+	}
+}
+
+// testReplayAfterLastEpoch commits a transaction, waits until every node has passed
+// its last epoch, and sends the same bytes again. It names no object version, and the
+// nodes have forgotten it: its date alone must stop it, on every node, without
+// touching the coin that paid the first time.
+func testReplayAfterLastEpoch(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	key := newHostileKey(t)
+	owner := client.NewWalletFromKey(key)
+	gas := fundWallet(t, cli, node0, owner)
+
+	status, err := cli.Status()
+	requireNoErr(t, err)
+	last := status.Epoch + 1
+
+	pubkey := owner.Pubkey()
+	raw, hash := buildHostileTx(hostileTx{key: key, pod: cli.SystemPod(), fn: "create_object", reps: []uint16{0}, gasCoin: gas[:],
+		args: append(binary.LittleEndian.AppendUint16(pubkey[:], 0), borshBytes([]byte("once"))...), terms: &genesis.Terms{ValidUntil: last}})
+	node := client.NewQUICTransport(node0.QUICAddr)
+
+	_, err = node.SubmitTx(raw)
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+	requireNoErr(t, owner.RefreshCoin(cli, gas))
+	paid := owner.GetCoin(gas).Balance
+
+	ctx, cancel := context.WithTimeout(context.Background(), epochsBoundaryTimeout)
+	defer cancel()
+	requireNoErr(t, c.WaitAll(ctx, "epoch.transitioned", harness.AttrGE("epoch", last+1)))
+
+	_, err = node.SubmitTx(raw)
+	requireNoErr(t, err)
+	for _, n := range c.Alive() {
+		_, err := n.WaitEvent(stepCtx(t), "tx.committed",
+			harness.Attr("tx", hex.EncodeToString(hash[:])), harness.Attr("reason", "expired"))
+		requireNoErr(t, err)
+	}
+
+	requireNoErr(t, owner.RefreshCoin(cli, gas))
+	if got := owner.GetCoin(gas).Balance; got != paid {
+		t.Fatalf("the replay moved the gas coin from %d to %d", paid, got)
+	}
+}
+
+// testOutsideLifetimeRefused submits a sponsored transfer whose last epoch is already
+// over, or further ahead than the network allows. Every node must refuse it for that
+// reason, and neither the sender's coin nor the sponsor's gas coin may move: the check
+// runs before any fee.
+func testOutsideLifetimeRefused(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node, validUntil uint64, reason string) {
 	t.Helper()
 
 	const funding = uint64(1_000_000)
@@ -127,13 +202,11 @@ func testExpiredSponsorshipRejected(t *testing.T, c *harness.Cluster, cli *clien
 		MutableRefs: []genesis.ObjectRefData{{ID: coinID, Version: sender.GetCoin(coinID).Version}},
 	}
 
-	const expiredValidUntil = uint64(0)
-
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, expiredValidUntil)
+	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, validUntil)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)
-	requireVerdictAll(stepCtx(t), t, c, hash, false, "expired_sponsorship")
+	requireVerdictAll(stepCtx(t), t, c, hash, false, reason)
 
 	requireUnchangedOwner(t, cli, coinID, sender.Pubkey())
 

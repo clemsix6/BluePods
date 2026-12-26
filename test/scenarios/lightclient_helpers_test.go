@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"BluePods/internal/index"
+	"BluePods/internal/network"
 	"BluePods/pkg/client"
 )
 
@@ -28,31 +29,10 @@ const networkPollInterval = 100 * time.Millisecond
 // Mechanically it uses the public primitives (GetIndexAnchor, then
 // GetValidatorTree for the epoch the bundle names) and rebuilds the
 // validator-set hash from the served leaves with index.ValidatorRootOf.
-//
-// GetValidatorTree only answers Found for the epoch its own index tree
-// currently describes (cmd/node/indexqueries.go), so when the bundle's
-// epoch hint has already gone stale this re-asks once with the epoch label
-// the node reports serving. That label is unauthenticated — acceptable in
-// this fixture, unlike the client's own epoch walk (lightclient.go's
-// advance), which only ever re-asks for an epoch its quorum authenticated.
 func mintCheckpoint(t *testing.T, transport *client.QUICTransport) client.Checkpoint {
 	t.Helper()
 
-	bundle, err := transport.GetIndexAnchor()
-	requireNoErr(t, err)
-	if !bundle.Found {
-		t.Fatalf("no quorate index anchor bundle to mint a checkpoint from")
-	}
-
-	vt, err := transport.GetValidatorTree(bundle.Epoch)
-	requireNoErr(t, err)
-	if !vt.Found {
-		vt, err = transport.GetValidatorTree(vt.Epoch)
-		requireNoErr(t, err)
-	}
-	if !vt.Found {
-		t.Fatalf("node serves no validator tree for its own reported epoch %d", vt.Epoch)
-	}
+	bundle, vt := committeeOfTheBundle(stepCtx(t), t, transport)
 
 	leaves := make([]index.ValidatorLeaf, 0, len(vt.Leaves))
 	for i, raw := range vt.Leaves {
@@ -67,6 +47,37 @@ func mintCheckpoint(t *testing.T, transport *client.QUICTransport) client.Checkp
 		Epoch:            vt.Epoch,
 		IndexRoot:        bundle.IndexRoot,
 		ValidatorSetHash: index.ValidatorRootOf(leaves),
+	}
+}
+
+// committeeOfTheBundle returns the node's index anchor bundle with the validator tree of the
+// bundle's own epoch. A node serves only the tree of the epoch it is in, and right after a
+// boundary its last quorate bundle still belongs to the epoch before: a checkpoint made of
+// both would cover no header of that bundle. It asks again until the two agree.
+func committeeOfTheBundle(ctx context.Context, t *testing.T, transport *client.QUICTransport) (*network.GetIndexAnchorResponse, *network.GetValidatorTreeResponse) {
+	t.Helper()
+
+	ticker := time.NewTicker(networkPollInterval)
+	defer ticker.Stop()
+
+	for {
+		bundle, err := transport.GetIndexAnchor()
+		requireNoErr(t, err)
+		if !bundle.Found {
+			t.Fatalf("no quorate index anchor bundle to mint a checkpoint from")
+		}
+
+		vt, err := transport.GetValidatorTree(bundle.Epoch)
+		requireNoErr(t, err)
+		if vt.Found {
+			return bundle, vt
+		}
+
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("the node is in epoch %d and its last quorate bundle stays in epoch %d", vt.Epoch, bundle.Epoch)
+		}
 	}
 }
 

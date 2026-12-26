@@ -248,6 +248,10 @@ func objectAndProofMutations() []identityMutation {
 			obj := fixtureObject(v, 0, 0)
 			return obj.MutateParentKind(obj.ParentKind() ^ 0xFF)
 		}},
+		{table: "Object", field: "kind", mutate: func(v *types.Vertex) bool {
+			obj := fixtureObject(v, 0, 0)
+			return obj.MutateKind(types.ObjectKindCoin)
+		}},
 
 		{table: "QuorumProof", field: "object_id", mutate: func(v *types.Vertex) bool {
 			proof := fixtureProof(v, 0, 0)

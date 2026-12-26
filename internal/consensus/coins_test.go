@@ -107,6 +107,7 @@ func buildTestCoinObject(id [32]byte, balance uint64, owner [32]byte, replicatio
 	types.ObjectAddOwner(builder, ownerVec)
 	types.ObjectAddReplication(builder, replication)
 	types.ObjectAddContent(builder, contentVec)
+	types.ObjectAddKind(builder, types.ObjectKindCoin)
 	types.ObjectAddFees(builder, 0)
 
 	offset := types.ObjectEnd(builder)
@@ -173,7 +174,7 @@ func TestWriteCoinBalance(t *testing.T) {
 	}
 
 	// Replication should be preserved
-	if rep := readCoinReplication(newData); rep != 0 {
+	if rep := types.GetRootAsObject(newData, 0).Replication(); rep != 0 {
 		t.Errorf("replication should be 0, got %d", rep)
 	}
 }

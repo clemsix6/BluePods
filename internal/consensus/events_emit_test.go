@@ -13,6 +13,7 @@ import (
 
 	"BluePods/internal/events"
 	"BluePods/internal/events/eventstest"
+	"BluePods/internal/genesis"
 	"BluePods/internal/types"
 )
 
@@ -95,7 +96,7 @@ func buildATXWithOneProof(t *testing.T, funcName string) []byte {
 	builder := flatbuffers.NewBuilder(512)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -202,30 +203,35 @@ func TestExecuteTx_EmitsTxCommitted_AuthenticityFailed(t *testing.T) {
 	assertSingleTxCommitted(t, buf, 0, false, "authenticity_failed", vertexHash)
 }
 
-// TestExecuteTx_EmitsTxCommitted_ExpiredSponsorship checks a sponsored tx past
-// its valid_until bound emits reason=expired_sponsorship.
-func TestExecuteTx_EmitsTxCommitted_ExpiredSponsorship(t *testing.T) {
+// TestExecuteTx_EmitsTxCommitted_OutsideLifetime checks the two reasons a
+// transaction is refused for its last epoch.
+func TestExecuteTx_EmitsTxCommitted_OutsideLifetime(t *testing.T) {
 	db := newTestStorage(t)
 	validators, vs := newTestValidatorSet(1)
 
-	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil)
+	dag := New(db, vs, nil, testSystemPod, 0, validators[0].privKey, nil, WithEpochLength(10))
 	defer dag.Close()
 
 	_, senderKey, _ := ed25519.GenerateKey(nil)
 	_, sponsorKey, _ := ed25519.GenerateKey(nil)
 
-	var gasCoin Hash
-	gasCoin[0] = 0x77
+	const round, epoch = 25, 2
 
-	tx := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 0) // valid_until=0 -> always expired
-	atxBytes := wrapTxInATX(t, tx)
-	atx := types.GetRootAsAttestedTransaction(atxBytes, 0)
-	vertexHash := Hash{0xA3}
+	for reason, validUntil := range map[string]uint64{
+		"expired":             epoch - 1,
+		"valid_until_too_far": epoch + genesis.MaxTxLifetime + 1,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			tx := sponsoredTestTx(t, senderKey, sponsorKey, Hash{0x77}, validUntil)
+			atx := types.GetRootAsAttestedTransaction(wrapTxInATX(t, tx), 0)
+			vertexHash := Hash{0xA3}
 
-	buf := captureEvents(t)
-	dag.executeTx(atx, 5, validators[0].pubKey, nil, vertexHash)
+			buf := captureEvents(t)
+			dag.executeTx(atx, round, validators[0].pubKey, nil, vertexHash)
 
-	assertSingleTxCommitted(t, buf, 5, false, "expired_sponsorship", vertexHash)
+			assertSingleTxCommitted(t, buf, round, false, reason, vertexHash)
+		})
+	}
 }
 
 // TestExecuteTx_EmitsTxCommitted_Duplicate checks the commit-once guard's
@@ -289,7 +295,7 @@ func TestExecuteTx_EmitsTxCommitted_FeeRejected(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	atxBytes := buildFeeTestATX(t, sender, gasCoinID, 50, nil) // max_gas=50 < MinGas=100
@@ -313,7 +319,7 @@ func TestExecuteTx_EmitsTxCommitted_Ownership(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	owner := Hash{0x02}
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
@@ -434,7 +440,7 @@ func TestDeductFees_EmitsFeesDeducted_Covered(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -478,7 +484,7 @@ func TestDeductFees_EmitsFeesDeducted_Partial(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 10, sender, 0)) // far below the fee
 

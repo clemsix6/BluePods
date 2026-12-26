@@ -121,7 +121,7 @@ func (w *crashWorld) scheduleTransactions(t *testing.T) {
 	w.pod(6, 0, w.bob, bobGas, undelegateFunc, target[:], nil, crashObject("bob-coin"))
 	w.ops(6, 1, w.bob, bobGas, nil, deleteDomainOp("beta"))
 
-	w.txs[[2]int{9, 0}] = genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(w.joiner.privKey, testSystemPod))
+	w.txs[[2]int{9, 0}] = genesis.WrapInATX(genesis.BuildDeregisterValidatorRawTx(w.joiner.privKey, testSystemPod, crashTerms(9)))
 	split(9, 1, "alice-coin", w.alice, aliceGas)
 
 	w.ops(10, 0, w.alice, aliceGas, []Hash{b}, genesis.DeclaredOp{Kind: reparentOp, ObjectID: b[:], TargetKind: keyRootKind, Target: w.alice.pubKey[:]})
@@ -134,36 +134,43 @@ func (w *crashWorld) registration(t *testing.T) []byte {
 	key := testRegistrationBLSKey(t, w.joiner.pubKey)
 
 	return genesis.WrapInATX(genesis.BuildRegisterValidatorRawTx(
-		w.joiner.privKey, testSystemPod, "127.0.0.1:9", key.PublicKeyBytes(), key.ProveKeyPossession(w.joiner.pubKey), Hash{},
+		w.joiner.privKey, testSystemPod, "127.0.0.1:9", key.PublicKeyBytes(), key.ProveKeyPossession(w.joiner.pubKey), Hash{}, crashTerms(5),
 	))
+}
+
+// crashTerms are the terms of a transaction produced in the given round. It may
+// commit until the next epoch, so the history also crosses the boundaries where the
+// nodes forget it.
+func crashTerms(round int) genesis.Terms {
+	return genesis.Terms{ValidUntil: uint64(round)/crashEpochLength + 1}
 }
 
 // pod schedules a system-pod call mutating the given objects.
 func (w *crashWorld) pod(round, producer int, sender testValidator, gas Hash, fn string, args []byte, created []uint16, mutable ...Hash) {
-	w.txs[[2]int{round, producer}] = w.signedATX(sender, testSystemPod, fn, args, created, gas, mutable, nil)
+	w.txs[[2]int{round, producer}] = w.signedATX(round, sender, testSystemPod, fn, args, created, gas, mutable, nil)
 }
 
 // ops schedules a transaction of declared protocol operations.
 func (w *crashWorld) ops(round, producer int, sender testValidator, gas Hash, mutable []Hash, ops ...genesis.DeclaredOp) {
-	w.txs[[2]int{round, producer}] = w.signedATX(sender, Hash{}, "", nil, nil, gas, mutable, ops)
+	w.txs[[2]int{round, producer}] = w.signedATX(round, sender, Hash{}, "", nil, nil, gas, mutable, ops)
 }
 
 // signedATX builds a genuinely signed transaction citing the current version of
 // every object it mutates, and advances those versions as its commit will.
-func (w *crashWorld) signedATX(sender testValidator, pod Hash, fn string, args []byte, created []uint16, gas Hash, mutable []Hash, ops []genesis.DeclaredOp) []byte {
+func (w *crashWorld) signedATX(round int, sender testValidator, pod Hash, fn string, args []byte, created []uint16, gas Hash, mutable []Hash, ops []genesis.DeclaredOp) []byte {
 	refs := make([]genesis.ObjectRefData, len(mutable))
 	for i, id := range mutable {
 		refs[i] = genesis.ObjectRefData{ID: id, Version: w.versions[id]}
 		w.versions[id]++
 	}
 
-	none := genesis.Sponsorship{}
-	body := genesis.BuildUnsignedTxBytesSponsored(sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], refs, nil, none, nil, ops)
+	terms := crashTerms(round)
+	body := genesis.BuildUnsignedTxBytesSponsored(sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], refs, nil, terms, nil, ops)
 	hash := blake3.Sum256(body)
 	sig := ed25519.Sign(sender.privKey, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
-	builder.Finish(genesis.BuildTxTableSponsored(builder, sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], hash, sig, refs, nil, none, nil, nil, ops))
+	builder.Finish(genesis.BuildTxTableSponsored(builder, sender.pubKey[:], pod, fn, args, created, w.params.MinGas, gas[:], hash, sig, refs, nil, terms, nil, nil, ops))
 
 	return genesis.WrapInATX(builder.FinishedBytes())
 }
@@ -219,7 +226,7 @@ func (p *crashPod) Execute(atxBytes []byte) error {
 	}
 
 	owner := toHash(tx.SenderBytes())
-	created := Hash(blake3.Sum256(tx.HashBytes()))
+	created := Hash(types.CreatedObjectID([32]byte(tx.HashBytes()), 0))
 	params := p.node.world.params
 	deposit := StorageDeposit(0, p.node.dag.validators.Len(), params.StorageFee, params.IndexEntryFee)
 

@@ -109,6 +109,7 @@ func cmdObjectShow(e *env, args []string) error {
 	fmt.Printf("owner:       %s\n", hex.EncodeToString(obj.Owner[:]))
 	fmt.Printf("version:     %d\n", obj.Version)
 	fmt.Printf("replication: %d\n", obj.Replication)
+	fmt.Printf("kind:        %s\n", obj.Kind)
 	fmt.Printf("content:     %s\n", string(decodeObjectContent(obj.Content)))
 
 	return nil

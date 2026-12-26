@@ -1,6 +1,9 @@
 package index
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // historyWindow bounds how many distinct committed rounds SetFrontier retains
 // for RootAt, beyond the epoch checkpoints retained indefinitely (see
@@ -23,17 +26,15 @@ type TrackerEntry struct {
 // from the tracker, domain store, and validator snapshot a caller already
 // persists elsewhere, and nothing here is itself persisted.
 type Manager struct {
-	// treeMu guards EVERY access to the three tree fields below, reads
-	// included. The commit path is their only writer — two callers sit outside
-	// that loop and are ordered against it rather than locked against it: the
-	// construction backfill, which runs before the loop's goroutine exists,
-	// and the genesis ledger seed, which holds the DAG's commitMu while it
-	// feeds the reserve coin's edge. The client query path (query.go) is not
-	// one of them: it serves proofs from arbitrary connection goroutines while
-	// the loop writes. It takes an EXCLUSIVE lock rather than a shared one
-	// because reading an SMT is not a read — Root and Prove memoize the node
-	// hashes a preceding mutation dirtied, so two concurrent "readers" race
-	// each other just as a reader races the writer.
+	// treeMu serializes what touches the three tree fields below, which hold the
+	// trees as they are being written, possibly in the middle of a round. The
+	// commit path is their only writer — two callers sit outside that loop and
+	// are ordered against it rather than locked against it: the construction
+	// backfill, which runs before the loop's goroutine exists, and the genesis
+	// ledger seed, which holds the DAG's commitMu while it feeds the reserve
+	// coin's edge. No query takes it: queries come from arbitrary connection
+	// goroutines, for anyone, and would make the commit wait for them. They read
+	// published instead.
 	//
 	// Wherever both locks are held, treeMu is taken FIRST and frontierMu
 	// second; no path ever takes them the other way round.
@@ -42,6 +43,17 @@ type Manager struct {
 	hierarchy *HierarchyTrees
 	domain    *DomainTree
 	validator *ValidatorTree
+
+	// published is the version every query answers from: the trees as the last
+	// recorded round left them. A version never changes, so a query holds one for as
+	// long as it reads and nobody waits for it.
+	published atomic.Pointer[version]
+
+	// listMu lets one long enumeration run at a time. It is between queries only. An
+	// enumeration costs as much as the parent has children, and anyone may ask for
+	// one: taking turns, the long ones use one core at most and keep one old version
+	// alive at most, however many are asked for.
+	listMu sync.Mutex
 
 	// frontierMu guards EVERY field below it: the retained root history and
 	// the cached committed pair. All of them are written by the commit path
@@ -79,16 +91,48 @@ type Manager struct {
 	frontierRoot  [32]byte
 }
 
+// version is the state of the trees every query of one answer reads. The trees are
+// copies that share their nodes with the ones being written (see SMT), and nothing in
+// it changes once it is published.
+type version struct {
+	hierarchy HierarchyTrees // hierarchy holds the parent and children trees
+	domain    DomainTree     // domain holds the names
+	validator ValidatorTree  // validator holds the validator set
+	anchor    Anchor         // anchor is the round and the roots its proofs fold to
+}
+
 // NewManager returns an empty Manager: every tree starts empty, matching a
 // fresh chain before genesis seeding.
 func NewManager() *Manager {
-	return &Manager{
+	m := &Manager{
 		hierarchy:        NewHierarchyTrees(),
 		domain:           NewDomainTree(),
 		validator:        NewValidatorTree(),
 		history:          make(map[uint64][32]byte),
 		epochCheckpoints: make(map[uint64][32]byte),
 	}
+	m.publish(m.roots())
+
+	return m
+}
+
+// publish makes the trees as they are now, whose roots are the ones given, what queries
+// answer from. Computing the roots first is what allows it: it settles every hash, so
+// that reading the trees writes nothing to them. The version is anchored when the last
+// recorded frontier has the same root, which is always the case right after a round is
+// recorded. Caller holds treeMu and frontierMu, or is alone.
+func (m *Manager) publish(roots Roots) {
+	anchor := Anchor{Roots: roots}
+	if roots.Combined == m.frontierRoot {
+		anchor.Round, anchor.Anchored = m.frontierRound, true
+	}
+
+	m.published.Store(&version{
+		hierarchy: *m.hierarchy,
+		domain:    *m.domain,
+		validator: *m.validator,
+		anchor:    anchor,
+	})
 }
 
 // ApplyEdge upserts child's parent-tree and children-tree edge, covering both
@@ -168,8 +212,9 @@ func (m *Manager) roots() Roots {
 	return r
 }
 
-// SetFrontier records the current combined root as the anchor for round,
-// called once per round the commit loop decides. A round at or before the
+// SetFrontier records the current combined root as the anchor for round and
+// publishes the trees that have it to the queries, called once per round the
+// commit loop decides. A round at or before the
 // last recorded round is ignored, keeping the FIFO order strictly monotonic
 // (evictOldRounds' eviction assumption) and the FIRST root recorded for a
 // round authoritative. The flip side: a boot-time seed must only ever target
@@ -182,8 +227,7 @@ func (m *Manager) roots() Roots {
 // The whole body runs under frontierMu's write lock, so a concurrent RootAt
 // or CommittedFrontier reader never observes a half-recorded round. It runs
 // under treeMu too, taken first: the root recorded here must be the root of
-// the tree state as of this call, which a query serving proofs from another
-// goroutine must not be walking through mid-record.
+// the tree state as of this call.
 func (m *Manager) SetFrontier(round uint64) {
 	m.treeMu.Lock()
 	defer m.treeMu.Unlock()
@@ -197,7 +241,8 @@ func (m *Manager) SetFrontier(round uint64) {
 
 	// Walking the trees here costs the frontier readers only the few rehashes
 	// the last batch dirtied.
-	root := m.roots().Combined
+	roots := m.roots()
+	root := roots.Combined
 
 	m.history[round] = root
 	m.order = append(m.order, round)
@@ -209,6 +254,7 @@ func (m *Manager) SetFrontier(round uint64) {
 
 	m.frontierRound = round
 	m.frontierRoot = root
+	m.publish(roots)
 
 	m.evictOldRounds()
 }
@@ -264,8 +310,9 @@ func (m *Manager) RootAt(round uint64) ([32]byte, bool) {
 // current validator snapshot. Used at boot to backfill a restarted node's
 // index — from persisted tracker, domain store, and epoch holders — before it
 // produces or verifies any vertex, and by a later sync-side snapshot rebuild.
-// It does not touch history or epoch checkpoints: those describe rounds
-// already committed, which BuildFromState does not know about.
+// Queries see the result at once, without waiting for a round. It does not touch
+// history or epoch checkpoints: those describe rounds already committed, which
+// BuildFromState does not know about.
 func (m *Manager) BuildFromState(trackerEntries []TrackerEntry, domainEntries []DomainLeaf, validatorEntries []ValidatorLeaf) {
 	m.treeMu.Lock()
 	defer m.treeMu.Unlock()
@@ -283,4 +330,9 @@ func (m *Manager) BuildFromState(trackerEntries []TrackerEntry, domainEntries []
 	m.domain = domain
 
 	m.validator.Rebuild(validatorEntries)
+
+	m.frontierMu.Lock()
+	defer m.frontierMu.Unlock()
+
+	m.publish(m.roots())
 }

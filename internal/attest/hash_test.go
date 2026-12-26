@@ -13,10 +13,11 @@ import (
 
 // hashedObject holds one value per field of the Object schema.
 type hashedObject struct {
-	id, owner, content []byte // id, owner and content are the variable-length fields
-	version, fees      uint64 // version and fees are the wide integers
-	replication        uint16 // replication is the holder count
-	parentKind         byte   // parentKind says what owner names
+	id, owner, content []byte           // id, owner and content are the variable-length fields
+	version, fees      uint64           // version and fees are the wide integers
+	replication        uint16           // replication is the holder count
+	parentKind         byte             // parentKind says what owner names
+	kind               types.ObjectKind // kind says what the object is
 }
 
 // hash builds the object and returns its attestation hash.
@@ -34,6 +35,7 @@ func (o hashedObject) hash() [32]byte {
 	types.ObjectAddContent(builder, contentVec)
 	types.ObjectAddFees(builder, o.fees)
 	types.ObjectAddParentKind(builder, o.parentKind)
+	types.ObjectAddKind(builder, o.kind)
 	builder.Finish(types.ObjectEnd(builder))
 
 	return ComputeObjectHash(types.GetRootAsObject(builder.FinishedBytes(), 0))
@@ -60,6 +62,7 @@ func TestComputeObjectHash_CoversEveryField(t *testing.T) {
 		"content":     func(o *hashedObject) { o.content = []byte("other") },
 		"fees":        func(o *hashedObject) { o.fees++ },
 		"parent_kind": func(o *hashedObject) { o.parentKind++ },
+		"kind":        func(o *hashedObject) { o.kind++ },
 	}
 
 	schema, err := os.ReadFile("../../types/object.fbs")

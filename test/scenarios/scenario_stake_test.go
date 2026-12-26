@@ -12,6 +12,7 @@ import (
 
 	"BluePods/internal/genesis"
 	"BluePods/internal/network"
+	"BluePods/internal/types"
 	"BluePods/pkg/client"
 	"BluePods/test/harness"
 )
@@ -37,8 +38,11 @@ const (
 	delegateFunding = uint64(5_000_000)
 
 	// delegateAmount is the amount delegated, and (delegate never being
-	// partial) also the exact principal undelegate later returns.
+	// partial) with topUpAmount the exact principal undelegate later returns.
 	delegateAmount = uint64(1_000_000)
+
+	// topUpAmount is delegated on top of delegateAmount, to the same validator.
+	topUpAmount = uint64(250_000)
 
 	// deregWithDelegatorsSize is the validator count for
 	// TestScenarioDeregisterWithDelegators.
@@ -124,6 +128,14 @@ func TestScenarioStake(t *testing.T) {
 		deltas = append(deltas, d)
 	})
 
+	t.Run("refused_delegation_says_so", func(t *testing.T) {
+		testRefusedDelegationSaysSo(t, c, cli, node0, validatorPub, delegator, delegateCoinID, posID)
+	})
+
+	t.Run("second_delegation_adds_up", func(t *testing.T) {
+		deltas = append(deltas, testSecondDelegationAddsUp(t, c, cli, node0, validatorPub, delegator, delegateCoinID, posID))
+	})
+
 	t.Run("undelegate_returns_principal", func(t *testing.T) {
 		deltas = append(deltas, testUndelegateReturnsPrincipal(t, c, cli, node0, validatorPub, delegator, delegateCoinID, posID))
 	})
@@ -154,7 +166,7 @@ func testRogueBLSRegistrationRejected(ctx context.Context, t *testing.T, c *harn
 	rogueBLSKey := make([]byte, rogueBLSKeySize)
 	rogueBLSKey[0] = 0xAB
 
-	tx := genesis.BuildRegisterValidatorRawTx(attackerKey, c.SystemPod(), rogueQUICAddr, rogueBLSKey, nil, [32]byte{})
+	tx := genesis.BuildRegisterValidatorRawTx(attackerKey, c.SystemPod(), rogueQUICAddr, rogueBLSKey, nil, [32]byte{}, farTerms())
 
 	hash, err := client.NewQUICTransport(node.QUICAddr).SubmitTx(tx)
 	requireNoErr(t, err)
@@ -321,16 +333,64 @@ func testDelegateCreatesPosition(t *testing.T, c *harness.Cluster, cli *client.C
 	return delegator, coinID, posID, delta
 }
 
+// testRefusedDelegationSaysSo has delegator delegate more than its coin holds.
+// Every node must report the transaction failed, and nothing but the fee may move.
+// The steps that follow spend the same coin, so they also prove the refusal left it
+// usable.
+func testRefusedDelegationSaysSo(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node, validator [32]byte, delegator *client.Wallet, coinID, posID [32]byte) {
+	t.Helper()
+
+	coin := *delegator.GetCoin(coinID)
+
+	_, hash, err := delegator.Delegate(cli, coinID, coin.Version, validator, coin.Balance+1)
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, false, "stake_rejected")
+
+	fee := waitFeeDeducted(stepCtx(t), t, node0, hash)
+
+	requireNoErr(t, delegator.RefreshCoin(cli, coinID))
+	if got, want := delegator.GetCoin(coinID).Balance, coin.Balance-fee; got != want {
+		t.Fatalf("coin balance after a refused delegation: got %d, want %d (before %d - fee %d)", got, want, coin.Balance, fee)
+	}
+
+	requireDelegationPosition(t, cli, posID, delegator.Pubkey(), validator, delegateAmount)
+}
+
+// testSecondDelegationAddsUp has delegator delegate again to the same validator.
+// The position must hold both amounts: it is the only claim on the stake, so an
+// amount missing from it could never be withdrawn.
+func testSecondDelegationAddsUp(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node, validator [32]byte, delegator *client.Wallet, coinID, posID [32]byte) stakeDelta {
+	t.Helper()
+
+	before, err := cli.Fingerprint()
+	requireNoErr(t, err)
+
+	_, hash, err := delegator.Delegate(cli, coinID, delegator.GetCoin(coinID).Version, validator, topUpAmount)
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+
+	fee := waitFeeDeducted(stepCtx(t), t, node0, hash)
+
+	requireDelegationPosition(t, cli, posID, delegator.Pubkey(), validator, delegateAmount+topUpAmount)
+	requireNoErr(t, delegator.RefreshCoin(cli, coinID))
+
+	after, err := cli.Fingerprint()
+	requireNoErr(t, err)
+
+	return stakeDelta{op: "delegate again", amount: int64(topUpAmount), fee: fee, before: before, after: after}
+}
+
 // testUndelegateReturnsPrincipal has delegator withdraw its full delegation
 // from validator (undelegate carries no amount: handleUndelegate always
 // withdraws the position's entire principal). It confirms the commit succeeds
 // on every node, the stake.undelegated event carries the validator/position/
-// the full delegateAmount, the coin's balance nets the credited principal
+// everything delegated, the coin's balance nets the credited principal
 // against the undelegate tx's own gas fee, and the position object is
 // destroyed (handleUndelegate deletes it, so it must no longer be readable).
 func testUndelegateReturnsPrincipal(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node, validator [32]byte, delegator *client.Wallet, coinID, posID [32]byte) stakeDelta {
 	t.Helper()
 
+	const principal = delegateAmount + topUpAmount
 	balanceBefore := delegator.GetCoin(coinID).Balance
 
 	before, err := cli.Fingerprint()
@@ -343,16 +403,16 @@ func testUndelegateReturnsPrincipal(t *testing.T, c *harness.Cluster, cli *clien
 	ev, err := node0.WaitEvent(stepCtx(t), "stake.undelegated",
 		harness.Attr("validator", hexID(validator)),
 		harness.Attr("position", hexID(posID)),
-		harness.Attr("amount", delegateAmount))
+		harness.Attr("amount", principal))
 	requireNoErr(t, err)
 	_ = ev
 
 	fee := waitFeeDeducted(stepCtx(t), t, node0, hash)
 
 	requireNoErr(t, delegator.RefreshCoin(cli, coinID))
-	if got, want := delegator.GetCoin(coinID).Balance, balanceBefore+delegateAmount-fee; got != want {
+	if got, want := delegator.GetCoin(coinID).Balance, balanceBefore+principal-fee; got != want {
 		t.Fatalf("delegator coin balance after undelegate: got %d, want %d (before %d + principal %d - fee %d)",
-			got, want, balanceBefore, delegateAmount, fee)
+			got, want, balanceBefore, principal, fee)
 	}
 
 	requirePositionGone(t, cli, posID)
@@ -360,7 +420,7 @@ func testUndelegateReturnsPrincipal(t *testing.T, c *harness.Cluster, cli *clien
 	after, err := cli.Fingerprint()
 	requireNoErr(t, err)
 
-	return stakeDelta{op: "undelegate", amount: -int64(delegateAmount), fee: fee, before: before, after: after}
+	return stakeDelta{op: "undelegate", amount: -int64(principal), fee: fee, before: before, after: after}
 }
 
 // delegationContentSize is the serialized length of a delegation position's
@@ -385,6 +445,9 @@ func requireDelegationPosition(t *testing.T, cli *client.Client, posID, delegato
 	}
 	if obj.Replication != 0 {
 		t.Fatalf("delegation position replication: got %d, want 0 (singleton)", obj.Replication)
+	}
+	if obj.Kind != types.ObjectKindDelegation {
+		t.Fatalf("delegation position kind: got %s, want %s", obj.Kind, types.ObjectKindDelegation)
 	}
 	if len(obj.Content) != delegationContentSize {
 		t.Fatalf("delegation position content length: got %d, want %d", len(obj.Content), delegationContentSize)
@@ -443,7 +506,7 @@ func waitFeeDeducted(ctx context.Context, t *testing.T, n *harness.Node, hash [3
 // requireDeltasConserved checks every recorded stakeDelta conserves the
 // protocol supply identity's four locally-evaluable terms across the single
 // operation it spans: the bonded<->coins transfer matches the operation's
-// amount exactly, deposits never move (none of these three operations touch
+// amount exactly, deposits never move (none of these operations touches
 // the tracked-object deposit path), the fees-in-flight delta matches the
 // operation's own fees.deducted amount exactly (BurnBPS is 0 by default, so a
 // consumed fee is entirely pooled, never burned), and the four terms'
