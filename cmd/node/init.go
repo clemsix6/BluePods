@@ -65,6 +65,8 @@ func (n *Node) initPodVM() error {
 // initState initializes the transaction executor.
 func (n *Node) initState() error {
 	n.state = state.New(n.storage, n.podPool)
+	n.state.SetSystemPod(n.systemPod)
+
 	return nil
 }
 

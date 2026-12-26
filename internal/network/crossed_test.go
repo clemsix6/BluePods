@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -205,5 +206,123 @@ func TestRepeatedDials_KeepOneConnection(t *testing.T) {
 	requireTalking(t, a, b)
 	if lostByA.Load()+lostByB.Load() != 0 {
 		t.Fatalf("a lost its peer %d times and b %d times, neither was gone", lostByA.Load(), lostByB.Load())
+	}
+}
+
+// dialUnrecorded connects a to b once more without a taking note of it yet, and waits until
+// b has closed the connection this one replaces.
+func dialUnrecorded(t *testing.T, a, b *Node, replaced *Peer) *quic.Conn {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := a.transport.Dial(ctx, b.transport.Conn.LocalAddr(), a.tlsConfig, a.quicConfig)
+	if err != nil {
+		t.Fatalf("dial again: %v", err)
+	}
+
+	select {
+	case <-replaced.conn.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("the first connection was never replaced")
+	}
+
+	return conn
+}
+
+// TestReplacedConnection_EndsBeforeTheNewOneIsRecorded has a node dial a peer again, and
+// learn that the first connection ended before it took note of the second. The peer never
+// left: it may not be counted as gone.
+func TestReplacedConnection_EndsBeforeTheNewOneIsRecorded(t *testing.T) {
+	a, lostByA := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+	b, lostByB := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+	logs := captureEvents(t)
+	for _, n := range []*Node{a, b} {
+		if err := n.Start(); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+	}
+
+	first, err := a.Connect(b.Addr())
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	conn := dialUnrecorded(t, a, b, first)
+	time.Sleep(settleTime)
+
+	if _, err := a.setupPeer(conn, b.Addr(), true); err != nil {
+		t.Fatalf("record the second connection: %v", err)
+	}
+	time.Sleep(settleTime)
+
+	requireTalking(t, a, b)
+	if lostByA.Load()+lostByB.Load() != 0 {
+		t.Fatalf("a lost its peer %d times and b %d times, neither was gone", lostByA.Load(), lostByB.Load())
+	}
+	if got := len(eventsNamed(t, logs, events.EvPeerConnected)); got != 2 {
+		t.Fatalf("%d %s events, want one per node", got, events.EvPeerConnected)
+	}
+}
+
+// TestReplacedConnection_WithoutANewOneIsALoss checks a node told that its connection was
+// replaced, and that never sees another, counts the peer as gone and looks for it.
+func TestReplacedConnection_WithoutANewOneIsALoss(t *testing.T) {
+	a, lost := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0", ReconnectDelay: 20 * time.Millisecond})
+	b := startTestNode(t)
+	if err := a.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	first, err := a.Connect(b.Addr())
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	dialUnrecorded(t, a, b, first).CloseWithError(0, "the caller gave up")
+
+	waitFor(t, "the loss is seen", func() bool { return lost.Load() == 1 })
+	waitFor(t, "the peer is found again", func() bool { return a.GetPeer(b.PublicKey()) != nil })
+	waitFor(t, "b has it too", func() bool { return b.GetPeer(a.PublicKey()) != nil })
+	requireTalking(t, a, b)
+}
+
+// TestReplacedConnection_TheOlderOneStays has a peer record two connections in the opposite
+// order to the one they were opened in, and so keep the older. The node that opened them
+// must use that one at once.
+func TestReplacedConnection_TheOlderOneStays(t *testing.T) {
+	a, lost := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+	b, _ := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+	if err := a.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	// b listens, and the test decides when it takes each connection.
+	listener, err := b.transport.Listen(b.tlsConfig, b.quicConfig)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	b.listener = listener
+
+	var accepted []*quic.Conn
+	for range 2 {
+		if _, err := a.Connect(b.Addr()); err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		conn, err := listener.Accept(context.Background())
+		if err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+		accepted = append(accepted, conn)
+	}
+
+	newer := a.GetPeer(b.PublicKey())
+	b.handleIncoming(accepted[1])
+	b.handleIncoming(accepted[0])
+	<-newer.conn.Context().Done()
+	time.Sleep(settleTime)
+
+	requireTalking(t, a, b)
+	if lost.Load() != 0 {
+		t.Fatal("the peer counts as gone although a connection with it lives")
 	}
 }

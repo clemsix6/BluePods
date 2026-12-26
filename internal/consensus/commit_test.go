@@ -613,7 +613,7 @@ func buildTestATXWithDomains(t *testing.T, funcName string, mutRefs []objectRef,
 	mutVec := buildObjectRefVector(builder, mutRefs, true)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -1053,7 +1053,7 @@ func TestDeductFees_WrongOwner(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	wrongOwner := Hash{0x02}
 	gasCoinID := Hash{0xCC}
 
@@ -1091,7 +1091,7 @@ func TestDeductFees_NotSingleton(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	// Gas coin with replication=10 (not a singleton)
@@ -1121,7 +1121,7 @@ func TestDeductFees_CoinNotFound(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	// Do NOT add coin to store
 
@@ -1149,7 +1149,7 @@ func TestDeductFees_MinGasViolation(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 100000, sender, 0))
 
@@ -1184,7 +1184,7 @@ func TestDeductFees_InsufficientFunds(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	// Low balance: 10 coins (fee will be much higher)
@@ -1222,7 +1222,7 @@ func TestDeductFees_Success(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -1275,7 +1275,7 @@ func TestFailedExecutionPoolsStorageFee(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -1396,7 +1396,7 @@ func TestMutableRefOwnership_SenderIsOwner(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
 
@@ -1430,7 +1430,7 @@ func TestMutableRefOwnership_NonOwnerRejected(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	owner := Hash{0x02}
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
@@ -1465,7 +1465,7 @@ func TestMutableRefOwnership_ObjectNotFound(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	objID := Hash{0xAA}
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
 
@@ -1497,7 +1497,7 @@ func TestMutableRefOwnership_NoMutableRefs(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin, maxGas := wireOwnershipFees(dag, coinStore, sender)
 
 	atxBytes := buildOwnershipTestATX(t, sender, gasCoin, maxGas, nil)
@@ -1526,7 +1526,7 @@ func TestMutableRefOwnership_MultipleRefs(t *testing.T) {
 	disableTxAuth(dag)
 
 	coinStore := newMockCoinStore()
-	sender := Hash{0x01}
+	sender := testSender
 	other := Hash{0x02}
 	obj1 := Hash{0xAA}
 	obj2 := Hash{0xBB}
@@ -1576,7 +1576,7 @@ func TestDeductFees_MinGasExact(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -1610,7 +1610,7 @@ func TestDeductFees_MinGasAbove(t *testing.T) {
 	params := DefaultFeeParams() // MinGas=100
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 	coinStore.SetObject(buildTestCoinObject(gasCoinID, 1_000_000, sender, 0))
 
@@ -1853,7 +1853,7 @@ func buildTxWithMutables(t *testing.T, readRefs []objectRef, mutRefs []objectRef
 	mutVec := buildObjectRefVector(builder, mutRefs, true)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcName := builder.CreateString("test")
 
@@ -1886,7 +1886,7 @@ func buildTestATX(t *testing.T, funcName string, readRefs []objectRef, mutRefs [
 	mutVec := buildObjectRefVector(builder, mutRefs, true)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -1944,7 +1944,7 @@ func buildTestATXWithObjects(t *testing.T, funcName string, mutRefs []objectRef,
 	mutVec := buildObjectRefVector(builder, mutRefs, true)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcNameOff := builder.CreateString(funcName)
 
@@ -2238,7 +2238,8 @@ func buildValidRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string)
 
 // buildRegisterATX creates a register_validator ATX with a QUIC address, a BLS
 // key and its proof of possession, both exactly as given so a test can build a
-// registration that fails to prove what it claims.
+// registration that fails to prove what it claims. It declares the smallest gas
+// budget a transaction may have.
 func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsPubkey, pop []byte) []byte {
 	t.Helper()
 
@@ -2261,6 +2262,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	types.TransactionAddFunctionName(builder, funcNameOff)
 	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
+	types.TransactionAddMaxGas(builder, DefaultFeeParams().MinGas)
 	txOff := types.TransactionEnd(builder)
 
 	types.AttestedTransactionStartObjectsVector(builder, 0)
@@ -2410,7 +2412,7 @@ func buildTxWithMalformedRef(t *testing.T, idLen int, isDomain bool) *types.Tran
 	mutVec := builder.EndVector(1)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcName := builder.CreateString("test")
 
@@ -2444,7 +2446,7 @@ func buildTxWithDomainRef(t *testing.T, domain string) *types.Transaction {
 	mutVec := builder.EndVector(1)
 
 	hashVec := builder.CreateByteVector(make([]byte, 32))
-	senderVec := builder.CreateByteVector(make([]byte, 32))
+	senderVec := builder.CreateByteVector(testSender[:])
 	podVec := builder.CreateByteVector(make([]byte, 32))
 	funcName := builder.CreateString("test")
 

@@ -103,7 +103,7 @@ func submitTxOverQUIC(addr string, body []byte) error {
 		NextProtos:         []string{registrationALPN},
 	}
 
-	conn, err := quic.DialAddr(dialCtx, addr, tlsConfig, &quic.Config{})
+	conn, err := network.Dial(dialCtx, addr, tlsConfig, &quic.Config{})
 	if err != nil {
 		return fmt.Errorf("dial %s:\n%w", addr, err)
 	}

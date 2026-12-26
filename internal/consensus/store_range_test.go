@@ -136,3 +136,22 @@ func TestRawRange_AfterRestart(t *testing.T) {
 		}
 	}
 }
+
+// TestRawRange_ImportedRounds checks a node that has just joined serves every vertex
+// its snapshot brought: the next node to join may ask it for them.
+func TestRawRange_ImportedRounds(t *testing.T) {
+	v := newTestValidator()
+	source, joiner := newStore(newTestStorage(t)), newStore(newTestStorage(t))
+
+	const rounds = 10
+	for round := range uint64(rounds) {
+		data, hash := buildRoundVertex(t, v, round, []Hash{{byte(round)}})
+		source.add(data, hash, round, v.pubKey)
+	}
+
+	joiner.ImportVertices(source.ExportVertices(0, rounds-1))
+
+	if served := len(joiner.rawRange(0, rounds-1, 2*rounds)); served != rounds {
+		t.Errorf("the joiner serves %d of the %d vertices it imported", served, rounds)
+	}
+}

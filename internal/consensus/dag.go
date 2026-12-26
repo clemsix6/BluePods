@@ -336,6 +336,12 @@ func WithImportData(vertices []VertexEntry, trackerEntries []ObjectTrackerEntry)
 // permanently wrong RootAt entry for a round the rest of the network holds a
 // real root for. New backfills the manager from this DAG's committed state and
 // seeds its frontier before either goroutine starts (see backfillIndex).
+//
+// idx must never be a nil-typed concrete pointer (e.g. a nil *index.Manager)
+// wrapped in the interface: `d.indexer != nil` is a check on the interface
+// value, and an interface holding a nil concrete pointer is itself non-nil, so
+// every nil-guarded feed site would call through to a nil receiver and panic.
+// Only omitting the option leaves indexer correctly unset.
 func WithIndexer(idx indexer) Option {
 	return func(d *DAG) {
 		d.indexer = idx
@@ -836,8 +842,9 @@ func (d *DAG) EpochHoldersCount() int {
 	return d.EpochHolders().Len()
 }
 
-// OnEpochTransition sets a callback that fires on epoch boundaries.
-// Used to trigger Rendezvous rebuilding and background scanning.
+// OnEpochTransition sets a callback that fires on epoch boundaries, once the holders
+// of the new epoch are frozen. It runs on the commit path, so it must not block: the
+// node starts there its background scan for the objects that changed holders.
 func (d *DAG) OnEpochTransition(fn func(epoch uint64)) {
 	d.onEpochTransition = fn
 }
