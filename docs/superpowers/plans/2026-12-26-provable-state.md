@@ -187,12 +187,12 @@ func SplitEntry(name string, value []byte) []Piece           // Piece{Name strin
 ```
 
 - Entries are the values stored under these `m:` names, byte for byte: `supply`, `coins_total`, `issuanceRate`, `currentEpoch`, `epochHolders`, `prevEpochHolders`, `nextEpochHolders`, `producedMembers`, `eligibleHolders`, `prevEligibleHolders`, `nextEligibleHolders`, `liveValidators`, `epochFees`, `epochRoundsProduced`, `epochAdditions`, `pendingRemovals`, and `committedMembers` and `strictStartRound` while they exist. Task 7 adds `applied/`, Task 12 adds `lastCut`.
-- `RecordRoot` is `blake3("bluepods/state/record/v1" || count (4) || for each: name length (2), name, hash)`. A value above 1 MiB becomes pieces named `name#0`, `name#1` and so on; `#` appears in no other name.
+- `RecordRoot` is `blake3("bluepods/state/record/v1" || count (4) || for each: name length (2), name, hash)`. A value above 1 MiB becomes pieces named `name#0`, `name#1` and so on. A name is printable ASCII, and `#` appears in no other one: a round inside a name is written as 16 hexadecimal digits, never as raw bytes, which could contain a `#` and keep the same order.
 - Every encoder of a set sorts by key. Lists whose order decides something keep it: say which in the encoder's comment.
 
 - [ ] **Test** `TestRecordEncodingIgnoresArrivalOrder`: two DAGs that learn the same members, additions and holders in two orders write the same bytes for every entry.
 - [ ] **Test** `TestWaitingLineKeepsItsOrder`: more additions than the cap; the order decides who is seated, survives the encoding, and is the same on two nodes.
-- [ ] **Test** `TestSplitEntry`: 1 MiB, 1 MiB + 1 byte, empty.
+- [ ] **Test** `TestSplitEntry`: 1 MiB, 1 MiB + 1 byte, empty. Round 35, whose last byte is a `#`, has a valid name and sorts between 34 and 36.
 - [ ] **Run** `go test ./internal/provable ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Shared epoch state has one encoding`
 
@@ -227,7 +227,7 @@ func (d *DAG) SetStateKeeper(k StateKeeper)                  // before Start
 
 - [ ] **Test** `TestIncrementalRootMatchesReference`: over the crash test history, after every round, the keeper's root equals one computed from the storage alone by a reference in the test that shares no code with the keeper.
 - [ ] **Test** `TestFailedPodKeepsOneRoot`: a holder and a node that holds nothing, a transaction that modifies only replicated objects, a pod that fails: the same root on both, at that round and the next. Red with two statuses.
-- [ ] **Test** `TestStatusWrittenOver`: an entrusted status replaced by an outcome in a later round changes the root as the reference says, and older versions of the tree still give the old one.
+- [ ] **Test** `TestStatusWrittenOver`: an entrusted status replaced by an outcome in a later round changes the root as the reference says, and older versions of the tree still give the old one. A status written in the round that also forgets its epoch leaves nothing behind.
 - [ ] **Test** `TestSameRootInAnotherArrivalOrder`: two nodes fed the same vertices in two orders agree on every round, epoch boundaries included.
 - [ ] **Test** `TestRootSurvivesRestart`: the crash test kills the node after every write; its root after the restart equals the one of a node that never stopped.
 - [ ] **Test** `TestUndeclaredWriteStopsTheNode`: an unknown family, an unlisted `m:` name, a range deletion over `o:`, one that starts in `r:` and ends in `t:`. A range deletion inside `r:` changes no root.
@@ -266,7 +266,7 @@ type appliedVertex struct { round uint64; producer, hash Hash }
 func (d *DAG) markApplied(decided uint64, vertices []appliedVertex) // writes the entries of the round being decided
 ```
 
-- `applied/` + round (8 bytes big-endian) holds the vertices of that round applied so far, as (producer, hash) sorted by producer then hash. Deciding round N adds its batch to the entries of their rounds, creates the entry of N even when empty, and deletes the entry just below `causalFloor(N + 1)`.
+- `applied/` + round (16 hexadecimal digits) holds the vertices of that round applied so far, as (producer, hash) sorted by producer then hash. Deciding round N adds its batch to the entries of their rounds, creates the entry of N even when empty, and deletes the entry just below `causalFloor(N + 1)`.
 
 - [ ] **Test** `TestAppliedListHasNoGap`: over 200 rounds with skipped rounds and late vertices, every round from the floor to the last decided one has its entry, its content equals the committed flags, and nothing remains below the floor. The same after a restart in the middle.
 - [ ] **Run**, FAIL, implement, PASS.
