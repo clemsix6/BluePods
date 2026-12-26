@@ -1,0 +1,51 @@
+name: Explorer
+
+# The explorer shares nothing with the node and pod code, so it is only checked when it changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer.yml'
+  pull_request:
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer.yml'
+
+concurrency:
+  group: explorer-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: explorer
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: explorer/.nvmrc
+          cache: npm
+          cache-dependency-path: explorer/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Types
+        run: npm run check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build

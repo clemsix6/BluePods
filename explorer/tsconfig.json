@@ -1,0 +1,8 @@
+{
+  "extends": "$app/tsconfig",
+  "include": ["src", "e2e", "*.ts"],
+  "compilerOptions": {
+    "strict": true,
+    "types": ["node", "$app/types"]
+  }
+}

@@ -1,0 +1,20 @@
+import adapter from '@sveltejs/adapter-static';
+import { sveltekit } from '@sveltejs/kit/vite';
+import { defineConfig } from 'vitest/config';
+
+/** The addresses written ahead. Those that carry a parameter open through the fallback page. */
+const addresses = ['/'] as const;
+
+export default defineConfig({
+  plugins: [
+    sveltekit({
+      adapter: adapter({ pages: 'dist', fallback: '200.html' }),
+      prerender: { crawl: false, entries: [...addresses] },
+    }),
+  ],
+  // A font written into the style sheet would weigh on every visit, even when no letter of it is shown.
+  build: { assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined) },
+  test: { include: ['src/**/*.test.ts'] },
+  // Without this condition the tests load the server build of Svelte, where nothing reacts.
+  resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+});

@@ -1,0 +1,67 @@
+/* The charter: every colour, size and radius of the explorer is named here, once. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --ground: #10131a;
+  --panel: #1a1f29;
+  --panel-raised: #272e3b;
+  --hover: rgb(255 255 255 / 0.035);
+  --line: rgb(255 255 255 / 0.09);
+
+  /* Text */
+  --ink: #f5f7fb;
+  --soft: #a6b0c2;
+
+  /* Blue is what is measured, dim blue the rest or what is not there yet. */
+  --blue: #5b9bff;
+  --blue-text: #7fb1ff;
+  --blue-half: #3d6bb5;
+  --blue-rest: #2f3d5a;
+  --on-blue: #0b1220;
+
+  /* Green is fine, amber is to watch, red is wrong. Never alone: a word or a sign goes with them. */
+  --green: #3dcb8c;
+  --green-text: #5ad9a0;
+  --green-zone: rgb(61 203 140 / 0.14);
+  --amber: #ffc24a;
+  --on-amber: #10131a;
+  --red: #ff6f64;
+  --red-text: #ff857b;
+  --on-red: #1a1f29;
+
+  /* Charts */
+  --grid: rgb(255 255 255 / 0.08);
+  --axis: rgb(255 255 255 / 0.28);
+  --tip: #f5f7fb;
+  --on-tip: #10131a;
+
+  /* Text styles, for the `font` property */
+  --font: 'Figtree Variable', -apple-system, 'Segoe UI', sans-serif;
+  --text-title: 600 44px/50px var(--font);
+  --text-title-phone: 600 34px/40px var(--font);
+  --text-figure: 600 38px/46px var(--font);
+  --text-brand: 700 20px/26px var(--font);
+  --text-lead: 400 18px/26px var(--font);
+  --text-heading: 600 17px/24px var(--font);
+  --text-body: 400 16px/24px var(--font);
+  --text-small: 400 15px/22px var(--font);
+  --text-fine: 400 14px/20px var(--font);
+  --text-chart: 400 13px/16px var(--font);
+
+  /* Large text is set tighter. */
+  --tight: -0.03em;
+
+  /* Spacing */
+  --gap: 16px;
+  --page-side: 40px;
+  --page-side-phone: 20px;
+  --card-side: 24px;
+  --card-side-phone: 20px;
+  --page-width: 1440px;
+
+  /* Radii */
+  --radius-card: 20px;
+  --radius-square: 5px;
+  --radius-pill: 99px;
+}
