@@ -102,6 +102,22 @@ func TestAnnounce_AFinalRoundWhoseCountGrowsIsAnnouncedAgain(t *testing.T) {
 	equal(t, "final with", a.Rounds[0].FinalWith, 2)
 }
 
+// TestAnnounce_AFinalRoundCarriesItsTimeToFinal checks what a reader learns without the
+// vertices, which left with an earlier announcement.
+func TestAnnounce_AFinalRoundCarriesItsTimeToFinal(t *testing.T) {
+	w, j := newAnnouncing()
+	decideRange(w, 1, 1, 0)
+	w.Stored(testVertex(2, 1))
+	w.Flush()
+	decideRange(w, 2, 3, 0)
+	w.Flush()
+
+	a := j.latest(t)
+	equal(t, "vertices", len(a.Vertices), 0)
+	equal(t, "round", a.Rounds[1].Number, 2)
+	equal(t, "time to final", a.Rounds[1].FinalAfter, committed(3).At-testVertex(2, 1).At)
+}
+
 // TestAnnounce_AWeightLearnedLateIsAnnounced checks a round whose weights come with the decision.
 func TestAnnounce_AWeightLearnedLateIsAnnounced(t *testing.T) {
 	w, j := newAnnouncing()

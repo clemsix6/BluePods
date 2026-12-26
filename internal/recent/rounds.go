@@ -26,23 +26,23 @@ const (
 
 // Round is what a node knows of one round.
 type Round struct {
-	Number    uint64                   // Number is the round
-	FinalWith uint64                   // FinalWith is the round whose anchor made it final, 0 while it is not
-	State     RoundState               // State says what became of its anchor
-	Clock     int64                    // Clock is the clock its anchor signed, in Unix milliseconds, 0 when unknown
-	FinalAt   int64                    // FinalAt is when this node saw it become final, in Unix milliseconds of its own clock
-	Signed    uint64                   // Signed is the weight of its distinct producers, never above a Total that is known
-	Total     uint64                   // Total is the weight of all the holders of its epoch as last told, 0 when unknown
-	Executed  uint32                   // Executed counts the transactions of its vertices decided and not refused; it claims no success, and may grow once the round is final
-	Refused   uint32                   // Refused counts the transactions of its vertices refused; it may grow once the round is final
-	Vertices  []consensus.StoredVertex // Vertices are its vertices, in the order this node learned them
+	Number     uint64                   // Number is the round
+	FinalWith  uint64                   // FinalWith is the round whose anchor made it final, 0 while it is not
+	State      RoundState               // State says what became of its anchor
+	Clock      int64                    // Clock is the clock its anchor signed, in Unix milliseconds, 0 when unknown
+	FinalAt    int64                    // FinalAt is when this node saw it become final, in Unix milliseconds of its own clock
+	FinalAfter int64                    // FinalAfter is the time from its first arrival to its finality, in milliseconds of this node's clock, measured once when it becomes final; 0 when it was not measured, at least 1 otherwise
+	Signed     uint64                   // Signed is the weight of its distinct producers, never above a Total that is known
+	Total      uint64                   // Total is the weight of all the holders of its epoch as last told, 0 when unknown
+	Executed   uint32                   // Executed counts the transactions of its vertices decided and not refused; it claims no success, and may grow once the round is final
+	Refused    uint32                   // Refused counts the transactions of its vertices refused; it may grow once the round is final
+	Vertices   []consensus.StoredVertex // Vertices are its vertices, in the order this node learned them
 }
 
 // roundEntry is a round with what the window files under it.
 type roundEntry struct {
 	Round              // Round is what readers get; Vertices is only appended to, or replaced
 	weight  uint64     // weight adds up the weights of its distinct producers, each as it was first told
-	firstAt int64      // firstAt is the earliest known arrival of a vertex, 0 when none is known
 	decided []*Tx      // decided holds the transactions this round decided, by rank
 	carried []Position // carried locates in order the transactions its vertices hold
 	epoch   uint64     // epoch is the epoch whose holders this round keeps
@@ -144,7 +144,6 @@ func (w *Window) addVertex(v consensus.StoredVertex) {
 	held := cap(entry.Vertices)
 	entry.Vertices = append(entry.Vertices, v)
 	entry.weigh(v, weighed)
-	entry.arrive(v.At)
 	w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
 
 	if !signed {
@@ -164,7 +163,6 @@ func (w *Window) completeVertex(entry *roundEntry, known int, told consensus.Sto
 		held := cap(entry.Vertices)
 		entry.Vertices = slices.Clone(entry.Vertices)
 		entry.Vertices[known] = v
-		entry.arrive(v.At)
 		w.charge(entry, (cap(entry.Vertices)-held)*vertexSize)
 	}
 
@@ -224,13 +222,6 @@ func (e *roundEntry) weigh(v consensus.StoredVertex, weighed bool) {
 	e.Signed = e.weight
 	if e.Total != 0 {
 		e.Signed = min(e.weight, e.Total)
-	}
-}
-
-// arrive keeps the earliest arrival known of a vertex of the round.
-func (e *roundEntry) arrive(at int64) {
-	if at != 0 && (e.firstAt == 0 || at < e.firstAt) {
-		e.firstAt = at
 	}
 }
 

@@ -70,7 +70,7 @@ func (n *network) vertex(round uint64) consensus.StoredVertex {
 	if n.chance(5) {
 		v.Weight, v.Total = 0, 0
 	}
-	if n.chance(5) {
+	if n.chance(20) {
 		v.At = 0
 	}
 
@@ -104,6 +104,12 @@ func (n *network) store() {
 		v := n.vertex(n.near(4) + n.rng.Uint64N(4))
 		n.w.Stored(v)
 		n.m.store(v)
+	}
+
+	if n.chance(100) {
+		v := n.vertex(n.round + uint64(max(n.w.cfg.Rounds, catchUpLag)) + 1 + n.rng.Uint64N(10))
+		n.w.Stored(v)
+		n.m.glimpse(v)
 	}
 }
 
@@ -199,7 +205,7 @@ func (n *network) learn() {
 
 // TestWindow_MatchesAPlainModel compares every answer after every round, on random networks.
 func TestWindow_MatchesAPlainModel(t *testing.T) {
-	dropped := 0
+	dropped, measured, unmeasured, late := 0, 0, 0, 0
 
 	for seed := range uint64(networks) {
 		n := newNetwork(seed)
@@ -215,6 +221,17 @@ func TestWindow_MatchesAPlainModel(t *testing.T) {
 			n.decide()
 			n.learn()
 			n.compare(t, seed)
+
+			if n.w.Status().CatchingUp {
+				late++
+			}
+		}
+		for _, round := range n.w.Rounds(math.MaxUint64, math.MaxInt) {
+			if round.FinalAfter != 0 {
+				measured++
+			} else if round.FinalWith != 0 && len(round.Vertices) > 0 {
+				unmeasured++
+			}
 		}
 		if n.w.Start() > first {
 			dropped++
@@ -223,6 +240,9 @@ func TestWindow_MatchesAPlainModel(t *testing.T) {
 
 	if dropped < networks/10 || dropped == networks {
 		t.Fatalf("%d networks out of %d dropped rounds: the bounds are not tried", dropped, networks)
+	}
+	if min(measured, unmeasured, late) < networks {
+		t.Fatalf("%d rounds measured, %d not, %d decided late: one of them is not tried", measured, unmeasured, late)
 	}
 }
 

@@ -142,11 +142,12 @@ func (w *Window) Decide(r *consensus.DecidedRound) {
 	w.fileTransactions(r.Round, txs, txBytes)
 	w.settle(r)
 
+	catchingUp := w.pulse.highest > r.Round+catchUpLag
 	var finals []int32
 	if r.Committed {
-		finals = w.finalize(r.Round, r.At)
+		finals = w.finalize(r.Round, r.At, catchingUp)
 	}
-	w.pulse.beat(r, executed, finals, now)
+	w.pulse.beat(r, executed, finals, catchingUp, now)
 
 	w.dropBefore(min(r.State.OldestRound, r.Round))
 	w.trim(r.Round + 1)

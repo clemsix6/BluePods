@@ -78,14 +78,8 @@ func (w *Window) currentStatus() Status {
 	return status
 }
 
-// beat measures one decided round, with the times to final of the rounds it made final.
-// While the node catches up those times say how late it is, not how fast the network is.
-func (p *pulse) beat(r *consensus.DecidedRound, executed uint32, finals []int32, now time.Time) {
-	catchingUp := p.highest > r.Round+catchUpLag
-	if catchingUp {
-		finals = nil
-	}
-
+// beat measures one decided round, with the times to final measured on the rounds it made final.
+func (p *pulse) beat(r *consensus.DecidedRound, executed uint32, finals []int32, catchingUp bool, now time.Time) {
 	if r.Committed {
 		p.tick(r.Clock, now.UnixMilli())
 	}

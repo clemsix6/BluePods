@@ -152,6 +152,7 @@ func TestStatus_CatchingUpHasNoMedian(t *testing.T) {
 	p.run(1, 100)
 	equal(t, "catching up", p.w.Status().CatchingUp, true)
 	equal(t, "final while catching up", p.w.Status().Final, absent)
+	equal(t, "time to final while catching up", mustRound(t, p.w, p.round-1).FinalAfter, 0)
 
 	p.run(maxAhead, 100)
 	equal(t, "catching up once there", p.w.Status().CatchingUp, false)

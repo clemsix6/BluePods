@@ -11,6 +11,7 @@ import (
 // model is the plain counterpart of a window: it keeps everything it was told in slices, in
 // order, and computes each answer from scratch.
 type model struct {
+	stored    []toldVertex    // stored holds every vertex this node stored, those the window ignores included
 	start     uint64          // start is the first round decided; answers are cut to the window's own start
 	vertices  []toldVertex    // vertices holds every vertex told since the first decision
 	decided   []*decidedRound // decided holds every decided round
@@ -44,9 +45,15 @@ type submitted struct {
 	step int            // step is when it was received
 }
 
+// glimpse tells a vertex too far ahead to be held: it only says that the node is late.
+func (m *model) glimpse(v consensus.StoredVertex) {
+	m.step++
+	m.stored = append(m.stored, toldVertex{v, m.step})
+}
+
 // store tells a vertex.
 func (m *model) store(v consensus.StoredVertex) {
-	m.step++
+	m.glimpse(v)
 	if len(m.decided) > 0 {
 		m.vertices = append(m.vertices, toldVertex{v, m.step})
 	}
@@ -85,7 +92,7 @@ func (m *model) round(number uint64) Round {
 		round.Signed = min(round.Signed, round.Total)
 	}
 	if with := m.finalizer(number); with != nil {
-		round.FinalWith, round.FinalAt = with.Round, with.At
+		round.FinalWith, round.FinalAt, round.FinalAfter = with.Round, with.At, m.finalAfter(number, with)
 	}
 
 	for _, r := range m.decided {
@@ -271,6 +278,32 @@ func (m *model) beats() []beat {
 	return beats
 }
 
+// catchingUp reports whether a decided round was well below those stored when it was decided.
+func (m *model) catchingUp(r *decidedRound) bool {
+	return slices.ContainsFunc(m.stored, func(v toldVertex) bool {
+		return v.step < r.step && v.Round > r.Round+catchUpLag
+	})
+}
+
+// finalAfter returns the time to final of a round made final by a decision, 0 when it could
+// not be measured then.
+func (m *model) finalAfter(number uint64, with *decidedRound) int64 {
+	vertices := m.verticesOf(number, with.step)
+	if len(vertices) == 0 || m.catchingUp(with) {
+		return 0
+	}
+
+	first := int64(math.MaxInt64)
+	for _, v := range vertices {
+		first = min(first, v.At)
+	}
+	if first == 0 || first > with.At {
+		return 0
+	}
+
+	return max(with.At-first, 1)
+}
+
 // finalsOf returns the times to final of the rounds a decision made final.
 func (m *model) finalsOf(r *decidedRound) []int32 {
 	var finals []int32
@@ -279,15 +312,8 @@ func (m *model) finalsOf(r *decidedRound) []int32 {
 		if m.finalizer(number) != r {
 			continue
 		}
-
-		arrival := int64(math.MaxInt64)
-		for _, v := range m.verticesOf(number, r.step) {
-			if v.At != 0 {
-				arrival = min(arrival, v.At)
-			}
-		}
-		if arrival <= r.At {
-			finals = append(finals, int32(r.At-arrival))
+		if final := m.finalAfter(number, r); final != 0 {
+			finals = append(finals, int32(final))
 		}
 	}
 
@@ -296,14 +322,17 @@ func (m *model) finalsOf(r *decidedRound) []int32 {
 
 // status computes the rates, the median and the curve.
 func (m *model) status() Status {
-	status := Status{PublishedState: m.decided[len(m.decided)-1].State, Final: absent}
+	latest := m.decided[len(m.decided)-1]
+	status := Status{PublishedState: latest.State, CatchingUp: m.catchingUp(latest), Final: absent}
 	beats := m.beats()
 
 	var finals []int32
 	for _, b := range beats {
 		finals = append(finals, b.finals...)
 	}
-	status.Final = middle(finals[max(0, len(finals)-finalCount):])
+	if !status.CatchingUp {
+		status.Final = middle(finals[max(0, len(finals)-finalCount):])
+	}
 
 	known := slices.IndexFunc(beats, func(b beat) bool { return b.clock != 0 })
 	if known < 0 {

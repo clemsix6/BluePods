@@ -173,6 +173,7 @@ func (r *replica) matches(t *testing.T, w *Window) {
 // sameRound compares two rounds without their vertices.
 func sameRound(a, b Round) bool {
 	return a.Number == b.Number && a.FinalWith == b.FinalWith && a.FinalAt == b.FinalAt &&
+		a.FinalAfter == b.FinalAfter &&
 		a.State == b.State && a.Clock == b.Clock && a.Signed == b.Signed && a.Total == b.Total &&
 		a.Executed == b.Executed && a.Refused == b.Refused
 }
