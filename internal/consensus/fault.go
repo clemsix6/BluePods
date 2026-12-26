@@ -16,11 +16,11 @@ import (
 // The evidence is NODE-LOCAL and deliberately outside every convergence-checked
 // structure. It is not consensus state: a lie is recorded by whichever nodes
 // could verify the frontier when they committed it, so two honest nodes may
-// legitimately hold different fault sets and must still agree on state. The key
-// shape is what keeps it out: every scan that feeds the snapshot, the
-// convergence fingerprint or the object store selects bare 32-byte keys, and a
-// prefixed 38-byte key matches none of them (the committed flags under vc/ ride
-// on the same property). Nothing here feeds the index either — the trees are
+// legitimately hold different fault sets and must still agree on state. The
+// prefix is what keeps it out: every scan that feeds the snapshot, the
+// convergence fingerprint or the object store selects the prefix of what it is
+// after, and none of them reads this one (the committed flags under vc/ ride on
+// the same property). Nothing here feeds the index either — the trees are
 // built from the committed transaction stream alone.
 var prefixFault = []byte("fault/")
 

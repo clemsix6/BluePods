@@ -271,7 +271,7 @@ func serveClient(t *testing.T, handler func([]byte) []byte) (*Node, *quic.Conn) 
 	ctx, cancel := context.WithTimeout(context.Background(), framingTestTimeout)
 	defer cancel()
 
-	conn, err := quic.DialAddr(ctx, n.Addr(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{alpnProtocol}}, nil)
+	conn, err := Dial(ctx, n.Addr(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{alpnProtocol}}, nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

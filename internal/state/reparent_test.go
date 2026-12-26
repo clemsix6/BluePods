@@ -63,6 +63,23 @@ func TestReparentObject_NonHolderNoOps(t *testing.T) {
 	}
 }
 
+// TestReparentObject_StaleCopyStaysStale asserts a copy the node stopped keeping up
+// with is not stamped with the current version: its holder would then vouch for an
+// old content as the object's present one.
+func TestReparentObject_StaleCopyStaysStale(t *testing.T) {
+	s := New(newTestStorage(t), nil)
+
+	id, owner := Hash{0x03}, Hash{0xA1}
+	s.SetObject(buildTestObjectFull(id, 3, owner, 10, []byte("old content")))
+
+	s.ReparentObject(id, 0, Hash{0xB2}, 8)
+
+	obj := types.GetRootAsObject(s.GetObject(id), 0)
+	if obj.Version() != 3 || Hash(sliceTo32(obj.OwnerBytes())) != owner {
+		t.Fatalf("the stale copy was stamped: version %d, owner %x", obj.Version(), obj.OwnerBytes())
+	}
+}
+
 // sliceTo32 copies a byte slice into a fixed 32-byte array for comparison.
 func sliceTo32(b []byte) [32]byte {
 	var out [32]byte

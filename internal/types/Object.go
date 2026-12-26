@@ -6,6 +6,65 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 )
 
+type ObjectT struct {
+	Id          []byte     `json:"id"`
+	Version     uint64     `json:"version"`
+	Owner       []byte     `json:"owner"`
+	Replication uint16     `json:"replication"`
+	Content     []byte     `json:"content"`
+	Fees        uint64     `json:"fees"`
+	ParentKind  byte       `json:"parent_kind"`
+	Kind        ObjectKind `json:"kind"`
+}
+
+func (t *ObjectT) Pack(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
+	if t == nil {
+		return 0
+	}
+	idOffset := flatbuffers.UOffsetT(0)
+	if t.Id != nil {
+		idOffset = builder.CreateByteString(t.Id)
+	}
+	ownerOffset := flatbuffers.UOffsetT(0)
+	if t.Owner != nil {
+		ownerOffset = builder.CreateByteString(t.Owner)
+	}
+	contentOffset := flatbuffers.UOffsetT(0)
+	if t.Content != nil {
+		contentOffset = builder.CreateByteString(t.Content)
+	}
+	ObjectStart(builder)
+	ObjectAddId(builder, idOffset)
+	ObjectAddVersion(builder, t.Version)
+	ObjectAddOwner(builder, ownerOffset)
+	ObjectAddReplication(builder, t.Replication)
+	ObjectAddContent(builder, contentOffset)
+	ObjectAddFees(builder, t.Fees)
+	ObjectAddParentKind(builder, t.ParentKind)
+	ObjectAddKind(builder, t.Kind)
+	return ObjectEnd(builder)
+}
+
+func (rcv *Object) UnPackTo(t *ObjectT) {
+	t.Id = rcv.IdBytes()
+	t.Version = rcv.Version()
+	t.Owner = rcv.OwnerBytes()
+	t.Replication = rcv.Replication()
+	t.Content = rcv.ContentBytes()
+	t.Fees = rcv.Fees()
+	t.ParentKind = rcv.ParentKind()
+	t.Kind = rcv.Kind()
+}
+
+func (rcv *Object) UnPack() *ObjectT {
+	if rcv == nil {
+		return nil
+	}
+	t := &ObjectT{}
+	rcv.UnPackTo(t)
+	return t
+}
+
 type Object struct {
 	_tab flatbuffers.Table
 }
@@ -191,8 +250,20 @@ func (rcv *Object) MutateParentKind(n byte) bool {
 	return rcv._tab.MutateByteSlot(16, n)
 }
 
+func (rcv *Object) Kind() ObjectKind {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(18))
+	if o != 0 {
+		return ObjectKind(rcv._tab.GetByte(o + rcv._tab.Pos))
+	}
+	return 0
+}
+
+func (rcv *Object) MutateKind(n ObjectKind) bool {
+	return rcv._tab.MutateByteSlot(18, byte(n))
+}
+
 func ObjectStart(builder *flatbuffers.Builder) {
-	builder.StartObject(7)
+	builder.StartObject(8)
 }
 func ObjectAddId(builder *flatbuffers.Builder, id flatbuffers.UOffsetT) {
 	builder.PrependUOffsetTSlot(0, flatbuffers.UOffsetT(id), 0)
@@ -223,6 +294,9 @@ func ObjectAddFees(builder *flatbuffers.Builder, fees uint64) {
 }
 func ObjectAddParentKind(builder *flatbuffers.Builder, parentKind byte) {
 	builder.PrependByteSlot(6, parentKind, 0)
+}
+func ObjectAddKind(builder *flatbuffers.Builder, kind ObjectKind) {
+	builder.PrependByteSlot(7, byte(kind), 0)
 }
 func ObjectEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

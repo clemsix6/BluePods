@@ -54,6 +54,11 @@ type Node struct {
 	attHandler *aggregation.Handler                             // attHandler responds to attestation requests
 	isHolder   func(objectID [32]byte, replication uint16) bool // isHolder reports whether this node currently holds a replicated object
 
+	// scans tracks the scan each epoch change starts and the fetches that follow it.
+	// They outlive the commit that starts them and use the state, so Close waits for
+	// them before closing storage.
+	scans gosync.WaitGroup
+
 	// Faucet serialization. Every faucet split mutates the single genesis reserve
 	// coin, so concurrent requests would all read the same version and lose the
 	// version race at commit. faucetMu serializes request handling and
@@ -72,25 +77,6 @@ func NewNode(cfg *Config) (*Node, error) {
 	n := &Node{cfg: cfg, stats: newStats(), txIndex: newTxStatusIndex()}
 	n.useTUI = !cfg.LogMode && cfg.LogFormat != "json" && term.IsTerminal(int(os.Stdout.Fd()))
 
-	// Listener mode needs storage for snapshot and network
-	if cfg.Listener {
-		if cfg.BootstrapAddr == "" {
-			return nil, fmt.Errorf("listener mode requires --bootstrap-addr")
-		}
-
-		if err := n.initStorage(); err != nil {
-			return nil, err
-		}
-
-		if err := n.initNetwork(); err != nil {
-			n.Close()
-			return nil, err
-		}
-
-		return n, nil
-	}
-
-	// Full node initialization
 	if err := n.initStorage(); err != nil {
 		return nil, err
 	}
@@ -110,7 +96,7 @@ func NewNode(cfg *Config) (*Node, error) {
 		return nil, err
 	}
 
-	// Skip DAG creation for validators that will sync: they create theirs after
+	// Skip DAG creation for nodes that will sync: they create theirs after
 	// receiving the snapshot. A node restarting over state it already owns is
 	// not one of them, however much its flags look alike — it builds its DAG
 	// here, from the data directory, and syncs nothing (see resume.go).
@@ -126,19 +112,14 @@ func NewNode(cfg *Config) (*Node, error) {
 
 // Run starts the node and blocks until shutdown signal.
 func (n *Node) Run() error {
-	// Listener mode: sync then observe
-	if n.cfg.Listener {
-		return n.runListener()
-	}
-
 	// Restart over the node's own committed state: boot from it and rejoin.
 	if n.resumesFromLocalState() {
 		return n.runResume()
 	}
 
-	// Validator mode: sync then participate (not bootstrap, has bootstrap-addr)
+	// Join: sync from the upstream, then participate or, in listener mode, follow
 	if !n.cfg.Bootstrap && n.cfg.BootstrapAddr != "" {
-		return n.runValidator()
+		return n.runJoin()
 	}
 
 	// Bootstrap mode: start fresh
@@ -296,6 +277,9 @@ func (n *Node) Close() error {
 	if n.network != nil {
 		n.network.Close()
 	}
+
+	// The DAG starts no scan once closed, and a closed network ends their fetches.
+	n.scans.Wait()
 
 	if n.podPool != nil {
 		n.podPool.Close()

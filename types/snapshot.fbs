@@ -120,6 +120,11 @@ table Snapshot {
     // a node landing after the first boundary cannot resolve HoldersForEpoch and
     // wedges. Checksum-covered.
     epoch_state:[ubyte];
+
+    // committed_txs is the hash of every transaction already processed at commit,
+    // as concatenated 32-byte values in ascending order. Without it a joiner would
+    // execute a replayed transaction every other node skips. Checksum-covered.
+    committed_txs:[ubyte];
 }
 
 // SnapshotRequest is sent by a node to request the current snapshot.
