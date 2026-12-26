@@ -63,6 +63,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioCrash` | 5 |
