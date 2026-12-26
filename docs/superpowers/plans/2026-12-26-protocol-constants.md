@@ -133,7 +133,8 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - [ ] One function computes the deposit from the header, and both the engine and the state call it. If the state priced by the kind it sees while the engine prices by the header, a refund would create money.
 - [ ] **What the protocol writes itself has no header.** A delegation position pays no deposit today and still pays none here: the staked entry work gives it that of a coin, and settles it when the position is topped up, rewarded and taken back. That work also creates coins at a boundary, so the deposit of a coin is readable without a transaction.
 - [ ] Arguments pay 1 unit per 256 bytes, rounded up. The compute term keeps its share of holders.
-- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
+- [ ] A transaction declares at least `leaf_gas`, 8, per object it changes or creates, counting its gas coin. It is a field of the file like the other prices. Below it, the transaction is refused by name at submission, on gossip and at commit, never the vertex. That part is paid whole, without the share of holders, since every node does the work. The client raises its budgets by itself for a call that names many objects.
+- [ ] Tests: the same object costs the same deposit at 10 and 1,000 validators; a 4 KB singleton pays the high price whoever creates it; the refund returns 95% of what was locked, whatever the number of validators has become; a payment still costs 100, and a call that changes 40 objects at least 320; supply is conserved over create, delete, delegate and undelegate, failure after debit, and a coin that cannot cover its fee.
 
 ### Task 5.4: Relations of the prices, and the documents (integration)
 
@@ -167,11 +168,13 @@ Batches 1 to 3 do not wait for the others. Batch 4 fixes a file format, and batc
 - what happens to one whose lifetime ends, whose proof belongs to an epoch too old, or whose holders change while it waits;
 - when the fee is taken. A transaction that waits for free, from a coin that will be empty, would let anyone fill the queue;
 - how long the queue may grow, and what a node answers when it is full;
-- what a client is told: ordered, but not run yet.
+- what a client is told: ordered, but not run yet;
+- whether the price of gas rises when the queue is not empty. At a fixed price, filling every round costs about 360 USD an hour, and blocks the payments of everyone else. **Whatever the answer, the sender signs the highest price it accepts.** That field has to be in the transaction before any public network, even if the price does not move yet.
 
 What it must satisfy, as tests:
 
 - [ ] No validator runs more than 5,000 gas in a round, nor more than 2,500 for objects, except for one transaction that exceeds it alone and is paid back by the following rounds.
+- [ ] The 8 gas per object changed or created count for every validator, holder or not.
 - [ ] When every call goes to the holders of one object, payments still run at 2,500 gas per round.
 - [ ] Two transactions on the same object keep their order.
 - [ ] Every node runs the same transactions in the same rounds, after a restart and after a sync.
@@ -212,6 +215,8 @@ These relations of §3 hold between values that are not in the code yet. The wor
 | History covers the cuts being served, plus the common depth | The forgetting work |
 | A cut can be downloaded before it is dropped | Provable state (#58) |
 | Execution takes at most half a core | Batch 7 |
+| Updating the state tree takes at most half a core, at worst | Batch 7, or provable state (#58) if it lands after |
+| The state changes slower than a newcomer downloads it, at worst | Same |
 
 ## Changing a rule on a running network
 
