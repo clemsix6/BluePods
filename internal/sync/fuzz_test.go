@@ -2,7 +2,10 @@ package sync
 
 import (
 	"context"
+	"encoding/binary"
 	"testing"
+
+	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/consensus"
 	"BluePods/internal/state"
@@ -113,8 +116,27 @@ func reseal(data []byte) (ok bool) {
 	return true
 }
 
+// snapshotVectors are the vtable slots of a snapshot's lists of tables.
+var snapshotVectors = []flatbuffers.VOffsetT{8, 14, 16, 18, 20}
+
+// inflate returns a copy of a snapshot whose list at slot announces far more entries
+// than the bytes hold, or the snapshot itself when it has no such list.
+func inflate(snapshot []byte, slot flatbuffers.VOffsetT) []byte {
+	out := append([]byte{}, snapshot...)
+	table := types.GetRootAsSnapshot(out, 0).Table()
+
+	offset := flatbuffers.UOffsetT(table.Offset(slot))
+	if offset == 0 {
+		return out
+	}
+	binary.LittleEndian.PutUint32(out[table.Vector(offset)-flatbuffers.SizeUOffsetT:], 1<<18)
+
+	return out
+}
+
 // FuzzApplySnapshot checks a decompressed snapshot: applying it, then everything a
-// joining node extracts from it before it has verified who sent it.
+// joining node extracts from it before it has verified who sent it. Each input is
+// tried as it is, then with the checksum its sender would give it.
 func FuzzApplySnapshot(f *testing.F) {
 	db := fuzzStorage(f)
 
@@ -135,22 +157,30 @@ func FuzzApplySnapshot(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0})
 	f.Add(snapshot)
+	for _, slot := range snapshotVectors {
+		f.Add(inflate(snapshot, slot))
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		fuzzguard.Bounded(t, data, func() { applyAndExtract(db, append([]byte{}, data...)) })
+
 		sealed := append([]byte{}, data...)
-		reseal(sealed)
-
-		fuzzguard.Bounded(t, data, func() {
-			applied, err := ApplySnapshot(db, sealed)
-			if err != nil {
-				return
-			}
-
-			ExtractVertices(applied)
-			ExtractValidators(applied)
-			ExtractTrackerEntries(applied)
-			ExtractDomains(applied)
-			ExtractRegimeState(applied)
-		})
+		if reseal(sealed) {
+			fuzzguard.Bounded(t, data, func() { applyAndExtract(db, sealed) })
+		}
 	})
+}
+
+// applyAndExtract applies a snapshot, then reads out of it what a joining node does.
+func applyAndExtract(db *storage.Storage, data []byte) {
+	applied, err := ApplySnapshot(db, data)
+	if err != nil {
+		return
+	}
+
+	ExtractVertices(applied)
+	ExtractValidators(applied)
+	ExtractTrackerEntries(applied)
+	ExtractDomains(applied)
+	ExtractRegimeState(applied)
 }

@@ -33,18 +33,20 @@ func resign(data []byte, key ed25519.PrivateKey) (ok bool) {
 	}()
 
 	tx := types.GetRootAsTransaction(data, 0)
-	copy(tx.SenderBytes(), key.Public().(ed25519.PublicKey))
+	sender, hashField, signature := tx.SenderBytes(), tx.HashBytes(), tx.SignatureBytes()
+	copy(sender, key.Public().(ed25519.PublicKey))
 
 	hash := blake3.Sum256(rebuildUnsignedTx(tx))
-	copy(tx.HashBytes(), hash[:])
-	copy(tx.SignatureBytes(), ed25519.Sign(key, hash[:]))
+	copy(hashField, hash[:])
+	copy(signature, ed25519.Sign(key, hash[:]))
 
 	return true
 }
 
 // FuzzValidateTx checks a client's raw transaction. Ingress recovers from a
 // malformed buffer, so what matters is what it lets through: an accepted
-// transaction must survive being wrapped and read again, outside any recover.
+// transaction must survive being wrapped and read again, outside any recover. Each
+// input is tried as it is, then signed.
 func FuzzValidateTx(f *testing.F) {
 	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	pub := key.Public().(ed25519.PublicKey)
@@ -58,16 +60,22 @@ func FuzzValidateTx(f *testing.F) {
 	f.Add(fuzzTx(pub, "", nil, nil, nil, refs, []genesis.DeclaredOp{op}))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		fuzzguard.Bounded(t, data, func() { admit(data) })
+
 		signed := append([]byte{}, data...)
-		resign(signed, key)
-
-		fuzzguard.Bounded(t, data, func() {
-			if ValidateTx(signed) != nil {
-				return
-			}
-
-			atx := types.GetRootAsAttestedTransaction(genesis.WrapInATX(signed), 0)
-			rebuildUnsignedTx(atx.Transaction(nil))
-		})
+		if resign(signed, key) {
+			fuzzguard.Bounded(t, data, func() { admit(signed) })
+		}
 	})
+}
+
+// admit validates a raw transaction, then reads an accepted one the way the node does
+// once it is wrapped.
+func admit(data []byte) {
+	if ValidateTx(data) != nil {
+		return
+	}
+
+	atx := types.GetRootAsAttestedTransaction(genesis.WrapInATX(data), 0)
+	rebuildUnsignedTx(atx.Transaction(nil))
 }
