@@ -15,13 +15,12 @@
 - A commit takes at most 5% longer with 64 readers, one of them stuck, than with none.
 - Window: 10,000 rounds and 64 MB, the byte limit first. Submissions: 50,000. Announcement buffer: 8 MB.
 - Curve: 30 points of 30 seconds. Rates over the last 10 seconds of network time. Median time to final over the last 100 rounds.
-- Maximums per answer: `ListNodes` 256, `ListRounds` 64, `ListTransactions` 100, `GetOutcomes` 100. Snapshot: 40 rounds, 20 transactions. Announcement: every 100 ms, 20 transactions described.
+- Maximums per answer: `ListNodes` 256, `ListRounds` 64, `ListTransactions` 100. Snapshot: 40 rounds, 20 transactions. Announcement: every 100 ms, 20 transactions described.
 - Feed: 8 per IP, 64 per node by default, 1 MB not acknowledged, 5 minutes without an acknowledgement, 10 seconds for a blocked write.
-- Holders: an outcome is retained once `n - QuorumSize(n) + 1` agree, never fewer than 2 when `n >= 2`. Others are asked after 2 seconds. At most 2 messages per second and per holder, 100 hashes each. An unknown outcome is asked again after 10 seconds.
 - The window is a leaf: under its lock it calls nothing outside its package.
 - No event and no attribute is renamed or removed. `tx.committed` gains `scope`.
 - Every commit builds: `go build ./...` passes at the end of each task.
-- No answer says "succeeded" for a transaction this node neither executed nor obtained from enough holders.
+- No answer says "succeeded" for a transaction this node did not execute. It asks nobody.
 - Every number read from a message is bounded before it is used to reserve memory or to index.
 - Tests run through the wrapper the dispatch names, in the foreground, with a `-timeout`. Scenarios are run by the orchestrator, never by a batch.
 - Commits follow the repository convention, without a footer. No `amend`, no `rebase`, no `checkout`.
@@ -31,8 +30,8 @@
 1. **A node that has just restarted.** Its window starts at the first round it decides, and the rates, medians and arrival times it does not have are absent. Never zero, never a guess. (Tasks 1 and 2)
 2. **A network that resumes after a long stop.** Rates and curve show a gap, not a burst and not a division by a tiny interval. (Task 2)
 3. **A forged copy that carries the hash of someone's pending or applied transaction.** It never changes what the page says of the genuine one. (Tasks 3 and 6)
-4. **A holder asked before it has decided the round.** Its "unknown" means not yet: it is asked again, and the page still shows the outcome. (Tasks 15 and 16)
-5. **A call that names its objects only by domain name.** No node executes it: its outcome is not known, never a success. (Tasks 6 and 16)
+4. **One failed call, asked to a holder and to a node that is not one.** The first shows the failure. The second says it does not know, never a success, on the page, in the list and in the feed. (Tasks 6, 12 and 19)
+5. **A call that names its objects only by domain name.** No node executes it: its outcome is not known, never a success. (Tasks 6 and 12)
 
 ## Batches and what they wait for
 
@@ -41,8 +40,8 @@
 | 1 `review` | `internal/recent` | nothing | opus, for task 4 |
 | 2 `review` | Commit path and wiring | #16, #40 | opus |
 | 3 | Requests, Go client, `bpctl` | batch 2 | opus, for task 12 |
-| 4 | Outcomes asked to holders | batch 3 | opus |
-| 5 | Feed | batch 4, #55 and the response budget that follows it | opus |
+| 4 | Dropped: nobody asks holders for outcomes, #95 will teach them to every node | | |
+| 5 | Feed | batch 3, #55 and the response budget that follows it | opus |
 | 6 | Scenarios and documents | batch 5 | sonnet |
 
 Before batches 2 and 5 the orchestrator merges `origin/main` into the branch, and rereads the line references below.
@@ -391,6 +390,19 @@ func TestBuffer_StaysWithinItsBytes(t *testing.T)
 
 It changes what every node announces about every transaction, and all later batches trust it.
 
+### Task 5b: What served the questions to holders goes away
+
+**Files:** Modify `internal/consensus/decided.go`, `internal/recent/outcomes.go`, `internal/recent/transactions.go`, `internal/recent/window.go` (comment of `Config.Encode`), and their tests, the model included
+
+Batch 1 was written before that decision. Nobody asks holders, so what only served it is dead code.
+
+- `DecidedTx.AskObject` and `AskReplication`, `Window.Asking`, `Tx.Learned` and the time of the last question go away.
+- `Doubt` keeps three values: `DoubtNone`, `DoubtElsewhere` (only the holders ran it, and this node is not one of them) and `DoubtForgotten`. An unknown outcome with `ScopeHolders` is filed with `DoubtElsewhere`.
+- `Learn(hash consensus.Hash, outcome consensus.Outcome)` stays, for #95, which files a settled outcome through it. It applies once, to an unknown outcome with `ScopeHolders`, and announces it.
+
+- [ ] **Step 1:** Adapt the tests, see them fail to build, then change the code. Run `go build ./... && go vet ./...` and `go test ./internal/recent/ ./internal/consensus/ -race -count=1 -timeout 20m`. Expected: PASS.
+- [ ] **Step 2:** Commit "Nobody asks holders for outcomes".
+
 ### Task 6: One message per decided round, and the common rule
 
 **Files:**
@@ -402,7 +414,7 @@ It changes what every node announces about every transaction, and all later batc
 
 ```go
 func (d *DAG) Decided() <-chan *DecidedRound           // replaces Committed
-func (d *DAG) scopeOf(atx *types.AttestedTransaction, tx *types.Transaction) (scope Scope, ask Hash, replication uint16)
+func (d *DAG) scopeOf(atx *types.AttestedTransaction, tx *types.Transaction) Scope
 func (d *DAG) decide(c *carried, outcome Outcome, reason FailReason, eventReason string, fee uint64)
 func (d *DAG) refuseCopy(c *carried, reason FailReason, eventReason string)
 type carried struct { atx *types.AttestedTransaction; tx *types.Transaction; hash, vertex Hash; vertexRound, commitRound uint64; index uint32 }
@@ -411,7 +423,7 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, scope 
 
 **Decisions:**
 
-- `scopeOf` is `ScopeAll` when the transaction carries declared operations, creates an object, has no mutable reference, or has a mutable reference by identifier whose replication is 0. Otherwise `ScopeHolders`, with the mutable object of highest replication (lowest identifier on a tie). Replication comes from `buildReplicationMap`, the source `shouldExecute` reads. `shouldExecute` calls `scopeOf`, so the two cannot diverge. References by domain name name no object to ask.
+- `scopeOf` is `ScopeAll` when the transaction carries declared operations, creates an object, has no mutable reference, or has a mutable reference by identifier whose replication is 0. Otherwise `ScopeHolders`. Replication comes from `buildReplicationMap`, the source `shouldExecute` reads. `shouldExecute` calls `scopeOf`, so the two cannot diverge.
 - `executedByAll` answers another question (whether a pod may delete) and does not change.
 - Every exit of `executeTx` calls `decide` or `refuseCopy`, which file the record **and** emit `tx.committed`. No exit calls `events.TxCommitted` directly.
 
@@ -445,8 +457,8 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, scope 
 
 ```go
 func TestOpDetail(t *testing.T) // each kind; a name of 253 bytes: 64 bytes, and its length says 253
-func TestScopeOf(t *testing.T) // table: operations; creation; no mutable; one singleton; singleton + replicated; replicated only (10 and 50: asks the 50); domain name only (ScopeHolders, replication 0)
-func TestDecide_HolderAndOtherNodeAgreeOnTheScope(t *testing.T)     // two rigs, holds true and false: Outcome Succeeded and Unknown, same Scope and AskObject
+func TestScopeOf(t *testing.T) // table: operations; creation; no mutable; one singleton; singleton + replicated; replicated only; domain name only (ScopeHolders)
+func TestDecide_HolderAndOtherNodeAgreeOnTheScope(t *testing.T)     // two rigs, holds true and false: Outcome Succeeded and Unknown, same Scope
 func TestDecide_AFailedPodIsNotKnownElsewhere(t *testing.T)         // holds: Failed/FailRevert; the other: Unknown, never Succeeded
 func TestDecide_ACopyIsRefusedWithoutADecision(t *testing.T)        // forged signature, bad proof, expired, too far: Refused has one entry, Txs none
 func TestDecide_AnExpiredCopyAfterASuccess(t *testing.T)
@@ -606,12 +618,12 @@ func TestRecentQueries_FullListsFitTheirSize(t *testing.T)          // 64 rounds
 
 **Decisions:**
 
-- `StatusResponse` holds section 8 of the spec: signing round (`dag.Round()`), last decided, oldest, window start, clock, epoch and its length, rates, median, objects, supply, registered, committee, curve, system pod, peers, strict regime.
-- The round an answer was read at is `Status().Round` of the window, taken before any lookup, never `dag.Published()`: that one moves before the round is filed, and an answer would claim a round it has not read. The same goes for `GetOutcomes`.
+- `StatusResponse` holds section 8 of the spec: signing round (`dag.Round()`), last decided, oldest, window start, clock, epoch and its length, rates, median, objects, supply, registered, committee, curve, system pod, peers, strict regime, and `NodeClock`, the clock of this node in milliseconds, read while the answer is built. Its comment says that it is neither the time of the network nor the time of a round.
+- The round an answer was read at is `Status().Round` of the window, taken before any lookup, never `dag.Published()`: that one moves before the round is filed, and an answer would claim a round it has not read.
 - `ListNodes` is sorted by key and starts after the given one. Weight and membership of the committee come from the frozen set of the current epoch, stakes from the live one, presence from the window. "Rounds decided" is counted from `Presence.First`.
 - A limit of 0 or above the maximum means the maximum.
 
-- [ ] **Step 1:** Tests: each limit and each continuation, an empty window, a node in the middle of a catch-up, a validator jailed, on its way out, and registered but not yet in the committee.
+- [ ] **Step 1:** Tests: each limit and each continuation, an empty window, a node in the middle of a catch-up, a validator jailed, on its way out, and registered but not yet in the committee; no round for an hour: `NodeClock` goes on, the last arrival stays.
 - [ ] **Step 2:** Run `go test ./cmd/node/ -run TestRecentHandlers -count=1 -timeout 5m`, FAIL. **Step 3:** Implement. **Step 4:** Same command, PASS.
 - [ ] **Step 5:** Commit "Status, nodes, rounds and transactions over QUIC".
 
@@ -631,7 +643,7 @@ func (d *DAG) IsTracked(id Hash) bool             // object known, read from com
 
 **Decisions:**
 
-- States: unknown, pending (with the reason of a refused copy), decided. A decided one carries outcome, reason, source and doubt. The source is "holders", with their keys, only when its scope is `ScopeHolders`; a holder that executed it itself names itself alone. Otherwise it is "every node", a refusal included.
+- States: unknown, pending (with the reason of a refused copy), decided. A decided one carries outcome, reason, scope and doubt. The scope of a refusal is "every node".
 - The signed transaction is rebuilt from its vertex by `genesis.RebuildTxInBuilder`: inside a vertex it is a table reached through offsets, not a slice to cut out. Its hash and signature cover the canonical body, which the rebuild keeps. If the vertex is gone, the answer goes without it.
 - For each replicated object: epoch of the attestation and keys of the holders that signed, from the bitmap and `HoldersAt(epoch)`, computed through the node's one holder function (`holdersOf`, split so that it takes the set). An epoch the window no longer has: the keys are left out, not guessed.
 - The executed set is filed by last epoch, then hash. Looking one up by hash alone tries each epoch from the previous one to `MaxTxLifetime` ahead. **One such search runs at a time per node**, and a request that waits more than 500 ms gets an error, not "unknown". It reads complete rounds, through `Storage`. A hash found there and not in the window: decided, `DoubtForgotten`.
@@ -681,58 +693,9 @@ func (c *Client) Identify(id [32]byte) (Identity, error)
 
 ---
 
-## Batch 4: outcomes asked to the holders (opus)
+## Batch 4: dropped
 
-### Task 15: When an outcome is retained
-
-**Files:** Create `cmd/node/tally.go`, test `cmd/node/tally_test.go`
-
-**Interfaces:**
-
-```go
-func outcomeThreshold(holders int) int // max(n - attest.QuorumSize(n) + 1, 2), or n when n < 2
-type tally struct { … }
-func (t *tally) add(holder consensus.Hash, outcome consensus.Outcome)
-func (t *tally) verdict() (outcome consensus.Outcome, doubt recent.Doubt, holders []consensus.Hash, settled bool)
-```
-
-**Decisions:** a holder counts once, its first answer. "Unknown" counts as no answer, once the holder has decided the round (task 16). When all have answered or been given up: `DoubtDisagree` if two different outcomes were given, otherwise `DoubtTooFew`.
-
-- [ ] **Step 1:** Table test: thresholds 1, 2, 2, 4, 17 for 1, 2, 3, 10, 50 holders; liars one fewer than the threshold never win; as many as the threshold do, which is the documented limit; disagreement; silence; the same holder twice.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5:** Commit "Outcome retained from several holders".
-
-### Task 16: Asking
-
-**Files:** Create `cmd/node/outcomes.go`, test `cmd/node/outcomes_test.go`; modify `internal/network/recentqueries.go` (`GetOutcomes` and its answer)
-
-**Interfaces:**
-
-```go
-func newOutcomeAsker(w *recent.Window, holders func(set *consensus.ValidatorSet, id [32]byte, replication int) []consensus.Hash, send func(ctx context.Context, holder consensus.Hash, request []byte) ([]byte, error)) *outcomeAsker
-func (a *outcomeAsker) Want(txs []*recent.Tx)                                   // never waits
-func (a *outcomeAsker) Wait(ctx context.Context, hash consensus.Hash)           // until learned, given up, or ctx ends
-func (a *outcomeAsker) Close()
-```
-
-**Decisions:**
-
-- Holders are those of `AskObject` in `HoldersAt(epoch of the round that decided)`. The first `threshold` are asked, starting at a random one so that readers do not all load the same holder, and the others after 2 seconds or at the first disagreement.
-- One queue per holder: at most 100 hashes a message, a message every 500 ms. At most 10,000 questions in progress: past that `Want` drops, and the page says too few answered.
-- Nodes decide the same round at different moments, and the feed asks right after its own decision. An answer read at a round below the one that decided the transaction means "not yet": the holder is asked again with its next message, and keeps its turn to answer. A question ends 4 seconds after it was first asked.
-- `send` goes through `peer.Request` of the mesh. A holder that is not a peer counts as silent.
-- `GetOutcomes` answers from the window only what this node executed itself: a learned outcome is given as unknown. It asks nobody.
-
-- [ ] **Step 1:** Tests, with a fake `send`: 250 hashes to one holder go out as 3 messages over 1 s; a holder that never answers; one that lies; all silent; the same transaction wanted 100 times costs one question; a second `Want` within 10 s asks nothing; a learned outcome is not passed on by `GetOutcomes`; a transaction with nobody to ask; holders that are one round late at the first question and give the outcome at the second; holders that stay late, which ends as too few answers; `Close` while questions are in progress. Run with `-race`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5:** Commit "Outcomes asked to the holders".
-
-### Task 17: Integration, pages and lists
-
-**Files:** Modify `cmd/node/recenthandlers.go`, `cmd/node/transactionpage.go`, `cmd/node/node.go`, `cmd/node/recent.go`
-
-- [ ] **Step 1:** Lists call `Want` on the unknown outcomes they return. The page of a transaction calls `Want` then `Wait` for at most 4 seconds. The asker closes with the node.
-- [ ] **Step 2:** `TestOutcomes_BetweenRealNodes`: five nodes over the mesh, an object held by three, a pod call that fails. A node that is not a holder shows "failed" with two holders or more; with the three holders closed, it says too few answered, in under 5 seconds.
-- [ ] **Step 3:** Run `go test ./cmd/node/ ./internal/network/ ./internal/recent/ -race -count=1 -timeout 20m`, PASS.
-- [ ] **Step 4:** Commit "Pages and lists show outcomes learned from holders".
+It had each node ask the holders of an object for the outcomes it did not know (tasks 15 to 17). #95 teaches every outcome to every node, so this would have been thrown away. The other tasks keep their numbers.
 
 ---
 
@@ -784,13 +747,13 @@ func (p *Pace) Silent(now time.Time) bool                   // something sent, n
 **Decisions:**
 
 - `internal/network` does not import `internal/recent`: the messages have their own structs. `internal/feed` imports both and converts, so that the node and the benchmark of task 21 use the same encoder.
-- One goroutine flushes the window every 100 ms, whether or not someone reads, and calls `Want` on the announced transactions only when there is at least one reader. It learns them from its own wrapper around `Encode`, which sees every announcement, the ones closed by `Snapshot` included. Opening or resuming a stream calls `Want` on what it replays.
-- An unknown outcome with `ScopeHolders` and no doubt is written as "being asked": the question leaves with the announcement.
+- One goroutine flushes the window every 100 ms, whether or not someone reads.
+- The snapshot carries `Status`, so `NodeClock` too, read while it is encoded.
 - Per reader: wait for `Changed`, an acknowledgement or a timer; send what `After` gives; when it refuses, send a snapshot, at most one per second.
 - Opening: series and last number. Another series, 0 or a number out of the buffer gives a snapshot.
 - The snapshot carries the nodes as `ListNodes` gives them, 1,000 at most.
 
-- [ ] **Step 1:** Tests: `Pace` alone with a fake clock; resuming at the first and last number of the buffer and just before; another series; a reader that never acknowledges stops receiving at 1 MB, then is closed at 5 minutes; one that acknowledges again after leaving the buffer gets a snapshot; an acknowledgement never sent closes the stream; nobody reads, nobody is asked.
+- [ ] **Step 1:** Tests: `Pace` alone with a fake clock; resuming at the first and last number of the buffer and just before; another series; a reader that never acknowledges stops receiving at 1 MB, then is closed at 5 minutes; one that acknowledges again after leaving the buffer gets a snapshot; an acknowledgement never sent closes the stream.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** Run `go test ./cmd/node/ ./internal/feed/ ./internal/network/ -race -count=1 -timeout 15m`, PASS. **Step 5:** Commit "Live feed".
 
 ### Task 20: Subscribing
@@ -828,7 +791,7 @@ func (c *Client) Subscribe(ctx context.Context, handle func(Update) error) error
 
 - [ ] **Step 1:** Ten nodes, an object held by three. A client follows node 0 through 20 payments, 5 object writes and a refused transaction. What it saw equals the `tx.committed` events of that node, without `duplicate`: no gap, nothing twice.
 - [ ] **Step 2:** Cut the connection for 5 seconds under load: same check. Restart the node: new series, a snapshot, and a window that says where it starts.
-- [ ] **Step 3:** A pod call that fails on the replicated object: a node that is not a holder shows the failure on the page, in the list and in the feed. Then the case where nobody can say. In this order, because a call needs the signatures of the holders: collect the proofs of a second call while they run, stop the three of them, which leaves 70% of the votes, then submit it before the epoch of its proofs is too old. The page says "not known, too few answered".
+- [ ] **Step 3:** A pod call that fails on the replicated object: a holder shows the failure on the page, in the list and in the feed. A node that is not one says "not known, only the holders ran it" in the same three places. Then stop four nodes of the ten, so that no round is decided any more: on a node still up, `NodeClock` goes on and the last arrival stays.
 - [ ] **Step 4:** `go vet ./test/scenarios/`, then commit. The orchestrator runs it.
 
 ### Task 23: `TestScenarioCLI`
@@ -855,8 +818,8 @@ func (c *Client) Subscribe(ctx context.Context, handle func(Update) error) error
 |---|---|
 | 4, finality | 2 |
 | 5, window | 1, 2, 3, 5, 9 |
-| 6, outcome, holders, after the window | 3, 6, 12, 15, 16, 17 |
-| 7, requests | 10 to 14, 16 |
+| 6, outcome, after the window | 3, 5b, 6, 12 |
+| 7, requests | 10 to 14 |
 | 8, status | 2, 7, 11 |
 | 9, feed | 4, 18, 19, 20 |
 | 10, events | 6 |
