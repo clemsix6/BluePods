@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"BluePods/internal/types"
@@ -245,4 +247,70 @@ func (f attachedFixture) describe(t *testing.T, rig *commitRig, verdict Committe
 		verdict.Success, verdict.Reason, len(tracker.Export()),
 		tracker.getVersion(f.target), tracker.getVersion(f.coin), tracker.getVersion(single),
 		rigBalance(t, rig, f.coin), rigBalance(t, rig, f.gas), rig.pooled, content)
+}
+
+// TestAttachedObjects_LeftOutOfAnyCall names a replicated object without attaching
+// it, in every kind of call and at every position. Only its holders could hand it to
+// the pod: merging [coin, other coin, object] would fail there and move the money
+// everywhere else. Every node must refuse the wrapper and write nothing at all.
+func TestAttachedObjects_LeftOutOfAnyCall(t *testing.T) {
+	key, owner := newAccount(t)
+	f := newAttachedFixture(owner)
+
+	second := Hash{0xA6}
+	coins := append(refAt(f.coin, 1), refAt(second, 1)...)
+	object := refAt(f.target, 1)
+	amount := binary.LittleEndian.AppendUint64(nil, 5000)
+	overwrite := func(id Hash) []byte { return append(bytes.Clone(id[:]), borshBytes("after")...) }
+
+	for name, tx := range map[string]rigTx{
+		"merge, object last":           {fn: "merge", mutable: slices.Concat(coins, object)},
+		"merge, object first":          {fn: "merge", mutable: slices.Concat(object, coins)},
+		"merge into a coin":            {fn: "merge", mutable: slices.Concat(coins[:1], object)},
+		"merge, object only read":      {fn: "merge", mutable: coins, read: object},
+		"overwrite the object":         {fn: "set_object", args: overwrite(f.target), mutable: object},
+		"overwrite a coin beside it":   {fn: "set_object", args: overwrite(f.coin), mutable: slices.Concat(object, coins[:1])},
+		"split, object first":          {fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, mutable: slices.Concat(object, coins[:1])},
+		"split, object last":           {fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, mutable: slices.Concat(coins[:1], object)},
+		"bond":                         {fn: "bond", args: amount, mutable: slices.Concat(coins[:1], object)},
+		"delegate":                     {fn: "delegate", args: slices.Concat(owner[:], amount), mutable: slices.Concat(coins[:1], object)},
+		"function that does not exist": {fn: "nothing", mutable: slices.Concat(coins[:1], object)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, holds := range []bool{true, false} {
+				rig := f.rig(t, holds)
+				rig.fund(second, owner, 500_000)
+
+				tx.key, tx.gasCoin = key, f.gas[:]
+				before := rig.stored(t)
+
+				if verdict := rig.commit(t, rig.sign(tx)); verdict.Success || verdict.Reason != FailAuth {
+					t.Errorf("holder=%v: want the wrapper refused, got %+v", holds, verdict)
+				}
+				if !maps.Equal(rig.stored(t), before) {
+					t.Errorf("holder=%v: a refused wrapper changed the stored state", holds)
+				}
+				f.requireUntouched(t, rig, holds)
+			}
+		})
+	}
+}
+
+// stored copies everything the node has written.
+func (r *commitRig) stored(t *testing.T) map[string]string {
+	t.Helper()
+
+	entries := make(map[string]string)
+	err := r.dag.tracker.db.IteratePrefix(nil, func(key, value []byte) error {
+		entries[string(key)] = string(value)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the store: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("the store reads empty, the comparison would prove nothing")
+	}
+
+	return entries
 }

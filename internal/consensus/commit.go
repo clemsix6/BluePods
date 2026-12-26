@@ -867,11 +867,12 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // the object the pod creates. When the transaction is refused or its execution
 // fails no object is created, so nothing locks the withheld storage: pooling it
 // like the consumed portion keeps the full debited fee accounted, so the supply
-// identity does not leak the storage component in the deflationary direction. The
-// verdict is network-uniform: a created-object transaction's declared replication forces
-// every validator to execute it, and its pod input is the attested transaction
-// plus the singleton gas coin every node debited identically, so the pod's
-// success or failure is the same on every node.
+// identity does not leak the storage component in the deflationary direction.
+//
+// The verdict must be the same on every node. A transaction that creates objects is
+// executed by all of them, on singletons they all hold and on the attached copies of
+// everything else: checkAttachedObjects refuses one that names a replicated object
+// without attaching it, which its holders alone could hand to the pod.
 func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 	split.Total = safeAdd(split.Total, storage)
 	split.Epoch = safeAdd(split.Epoch, storage)
