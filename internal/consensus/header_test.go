@@ -76,7 +76,7 @@ func TestVertexBodyHash_Golden(t *testing.T) {
 	validators, _ := newTestValidatorSet(1)
 	vertex := types.GetRootAsVertex(buildFullVertex(t, validators[0]), 0)
 
-	const wantBody = "2f647d359e110081d8794344e2bc4a681e4e3c93bb66b3dc402b0026a359681a"
+	const wantBody = "d3854d4bcd2a5e0d91892a83bac3c0f149b67a152e66bd10c63e144fe41638df"
 
 	if got := hex.EncodeToString(bodyHashBytes(vertex)); got != wantBody {
 		t.Fatalf("body hash = %s, want %s", got, wantBody)

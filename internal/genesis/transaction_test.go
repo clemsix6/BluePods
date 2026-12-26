@@ -91,7 +91,7 @@ func TestUnsignedBodyBindsSponsorship(t *testing.T) {
 	legacy := BuildUnsignedTxBytesWithRefs(pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil)
 	empty := BuildUnsignedTxBytesSponsored(pub, pod, "transfer", args, nil, 1000, gasCoin[:], nil, nil, Terms{}, nil, nil)
 
-	// An empty Sponsorship must reproduce the legacy (self-paid) bytes exactly.
+	// Empty terms must reproduce the legacy (self-paid) bytes exactly.
 	if !bytes.Equal(legacy, empty) {
 		t.Error("empty sponsorship body differs from the legacy self-paid body")
 	}

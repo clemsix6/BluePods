@@ -1,14 +1,15 @@
 package state
 
 import (
-	"bytes"
 	"encoding/binary"
 	"os"
+	"reflect"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/zeebo/blake3"
 
+	"BluePods/internal/genesis"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
 )
@@ -546,30 +547,32 @@ func TestTxLocksDepositsFollowsGasCoin(t *testing.T) {
 
 // --- applyUpdatedObjects ---
 
-// TestApplyUpdatedObjects verifies version increment on updated objects.
+// TestApplyUpdatedObjects verifies an update stores the pod's content one version
+// up and leaves every other field as it was, including those the pod dropped.
 func TestApplyUpdatedObjects(t *testing.T) {
 	db := newTestStorage(t)
 	s := New(db, nil)
 
-	objID := Hash{0x60}
+	objID, parent := Hash{0x60}, Hash{0x62}
+	before := types.ObjectT{
+		Id: objID[:], Version: 3, Owner: parent[:], Replication: 10, Content: []byte("old content"),
+		Fees: 1025, ParentKind: parentKindObject, Kind: types.ObjectKindObject,
+	}
+	input := types.GetRootAsObject(before.Encode(), 0)
 	output := buildPodOutputWithUpdated(objID, 3, []byte("new content"))
 
-	s.applyUpdatedObjects(output, Hash{0x61})
+	s.applyUpdatedObjects(output, Hash{0x61}, []*types.Object{input})
 
 	stored := s.GetObject(objID)
 	if stored == nil {
 		t.Fatal("updated object should be stored")
 	}
 
-	obj := types.GetRootAsObject(stored, 0)
+	want := before
+	want.Version, want.Content = 4, []byte("new content")
 
-	// Version should be incremented by 1 (3 → 4)
-	if obj.Version() != 4 {
-		t.Errorf("expected version 4, got %d", obj.Version())
-	}
-
-	if !bytes.Equal(obj.ContentBytes(), []byte("new content")) {
-		t.Errorf("content mismatch: got %s", obj.ContentBytes())
+	if got := types.GetRootAsObject(stored, 0).UnPack(); !reflect.DeepEqual(*got, want) {
+		t.Errorf("stored object = %+v, want %+v", *got, want)
 	}
 }
 
@@ -629,41 +632,6 @@ func TestExtractObjectID(t *testing.T) {
 	extracted := extractObjectID(data)
 	if extracted != id {
 		t.Errorf("expected %x, got %x", id, extracted)
-	}
-}
-
-// --- rebuildObjectIncrementVersion ---
-
-// TestRebuildObjectIncrementVersion verifies the rebuild preserves all fields.
-func TestRebuildObjectIncrementVersion(t *testing.T) {
-	id := Hash{0x90}
-	owner := Hash{0xA0}
-	content := []byte("rebuild test")
-
-	original := buildTestObjectFull(id, 5, owner, 15, content)
-	obj := types.GetRootAsObject(original, 0)
-
-	rebuilt := rebuildObjectIncrementVersion(obj)
-	result := types.GetRootAsObject(rebuilt, 0)
-
-	// Version should be 6
-	if result.Version() != 6 {
-		t.Errorf("expected version 6, got %d", result.Version())
-	}
-
-	// Other fields preserved
-	var resultID Hash
-	copy(resultID[:], result.IdBytes())
-	if resultID != id {
-		t.Error("ID not preserved")
-	}
-
-	if result.Replication() != 15 {
-		t.Errorf("expected replication 15, got %d", result.Replication())
-	}
-
-	if !bytes.Equal(result.ContentBytes(), content) {
-		t.Error("content not preserved")
 	}
 }
 
@@ -854,7 +822,7 @@ func TestValidateOutput_MaxCreateObjectsExact(t *testing.T) {
 	s := New(db, nil)
 
 	tx := buildTxWithLimits(2)
-	output := buildPodOutputWithDomainsRaw(2, 10, nil)
+	output := buildPodOutputWithDomainsRaw(2, 0, nil)
 	out := types.GetRootAsPodExecuteOutput(output, 0)
 
 	if err := s.validateOutput(out, tx, Hash{}, nil); err != nil {
@@ -905,7 +873,7 @@ func TestProcessOutput_RollbackOnLimitExceeded(t *testing.T) {
 	txHash := Hash{0xDE, 0xAD}
 
 	// 2 created objects but max=1 → should fail
-	output := buildPodOutputWithDomainsRaw(2, 10, nil)
+	output := buildPodOutputWithDomainsRaw(2, 0, nil)
 
 	err := s.processOutput(output, txHash, tx, nil)
 	if err == nil {
@@ -1194,24 +1162,14 @@ func buildPodOutputWithDomainsRaw(createdCount int, replication uint16, domains 
 }
 
 // buildTxWithDeleted builds a transaction whose sender declares the deletion of
-// the given raw deleted_objects bytes (concatenated 32-byte IDs). Physical
-// content removal reads its declared deletion set from here.
+// the given concatenated object IDs, each referenced mutably as a deletion must be.
 func buildTxWithDeleted(sender Hash, deleted []byte) *types.Transaction {
-	builder := flatbuffers.NewBuilder(256)
+	var refs []genesis.ObjectRefData
+	for i := 0; i+32 <= len(deleted); i += 32 {
+		refs = append(refs, genesis.ObjectRefData{ID: Hash(deleted[i : i+32]), Version: 1})
+	}
 
-	senderVec := builder.CreateByteVector(sender[:])
-	podVec := builder.CreateByteVector(make([]byte, 32))
-	funcName := builder.CreateString("test")
-	deletedVec := builder.CreateByteVector(deleted)
+	body := genesis.BuildUnsignedTxBytesSponsored(sender[:], Hash{}, "test", nil, nil, 0, nil, refs, nil, genesis.Terms{}, deleted, nil)
 
-	types.TransactionStart(builder)
-	types.TransactionAddSender(builder, senderVec)
-	types.TransactionAddPod(builder, podVec)
-	types.TransactionAddFunctionName(builder, funcName)
-	types.TransactionAddDeletedObjects(builder, deletedVec)
-	txOffset := types.TransactionEnd(builder)
-
-	builder.Finish(txOffset)
-
-	return types.GetRootAsTransaction(builder.FinishedBytes(), 0)
+	return types.GetRootAsTransaction(body, 0)
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"sync"
 	"testing"
+	"time"
 
 	"BluePods/internal/genesis"
 	"BluePods/internal/network"
@@ -15,8 +16,9 @@ import (
 // recordingNode is a node that announces an epoch of its choice and keeps every
 // transaction it is handed.
 type recordingNode struct {
-	mu   sync.Mutex // mu guards kept
-	kept [][]byte   // kept are the submitted transactions, in order
+	mu    sync.Mutex // mu guards the other fields
+	kept  [][]byte   // kept are the submitted transactions, in order
+	asked int        // asked counts the status requests
 }
 
 // newRecordingNode starts a node announcing the given epoch, and a client talking to it.
@@ -56,6 +58,10 @@ func (n *recordingNode) answer(epoch uint64, data []byte) ([]byte, error) {
 
 	switch tag {
 	case network.MsgTagStatus:
+		n.mu.Lock()
+		n.asked++
+		n.mu.Unlock()
+
 		return network.EncodeStatusResp(&network.StatusResponse{Epoch: epoch}), nil
 	case network.MsgTagGetValidators:
 		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{Epoch: epoch}), nil
@@ -136,5 +142,31 @@ func TestSubmitSponsored_KeepsWhatTheSenderSigned(t *testing.T) {
 
 	if bytes.Equal(node.received(t, 0).HashBytes(), node.received(t, 1).HashBytes()) {
 		t.Error("two identical operations make one transaction: the second would be skipped")
+	}
+}
+
+// TestSubmit_ABurstDoesNotAskForTheEpochEachTime signs transactions back to back. A node
+// serves an address a limited number of requests, and drops the others without a word: a
+// client that spent one on the epoch for each transaction would halve what it can send.
+func TestSubmit_ABurstDoesNotAskForTheEpochEachTime(t *testing.T) {
+	const burst = 40
+
+	node, cli := newRecordingNode(t, 3)
+	wallet := NewWallet()
+
+	start := time.Now()
+	for i := range burst {
+		if _, err := wallet.DomainDelete(cli, "shop", [32]byte{0xEE}); err != nil {
+			t.Fatalf("submit %d of %d: %v", i+1, burst, err)
+		}
+	}
+	elapsed := time.Since(start)
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	// One request opens the client, and one more starts each period.
+	if allowed := 2 + int(elapsed/epochFreshness); node.asked > allowed {
+		t.Errorf("%d status requests for %d transactions in %v, want at most %d", node.asked, burst, elapsed, allowed)
 	}
 }

@@ -6,12 +6,19 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"sync"
+	"time"
 
 	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 	"BluePods/pkg/daemon"
 )
+
+// epochFreshness is how long a client relies on the epoch a node gave it. A node serves
+// an address only so many requests, and asking before each transaction would use them up.
+// A lifetime spans several epochs, so signing with one that has just ended costs nothing.
+const epochFreshness = time.Second
 
 // Client connects to a BluePods node over QUIC. It submits singleton-only
 // transactions raw and routes transactions that touch replicated objects through
@@ -21,6 +28,10 @@ type Client struct {
 	systemPod [32]byte       // systemPod is the system pod ID
 	transport *QUICTransport // transport is the SDK's QUIC request transport
 	daemon    *daemon.Daemon // daemon collects attestations for replicated objects
+
+	epochMu sync.Mutex // epochMu guards epoch and epochAt
+	epoch   uint64     // epoch is the last one the node announced
+	epochAt time.Time  // epochAt is when the node announced it, zero before the first time
 }
 
 // Wallet holds a keypair and tracks owned coins.
@@ -51,6 +62,10 @@ type ObjectInfo struct {
 	Owner       [32]byte // Owner is the owner's public key
 	Replication uint16   // Replication is the replication factor
 	Content     []byte   // Content is the raw content bytes
+
+	// Kind is what the object is: an application's own data, a coin, or a stake
+	// position. The content alone never tells.
+	Kind types.ObjectKind
 }
 
 // ValidatorInfo holds validator network information.
@@ -258,6 +273,7 @@ func parseObject(data []byte) *ObjectInfo {
 	info := &ObjectInfo{
 		Version:     obj.Version(),
 		Replication: obj.Replication(),
+		Kind:        obj.Kind(),
 	}
 	copy(info.ID[:], obj.IdBytes())
 	copy(info.Owner[:], obj.OwnerBytes())
@@ -298,27 +314,51 @@ func (c *Client) submitSigned(sign func(terms genesis.Terms) ([]byte, [32]byte))
 // transaction the network refuses at first and accepts once that epoch comes near: a
 // refusal for a last epoch too far ahead does not mean the transaction is dead.
 func (c *Client) newTerms() (genesis.Terms, error) {
-	status, err := c.Status()
+	epoch, err := c.currentEpoch()
 	if err != nil {
 		return genesis.Terms{}, fmt.Errorf("read the current epoch:\n%w", err)
 	}
 
-	return genesis.NewTerms(status.Epoch), nil
+	return genesis.NewTerms(epoch), nil
+}
+
+// currentEpoch returns the epoch the node announces, asking it again only once the last
+// answer is no longer fresh. Callers that arrive together wait for one request.
+func (c *Client) currentEpoch() (uint64, error) {
+	c.epochMu.Lock()
+	defer c.epochMu.Unlock()
+
+	if !c.epochAt.IsZero() && time.Since(c.epochAt) < epochFreshness {
+		return c.epoch, nil
+	}
+
+	status, err := c.Status()
+	if err != nil {
+		return 0, err
+	}
+	c.epoch, c.epochAt = status.Epoch, time.Now()
+
+	return c.epoch, nil
 }
 
 // RefreshCoin updates a coin's version and balance from the network.
-// Creates the coin entry if it doesn't exist yet.
+// Creates the coin entry if it doesn't exist yet. It refuses an object that is not
+// a coin, whatever its content looks like.
 func (w *Wallet) RefreshCoin(c *Client, coinID [32]byte) error {
 	obj, err := c.GetObject(coinID)
 	if err != nil {
 		return fmt.Errorf("refresh coin:\n%w", err)
 	}
 
-	if len(obj.Content) < 8 {
-		return fmt.Errorf("coin content too short: %d bytes", len(obj.Content))
+	if obj.Kind != types.ObjectKindCoin {
+		return fmt.Errorf("object %x is not a coin: kind %s", coinID[:8], obj.Kind)
 	}
 
-	balance := binary.LittleEndian.Uint64(obj.Content[:8])
+	if len(obj.Content) != 8 {
+		return fmt.Errorf("coin content is %d bytes, want a balance", len(obj.Content))
+	}
+
+	balance := binary.LittleEndian.Uint64(obj.Content)
 
 	w.coins[coinID] = &CoinInfo{
 		ID:      coinID,

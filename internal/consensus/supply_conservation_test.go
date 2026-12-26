@@ -25,7 +25,7 @@ func TestPartialFeeCoveragePooled(t *testing.T) {
 	params := DefaultFeeParams()
 	dag.SetFeeSystem(coinStore, &params, nil)
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoinID := Hash{0xCC}
 
 	const balance = 10 // far below the fee a singleton-creating tx incurs
@@ -65,7 +65,7 @@ func TestDeclaredOpFeesConserveSupply(t *testing.T) {
 	env := newOpsFeeEnv(t)
 	defer env.dag.Close()
 
-	sender := Hash{0x01}
+	sender := testSender
 	gasCoin := Hash{0xCC}
 	const startBalance = 1_000_000
 	env.coins.SetObject(buildTestCoinObject(gasCoin, startBalance, sender, 0))

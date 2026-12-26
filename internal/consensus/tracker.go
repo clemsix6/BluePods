@@ -302,7 +302,18 @@ func (ot *objectTracker) deleteObject(objectID Hash) {
 func (ot *objectTracker) Export() []ObjectTrackerEntry {
 	var entries []ObjectTrackerEntry
 
-	_ = ot.db.IteratePrefix(trackerKeyPrefix, func(key, value []byte) error {
+	_ = ot.each(func(entry ObjectTrackerEntry) error {
+		entries = append(entries, entry)
+		return nil
+	})
+
+	return entries
+}
+
+// each calls fn for every tracked object, in ID order. It stops at the first error
+// fn returns, and returns it.
+func (ot *objectTracker) each(fn func(entry ObjectTrackerEntry) error) error {
+	return ot.db.IteratePrefix(trackerKeyPrefix, func(key, value []byte) error {
 		if len(key) != len(trackerKeyPrefix)+32 || len(value) < 10 {
 			return nil
 		}
@@ -329,12 +340,8 @@ func (ot *objectTracker) Export() []ObjectTrackerEntry {
 			entry.ChildCount = binary.LittleEndian.Uint32(value[51:55])
 		}
 
-		entries = append(entries, entry)
-
-		return nil
+		return fn(entry)
 	})
-
-	return entries
 }
 
 // Import loads tracker entries from snapshot data, writing each entry's

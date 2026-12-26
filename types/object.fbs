@@ -3,6 +3,20 @@
 
 namespace types;
 
+// ObjectKind is what an object is. A pod developer only ever creates plain
+// objects: the other kinds stand for value, so only the protocol and the system
+// pod create them. A kind is set at creation and never changes.
+enum ObjectKind : ubyte {
+    // Object is an application's own data, and the default.
+    Object = 0,
+
+    // Coin is a balance of native tokens. A coin is always a singleton.
+    Coin = 1,
+
+    // Delegation is a stake position, written by the protocol alone.
+    Delegation = 2,
+}
+
 // Object represents a stored object in the network.
 table Object {
     // id is the unique 32-byte identifier of the object.
@@ -28,6 +42,11 @@ table Object {
     // parent object). Absent (0, KeyRoot) on objects created before this
     // field existed, so pre-existing owner bytes keep their meaning.
     parent_kind:ubyte;
+
+    // kind is what the object is, set at creation and never changed. Whoever
+    // takes a coin or a stake position reads it here, never from the shape of
+    // the content.
+    kind:ObjectKind;
 }
 
 root_type Object;
