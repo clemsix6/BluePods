@@ -490,6 +490,10 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, erro
 func (n *Node) handlePeerDisconnect(p *Peer) {
 	keyHex := hex.EncodeToString(p.publicKey)
 
+	if n.removeReplacedLink(keyHex, p) {
+		return
+	}
+
 	gone, peerCount := n.removeLink(keyHex, p)
 	if !gone {
 		return

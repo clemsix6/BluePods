@@ -340,3 +340,14 @@ func requireNodeZeroRollback(t *testing.T, n *harness.Node, anchorsByRound map[u
 		anchorsByRound[r] = anchor
 	}
 }
+
+// requireSplitEverywhere commits a transfer through cli and requires every alive
+// node to accept it. The wallet's coin is current again when it returns.
+func requireSplitEverywhere(t *testing.T, c *harness.Cluster, cli *client.Client, w *client.Wallet, coin [32]byte) {
+	t.Helper()
+
+	_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
+	requireNoErr(t, err)
+	requireVerdictAll(stepCtx(t), t, c, hash, true, "")
+	requireNoErr(t, w.RefreshCoin(cli, coin))
+}

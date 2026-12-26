@@ -411,7 +411,7 @@ If you have written Solidity or Move, the model will feel familiar: a function r
 
 Gas metering is implemented through WASM instrumentation: a separate tool (`wasm-gas`) injects calls to the `gas()` host function into the pod's bytecode before deployment. This ensures metering is transparent to the developer and cannot be bypassed.
 
-The default gas budget is 10,000,000 units per transaction. If execution exceeds this budget, it is immediately aborted and the transaction reverts. Fees are deducted regardless. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
+One unit of gas buys `instructions_per_gas` WASM instructions, and a transaction declares its budget in `max_gas`. That budget is what the sender pays for and all the pod can consume: past it, execution is immediately aborted and the transaction reverts like any other failed call. The declaration itself is bounded, by `min_gas` below and `max_gas_cap` above, for the fee-exempt validator registrations too. A transaction declaring anything else is refused before execution. Both the unit and the bounds are protocol parameters (Section 9), because every node has to stop a pod at the same instruction. Fees are deducted regardless of the outcome. Otherwise, an attacker could spam intentionally-failing transactions and consume validator resources for free.
 
 ### System pod
 
@@ -466,7 +466,7 @@ Where:
 - **Storage**: per created object, a share of the flat 4 KB rate weighted by replication, plus the flat `index_entry_fee` its hierarchy-index entry costs every node.
 - **Operations**: per declared operation. Reparent and delete pay a flat fee, since each grows or shrinks global state by a fixed amount. Register and renew pay `rental_rate × term_epochs`, the rent for the lease. Updating, transferring, and deleting a name pay a flat fee as well: the lease pays for the epochs a name is held, not for the writes made during it, and each of these rewrites a leaf that every node hashes again into the anchored root.
 
-`effective_rep(r)` equals `total_validators` for singletons (r=0) and `r` for standard objects. `replication_ratio` is the fraction of validators that execute the transaction, computed as the union of holders across all mutable objects.
+`effective_rep(r)` equals `total_validators` for singletons (r=0) and `r` for standard objects. `replication_ratio` is the fraction of validators that execute the transaction, computed as the union of holders across all mutable objects. It is 1 when a singleton is among them, when the transaction creates objects, and when it names no mutable object by ID, since nothing then narrows the set of validators. A call with no mutable reference at all is run by every validator. A call that names its mutable objects by domain only pays the same price, but no validator runs it: it commits as a success and changes nothing beyond its fee.
 
 Every term is derivable from the header alone, which is what lets ingress, commit, summary production, and summary validation all reach the same number without consulting state. Operation fees are consequently charged whether or not the operation applies: the fee is fixed at ingress, long before commit decides validity, exactly as a reverted pod call still pays the gas it declared. Rent is read from the declared term, never from the expiry the operation would produce, which is why a term past the cap reverts instead of being clamped.
 
@@ -476,6 +476,8 @@ Every term is derivable from the header alone, which is what lets ingress, commi
 |---|---|---|
 | `gas_price` | 1 | Price per gas unit |
 | `min_gas` | 100 | Minimum gas per transaction (anti-spam), and the flat compute of a declared-operation transaction |
+| `max_gas_cap` | 10,000 | Largest gas budget a transaction may declare |
+| `instructions_per_gas` | 1,000 | WASM instructions one gas unit buys |
 | `transit_fee` | 10 | Per standard object in the transaction body |
 | `storage_fee` | 1,000 | Per created object (flat 4 KB rate) |
 | `index_entry_fee` | 25 | Per created object, for its hierarchy-index entry |
