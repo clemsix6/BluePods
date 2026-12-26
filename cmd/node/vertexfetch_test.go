@@ -355,6 +355,17 @@ func TestVertexHashIs_ForgedVertex(t *testing.T) {
 	}
 }
 
+// TestVertexHashIs_PaddedVertex checks a peer cannot end the search for a vertex with the
+// genuine one followed by bytes that make it unacceptable: its hash does not cover them.
+func TestVertexHashIs_PaddedVertex(t *testing.T) {
+	_, producer, _ := ed25519.GenerateKey(rand.Reader)
+	vertex, want := buildRound0Vertex(t, producer)
+
+	if vertexHashIs(append(vertex, make([]byte, 64<<10)...), want) {
+		t.Fatal("a vertex this node refuses passed for the wanted one")
+	}
+}
+
 // TestVertexFetcher_BoundsRequestsInFlight checks that however many hashes a stalled
 // commit asks for, only so many requests run at once, and that one ending makes room.
 func TestVertexFetcher_BoundsRequestsInFlight(t *testing.T) {

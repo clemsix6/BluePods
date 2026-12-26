@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -192,7 +193,7 @@ func finishVertex(b *flatbuffers.Builder, hashSize int, links, atxs []flatbuffer
 func goSnapshot(object, vertex []byte) []byte {
 	b := flatbuffers.NewBuilder(1024)
 	id := b.CreateByteVector(make([]byte, 32))
-	name, signature := b.CreateString("name.pod"), b.CreateByteVector(make([]byte, 96))
+	name := b.CreateString("name.pod")
 	objectData, vertexData := b.CreateByteVector(object), b.CreateByteVector(vertex)
 
 	types.SnapshotObjectStart(b)
@@ -218,17 +219,12 @@ func goSnapshot(object, vertex []byte) []byte {
 	types.SnapshotDomainAddExpiryEpoch(b, 1)
 	domains := offsets(b, []flatbuffers.UOffsetT{types.SnapshotDomainEnd(b)})
 
-	types.ObjectSigStart(b)
-	types.ObjectSigAddSig(b, signature)
-	signatures := offsets(b, []flatbuffers.UOffsetT{types.ObjectSigEnd(b)})
-
 	types.SnapshotStart(b)
 	types.SnapshotAddVersion(b, 16)
 	types.SnapshotAddObjects(b, objects)
 	types.SnapshotAddVertices(b, vertices)
 	types.SnapshotAddObjectVersions(b, versions)
 	types.SnapshotAddDomains(b, domains)
-	types.SnapshotAddSignatures(b, signatures)
 	types.SnapshotAddTotalSupply(b, 1)
 	b.Finish(types.SnapshotEnd(b))
 
@@ -397,7 +393,20 @@ func TestVerify_AcceptedMessagesAreReadable(t *testing.T) {
 
 // TestVerifyAttestedTx_Limit checks the exact size at which a transaction is refused,
 // alone and inside a vertex, and that leaving a field out does not change its size.
+//
+// The numbers are written out rather than taken from the code: a node that refuses what
+// the others take leaves their chain, so changing one is changing the protocol.
 func TestVerifyAttestedTx_Limit(t *testing.T) {
+	const (
+		// limit is the largest content of a transaction.
+		limit = 1 << 20
+
+		// emptyContent is the content of a transaction with nothing in it: four bytes for
+		// each of its two tables, those of every number, and for every list its place and
+		// its length, four bytes each.
+		emptyContent = 2*4 + (4 + 2*8 + 8) + (10*8 + 4*8 + 2 + 8 + 8)
+	)
+
 	build := func(args int, withFee bool) (alone, inVertex []byte) {
 		write := func(b *flatbuffers.Builder) flatbuffers.UOffsetT {
 			arguments, fee := b.CreateByteVector(make([]byte, args)), b.CreateByteVector(nil)
@@ -434,8 +443,7 @@ func TestVerifyAttestedTx_Limit(t *testing.T) {
 	}
 
 	for _, withFee := range []bool{false, true} {
-		empty, _ := build(0, withFee)
-		room := int(maxTransactionContent - content(empty))
+		const room = limit - emptyContent
 
 		for args, taken := range map[int]bool{room: true, room + 1: false} {
 			alone, inVertex := build(args, withFee)
@@ -453,6 +461,27 @@ func TestVerifyAttestedTx_Limit(t *testing.T) {
 	with, _ := build(10, true)
 	if content(without) != content(with) {
 		t.Errorf("an empty field left out counts %d, written out %d", content(without), content(with))
+	}
+}
+
+// TestVerify_Padding checks how much larger than its fields a message may be.
+func TestVerify_Padding(t *testing.T) {
+	object := goObject(5000)
+
+	v := &verifier{data: object, room: uint64(len(object))}
+	root, _ := v.follow(0)
+	if err := v.checkTable(root, objectShape); err != nil {
+		t.Fatalf("object refused: %v", err)
+	}
+
+	largest := 2*(len(object)-int(v.room)) + 1024
+	padded := append(bytes.Clone(object), make([]byte, largest+1-len(object))...)
+
+	if err := VerifyObject(padded[:largest]); err != nil {
+		t.Errorf("object padded to %d bytes: %v", largest, err)
+	}
+	if VerifyObject(padded) == nil {
+		t.Errorf("object padded to %d bytes accepted", largest+1)
 	}
 }
 
@@ -501,6 +530,10 @@ func TestVerify_RefusesHostileMessages(t *testing.T) {
 		"bytes no field refers to":        {append(goVertex(1), make([]byte, 64<<10)...), VerifyVertex},
 		"snapshot with a broken object":   {goSnapshot([]byte{0xFF, 0xFF, 0xFF, 0x7F}, goVertex(1)), VerifySnapshot},
 		"snapshot with an empty vertex":   {goSnapshot(goObject(1), nil), VerifySnapshot},
+		"transactions sharing bytes":      {repeatedInVertex(1000, false, addWholeTx), VerifyVertex},
+		"small transactions sharing":      {repeatedInVertex(5000, false, addBareTx), VerifyVertex},
+		"parents sharing their bytes":     {repeatedInVertex(5000, true, addWholeLink), VerifyVertex},
+		"field cut by the end":            {cutField(), VerifyObject},
 	}
 
 	for name, tc := range cases {
@@ -558,6 +591,50 @@ func overlappingVertex(count int) []byte {
 	finishVertex(b, 32, nil, []flatbuffers.UOffsetT{addAttestedTx(b, objects...)})
 
 	return b.FinishedBytes()
+}
+
+// addWholeTx writes an attested transaction carrying a large object.
+func addWholeTx(b *flatbuffers.Builder) flatbuffers.UOffsetT {
+	return addAttestedTx(b, addObject(b, 32<<10))
+}
+
+// addBareTx writes an attested transaction with nothing in it.
+func addBareTx(b *flatbuffers.Builder) flatbuffers.UOffsetT {
+	types.TransactionStart(b)
+	tx := types.TransactionEnd(b)
+	types.AttestedTransactionStart(b)
+	types.AttestedTransactionAddTransaction(b, tx)
+
+	return types.AttestedTransactionEnd(b)
+}
+
+// addWholeLink writes a parent link.
+func addWholeLink(b *flatbuffers.Builder) flatbuffers.UOffsetT { return addLink(b, 32, 32) }
+
+// repeatedInVertex builds a vertex listing one entry count times, as parents or as
+// transactions: the entry is in the message once, and rebuilt every time it is listed.
+func repeatedInVertex(count int, parents bool, add func(*flatbuffers.Builder) flatbuffers.UOffsetT) []byte {
+	b := flatbuffers.NewBuilder(1024)
+	listed := slices.Repeat([]flatbuffers.UOffsetT{add(b)}, count)
+
+	if parents {
+		finishVertex(b, 32, listed, nil)
+	} else {
+		finishVertex(b, 32, nil, listed)
+	}
+
+	return b.FinishedBytes()
+}
+
+// cutField writes by hand an object whose one field starts four bytes before the end of
+// the message and is eight bytes wide.
+func cutField() []byte {
+	return []byte{
+		12, 0, 0, 0, // the root table is at 12
+		8, 0, 8, 0, 0, 0, 4, 0, // its vtable, at 4: no first field, the second one 4 bytes in
+		8, 0, 0, 0, // the table: its vtable is 8 bytes before
+		1, 2, 3, 4, // half of the version
+	}
 }
 
 // vertexWith builds a vertex with a hash of the given width and, when link is given,
