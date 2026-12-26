@@ -38,7 +38,7 @@
 
 ## File map
 
-Created (internal/consensus): `known_producer.go`, `admissible.go`, `regime_mirror.go`, `round_cursor.go`, `production_position.go`, `strict_tally.go`, `strict_decision.go`, `strict_indirect.go`, `production_gate.go`, `production_pacing.go`, and their `_test.go` files; `fabricated_parent_test.go`, `restart_production_test.go`, `commit_wedge_drift_test.go`, `partial_view_test.go`, `admissible_rule_test.go`, `delivery_order_test.go`.
+Created (internal/consensus): `known_producer.go`, `admissible.go`, `regime_mirror.go`, `round_cursor.go`, `production_position.go`, `strict_tally.go`, `strict_decision.go`, `strict_indirect.go`, `production_gate.go`, `production_pacing.go`, and their `_test.go` files; `fabricated_parent_test.go`, `removed_producer_test.go`, `restart_production_test.go`, `commit_wedge_drift_test.go`, `partial_view_test.go`, `admissible_rule_test.go`, `delivery_order_test.go`.
 Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go`, `epoch.go`, `eligible.go`, `anchorbundle.go`, `internal/events/consensus.go`, `internal/events/catalog.go`, `internal/sync/manager.go`, `test/scenarios/scenario_consensus_test.go`, `test/scenarios/scenario_anchor_crash_test.go`, `test/TESTING.md`, `docs/WHITEPAPER.md`, `README.md`.
 
 ---
@@ -53,14 +53,14 @@ Modified: `validate.go`, `anchor_decision.go`, `commit.go`, `dag.go`, `anchor.go
 
 ### Task 1.1: A stored vertex has all its parents (§3.6)
 
-**Files:** Create `internal/consensus/known_producer.go`, `internal/consensus/fabricated_parent_test.go` (the reproduction is already in the worktree, uncommitted); Modify `validate.go` (`validateVertex`, `validateProducer`, `validateParentLink`, `validateParentsQuorum` and their docstrings), `commit.go` and `events_dag_test.go` comments or cases that describe the removed exception.
+**Files:** Create `internal/consensus/known_producer.go`, `internal/consensus/fabricated_parent_test.go` and `removed_producer_test.go` (both reproductions are already in the worktree, uncommitted); Modify `validate.go` (`validateVertex`, `validateProducer`, `validateParentLink`, `validateParentsQuorum` and their docstrings), `commit.go` and `events_dag_test.go` comments or cases that describe the removed exception.
 
 **Produces:**
 - `func (d *DAG) isKnownProducer(p Hash) bool`: true when `p` is in the live set, or in the `holders` or `prev` set of the epoch mirror. Lock-free. Used by `validateProducer` and `validateParentsQuorum`; every quorum computation keeps reading stake from its snapshot and is untouched.
 - `validateParentLink`: an absent parent always returns the missing-parent error, whatever its producer. The parent-round check is unchanged.
 - `validateVertex` runs `validateParents` for every vertex: the convergence window no longer skips it.
 
-- [ ] **Test:** the reproduction (an unknown-producer link halts the chain on the base, commits with the fix); in the strict regime and during bootstrap, with an unknown, a known and a removed producer named in the link; a vertex received during bootstrap before its parent is promoted when the parent arrives; a vertex citing a validator registered later is buffered, then promoted when the registration commits, together with its own descendants; a removed validator's late vertex is accepted during the epoch after the boundary and refused one epoch later, and a node that received it late commits the same rounds as one that had it early; `TestAddVertex_TerminalRejection_ParentQuorum` now sees a buffered vertex, not a rejection: re-express it with a stored parent whose producer is unknown.
+- [ ] **Test:** the reproduction (an unknown-producer link halts the chain on the base, commits with the fix); in the strict regime and during bootstrap, with an unknown, a known and a removed producer named in the link; a vertex received during bootstrap before its parent is promoted when the parent arrives; a vertex citing a validator registered later is buffered, then promoted when the registration commits, together with its own descendants; the reproduction in `removed_producer_test.go` (a removed validator's last vertex received after the boundary freezes the receiver on the base), plus the refusal of such a vertex once the following epoch has passed; `TestAddVertex_TerminalRejection_ParentQuorum` now sees a buffered vertex, not a rejection: re-express it with a stored parent whose producer is unknown.
 - [ ] **Run, expect FAIL → implement → PASS**, then the full package.
 - [ ] **Commit:** `A vertex waits for every parent it lists`. Body: `[!]` one validator could halt the chain with a parent that does not exist; `[!]` late vertices of a removed validator froze the node that received them last.
 
