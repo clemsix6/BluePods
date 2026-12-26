@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"slices"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -53,6 +54,45 @@ func testForgedWrapperIsRefused(t *testing.T, c *harness.Cluster, cli *client.Cl
 	}
 
 	requireOwnerCanWrite(t, c, cli, owner, gas, objectID)
+}
+
+// testDoubledReferenceIsRefused merges a coin with itself, by naming it a second time
+// beside a made-up domain name. Every node must refuse the transaction where it is
+// submitted, bare or already wrapped. The owner then merges the same coins honestly,
+// and must end with exactly what the two held.
+func testDoubledReferenceIsRefused(t *testing.T, c *harness.Cluster, cli *client.Client, node0 *harness.Node) {
+	t.Helper()
+
+	key := newHostileKey(t)
+	owner := client.NewWalletFromKey(key)
+	gas := fundWallet(t, cli, node0, owner)
+	into := fundWallet(t, cli, node0, owner)
+	coin := fundWallet(t, cli, node0, owner)
+
+	again := currentRef(t, cli, coin)
+	again.Domain = "made.up"
+	merge := hostileTx{key: key, pod: cli.SystemPod(), fn: "merge", gasCoin: gas[:],
+		refs: []genesis.ObjectRefData{currentRef(t, cli, into), currentRef(t, cli, coin)}}
+
+	doubled := merge
+	doubled.refs = append(slices.Clone(merge.refs), again)
+	raw, _ := buildHostileTx(doubled)
+
+	for _, n := range c.Alive() {
+		for form, body := range map[string][]byte{"bare": raw, "wrapped": genesis.WrapInATX(raw)} {
+			if _, err := client.NewQUICTransport(n.QUICAddr).SubmitTx(body); err == nil {
+				t.Fatalf("node %d took a %s transaction naming one coin twice", n.Index, form)
+			}
+		}
+	}
+
+	requireVerdictAll(stepCtx(t), t, c, submitHostile(t, node0, merge), true, "")
+	requireNoErr(t, owner.RefreshCoin(cli, into))
+	if balance := owner.GetCoin(into).Balance; balance != 2*hostileFunding {
+		t.Fatalf("merging two coins of %d gives %d", hostileFunding, balance)
+	}
+
+	requireOwnerCanSpend(t, c, cli, owner, into)
 }
 
 // requireRefusedThenAccepted submits a signed transaction under a wrapper carrying

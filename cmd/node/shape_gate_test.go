@@ -65,6 +65,60 @@ func TestGossipedTx_MalformedShapeRefused(t *testing.T) {
 	}
 }
 
+// TestGossipedTx_ProofFloodRefused gossips a sound transaction in a wrapper stuffed
+// with proofs. Carrying it into a vertex would hand every node the signatures to check,
+// so the node a flood goes through must stop it.
+func TestGossipedTx_ProofFloodRefused(t *testing.T) {
+	n := submitTestNode(t)
+
+	body := buildProofFlood(t)
+
+	buf := captureEvents(t)
+	n.ingestGossipedTx(body, network.EncodeGossipTx(body))
+
+	recs := eventsNamed(t, buf, events.EvIngressTxRejected)
+	if len(recs) != 1 || recs[0]["reason"] != "malformed_shape" {
+		t.Fatalf("want 1 %s event with reason malformed_shape, got %v", events.EvIngressTxRejected, recs)
+	}
+}
+
+// buildProofFlood wraps a transaction that references nothing with one proof entry.
+func buildProofFlood(t *testing.T) []byte {
+	t.Helper()
+
+	builder := flatbuffers.NewBuilder(1024)
+	txOffset := genesis.RebuildTxInBuilder(builder, types.GetRootAsTransaction(buildReferencelessTx(t), 0))
+
+	types.QuorumProofStart(builder)
+	proof := types.QuorumProofEnd(builder)
+	proofs := builder.CreateVectorOfTables([]flatbuffers.UOffsetT{proof})
+
+	types.AttestedTransactionStart(builder)
+	types.AttestedTransactionAddTransaction(builder, txOffset)
+	types.AttestedTransactionAddProofs(builder, proofs)
+	builder.Finish(types.AttestedTransactionEnd(builder))
+
+	return builder.FinishedBytes()
+}
+
+// buildReferencelessTx builds a signed pod call the shape gate accepts.
+func buildReferencelessTx(t *testing.T) []byte {
+	t.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	pod := [32]byte{0x01}
+	hash := blake3.Sum256(genesis.BuildUnsignedTxBytesWithRefs(pub, pod, "call", nil, nil, 1000, nil, nil, nil))
+
+	builder := flatbuffers.NewBuilder(1024)
+	builder.Finish(genesis.BuildTxTableWithRefs(builder, pub, pod, "call", nil, nil, 1000, nil, hash, ed25519.Sign(priv, hash[:]), nil, nil))
+
+	return builder.FinishedBytes()
+}
+
 // TestGossipedTx_StructurallyInvalidRefused holds the sibling case: a
 // gossiped body that fails structurally (no nested transaction) is refused
 // with the "invalid_submission" reason — the vocabulary a structural failure
