@@ -234,9 +234,9 @@ func assertSupplyInvariant(t *testing.T, db *storage.Storage, st *state.State) {
 
 // buildInvariantCoin builds a singleton Coin object with the given balance.
 func buildInvariantCoin(id [32]byte, balance uint64, owner [32]byte) []byte {
-	content := make([]byte, 8)
-	binary.LittleEndian.PutUint64(content, balance)
-	return buildInvariantObject(id, owner, 0, content, 0)
+	coin := types.ObjectT{Id: id[:], Owner: owner[:], Content: types.CoinContent(balance), Kind: types.ObjectKindCoin}
+
+	return coin.Encode()
 }
 
 // buildInvariantObjectWithFees builds an object with empty content and a locked
