@@ -75,6 +75,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
+| adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
@@ -395,11 +396,16 @@ foreign. It is emitted just before `node.ready`, and never together with
 `sync.completed` in the same journal segment — a start does one or the other.
 
 `node.stopping`'s `reason` attribute is a signal name (`interrupt`,
-`terminated`) or `sync_unverified`: a joining node aborted rather than go live
-on a snapshot no stake quorum of its checkpointed validator set attested (a
-wrong or stale `--trust-checkpoint`, a tampered snapshot, or a network too
-silent to attest anything within the wait). Such a node never emits
-`sync.completed` and never joins the convergence set.
+`terminated`), `sync_unverified` or `storage_failed`.
+
+- `sync_unverified`: a joining node aborted rather than go live on a snapshot no
+  stake quorum of its checkpointed validator set attested (a wrong or stale
+  `--trust-checkpoint`, a tampered snapshot, or a network too silent to attest
+  anything within the wait). Such a node never emits `sync.completed` and never
+  joins the convergence set.
+- `storage_failed`: the disk refused a read or a write, and the process exited
+  with an error status, whatever it was doing. Writes reach the disk behind the
+  node's back, so a few may still seem to succeed before it stops.
 
 `consensus.vertex.rejected`'s `reason` attribute is one of a fixed set:
 `bad_signature`, `wrong_epoch`, `parent_round`, `parent_quorum`,

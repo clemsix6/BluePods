@@ -72,6 +72,7 @@ func bootstrapTestNodeWith(t *testing.T, dir string, privKey ed25519.PrivateKey,
 	// The coin store the genesis ledger seed writes through. The parameters are
 	// the same allocation the option above carries.
 	n.dag.SetFeeSystem(st, n.feeParams(), nil)
+	n.dag.Start()
 
 	return n, db
 }
