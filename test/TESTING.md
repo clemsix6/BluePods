@@ -77,6 +77,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioHostileTransactions` | 5 |
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
+| adversarial | `TestScenarioFullDisk` | 5 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
