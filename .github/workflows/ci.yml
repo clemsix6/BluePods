@@ -67,6 +67,10 @@ jobs:
       - name: Check pod SDK
         run: cargo check --target wasm32-unknown-unknown --manifest-path pods/pod-sdk/Cargo.toml
 
+      # Whatever the instrumenter leaves unmetered, a pod runs for free.
+      - name: Test the gas instrumenter
+        run: cargo test --manifest-path wasm-gas/Cargo.toml
+
       - name: Build instrumented system pod
         run: cd pods/pod-system && make release
 
