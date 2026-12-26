@@ -49,9 +49,21 @@ The additive hash is the cheapest to maintain, and Solana chose it for that reas
 
 A fifth tree in memory like the others is the smallest change, and adds 645 MiB per million objects.
 
-**Chosen: a tree whose leaves stay in storage.** Only the levels above groups of at most 16 leaves live in memory. Changing an object reads its group back, 12 leaves on average, and rehashes up to the root: about 40 µs per changed object in a large round, the cost of one Ed25519 verification on the same machine. Groups are independent, so a round could spread them over several cores; this was not measured. The root depends on the leaves alone, so the size of a group is a local choice no other node can observe.
+**Chosen: a tree whose leaves stay in storage.** Only the levels above groups of at most 16 leaves live in memory. Changing an object reads its group back, 12 leaves on average, and rehashes up to the root: about 40 µs per changed object in a large round, the cost of one Ed25519 verification on the same machine. Groups are independent, so a large round spreads them over the cores (below). The root depends on the leaves alone, so the size of a group is a local choice no other node can observe.
 
 The levels in memory are never modified in place. An old version of the tree is a pointer to its root, and keeps only what changed since. Ten old versions with 50,000 changes between each take 78 MiB in total for a million objects, and rounds are no slower.
+
+### What a changed leaf costs at scale
+
+Measured on a virtual machine with four cores that did nothing else, rounds of 2,000 changes at random, storage cache of 32 MiB:
+
+| Objects | One core | Four cores | Four cores, files not in memory | Memory of the tree |
+|---|---|---|---|---|
+| 1,000,000 | 39 µs | 15 µs | 70 µs | 8 MiB |
+| 10,000,000 | 45 µs | 17 µs | 92 µs | 128 MiB |
+| 40,000,000 | 63 µs | 30 µs | 172 µs | 513 MiB |
+
+A change reads 6 to 11 blocks, so what decides is whether the leaves are in memory. **A node needs enough memory for the system to keep them there**: about 7 GB per 100 million objects, calculated. Beyond 40 million nothing was measured.
 
 ### Where the trees live, and how far that goes
 
@@ -109,8 +121,9 @@ The leaf of a transaction is one byte, which says what every node knows of its o
 | Entrusted | Only the holders of its objects ran it, so not every node knows how it ended |
 
 - **Two values would split the network.** A node that holds none of the objects a transaction modifies does not run it. If it wrote "succeeded" while the holders wrote "failed", their roots would differ at the first pod that fails.
-- **The case comes from the transaction and the shared state, never from what one node did.** Every node runs a transaction that creates an object, modifies nothing, or modifies at least one singleton. The draw adds a case: an object whose holders are not drawn yet. Any other one is entrusted, and a holder writes that too, whatever result it saw. A payment always has a plain outcome, since coins are singletons.
+- **The case comes from the transaction and the shared state, never from what one node did.** Every node runs a transaction that creates an object, modifies nothing, or modifies at least one singleton. Two cases come with the designs that need them: an object whose holders are not drawn yet, and too few validators left to give all the voices. Any other one is entrusted, and a holder writes that too, whatever result it saw. A payment always has a plain outcome, since coins are singletons.
 - **Entrusted is a passing state.** The content hash design settles the call a few rounds later, and every node then writes the outcome over it. Nothing here assumes that a status is written once: a leaf may change as long as the transaction is remembered. An outcome never changes again.
+- **The transaction line adds a fifth value**, for a transaction that is ordered and has not run yet. It gives way to one of the four above.
 - **A transaction refused for its form, its signature, its dates or its proofs has no leaf.** It is not remembered today either, since its author can send it again.
 
 ### The record
@@ -128,7 +141,7 @@ The other designs add their own entries. The record is an open list, so that cha
 |---|---|
 | Content hash | open calls, one entry per round that has any; validators set aside; known pods |
 | Draw | the current value; the last link shown by each member; the seeds of the leaders; the objects not drawn yet, one entry per round; how far the new draw of all objects has got. Each member of a frozen committee also carries the end of its chain and the first epoch of its presence |
-| Transaction line | the transactions that wait, the validators whose next ration is cut, the two prices |
+| Transaction line | the transactions that wait |
 | Changing a rule | the version in force, the one accepted, the one decided, the announcements |
 | Object dates | the clock signed by the last anchor |
 
@@ -144,13 +157,13 @@ A **cut** is the state after a round that every node keeps for serving: the firs
 
 Cuts are common so that a joiner can change source in the middle of a download. They are named in the record because no particular round is sure to get a quorum: a producer anchors the round it has reached, and can skip one. With the last cut inside the state, a quorum on any later round proves that cut.
 
-**A cut also keeps what the record names by its hash alone**: the inputs of the calls still open, and the bodies of the transactions that wait. They do not enter the root a second time. The content hash design adds the request that gives them, and one honest peer is enough, since the hash tells.
+**A cut also keeps what the record names by its hash alone**: the inputs of the calls still open, and the bodies of the transactions that wait. They do not enter the root a second time, and form a kind of their own among the families of keys (below). The content hash design adds the request that gives them, and one honest peer is enough, since the hash tells.
 
 ### Nothing can be left out
 
 The set of changed entries is **read from the write batch of the round**, just before it is committed, and never reported by the code that makes a change. A write cannot bypass the root. A range deletion is listed there by its two bounds, without its keys. It is accepted for whole epochs of transactions only, whose tree is dropped; anywhere else in the shared state it stops the node.
 
-Every family of storage keys, and every single key of the consensus metadata, is declared as one of three: *proven* (in a section), *derived* (rebuilt from proven data), or *local* (never sent, never adopted). A round that writes a key of no declared family stops the node, so a test catches the omission before a network does.
+Every family of storage keys, and every single key of the consensus metadata, is declared as one of four: *proven* (in a section, or in the root itself), *named* (a proven entry holds its hash), *derived* (rebuilt from proven data), or *local* (never sent, never adopted). A round that writes a key of no declared family stops the node, so a test catches the omission before a network does.
 
 ### When a node disagrees
 
@@ -229,7 +242,7 @@ Their leaves are proven like the others; their bodies never travel in the state.
 
 A node away for longer than vertices are kept follows the same steps over its own directory. Its judge is **the last committee it knew**, read before the first write. It returns alone after an absence of **seven days at most**. Beyond, it adopts no state until its operator gives it a recent committee. If it still has its own state, it stays up meanwhile, goes on asking for the rounds it lacks, and reports `committee_expired`. Only a directory already marked as syncing refuses to start.
 
-It keeps three local things: **the highest round it has signed**, the vertices it signed above the cut, and the bodies of replicated objects that still match the hash of their leaf. The vertices matter if the network is waiting for one the others never received: the node never signs that round again, so nobody else could give it. The other vertices, applied flags, quarantine marks and round indexes are dropped with the adoption.
+It keeps three local things: **the highest round it has signed**, the vertices it signed above the cut, and the bodies of replicated objects that still match the hash of their leaf. Such a body is encoded again from the fields of its leaf: a transfer made while the node was away changes the owner and the version, not the content. The vertices matter if the network is waiting for one the others never received: the node never signs that round again, so nobody else could give it. The other vertices, applied flags, quarantine marks and round indexes are dropped with the adoption.
 
 The rule on signing once per round is the one of the three-round commit (its section 3.7), kept whole: a record of its own that reaches the disk before the vertex leaves the node, the node's own stored vertices, and those of its key that others send back. The proven list of applied vertices adds one more witness: the node never signs at or below its own highest entry there. This helps a validator that lost its disk, without covering it entirely.
 
@@ -248,7 +261,7 @@ If more than a third of the stake of its judge has left since, no answer can pas
 | Content hash (#95) | Fills the hash of the leaf again after each change, and its two dates. Adds the entries and the request above. **Section 6 on replicated bodies is built after it**: until then, an object modified by an entrusted call has no hash |
 | Transaction results (#73) | Writes the outcome over the status "entrusted" |
 | Draw, transaction line, changing a rule | The entries above, and the draw in the leaf |
-| Object dates (#79) | The time of the round, in the root. Zero until it is built |
+| Object dates (#79) | The time of the round, in the root rather than in the record. Zero until it is built |
 | #54 | Frozen delegations enter the holder sets: the record then grows with the number of delegators |
 | Common depth (50 rounds) | Bounds the list of applied vertices. This design replaces its rule 3, since the snapshot carries no vertex, and relies on its rules 4 and 5. An applied vertex counts as a stored parent without its body: the two checks that look a parent up only need its round and its producer, which the list gives |
 | Validator entry and exit | No validator enters the live set outside a committed round. Removes the committed member set from the record, and adds the waiting lines and the stakes not returned yet |
@@ -289,9 +302,10 @@ If more than a third of the stake of its judge has left since, no answer can pas
 
 ## 11. Observable changes
 
-- **Breaking, formats:** the vertex header, the sync messages, the order in which epoch sets are encoded on disk, a new family of keys for the leaves. No public network runs; existing data directories are recreated.
+- **Breaking, formats:** the vertex header, the sync messages, the tracking entry of a replicated object, the byte kept with each transaction, the order in which epoch sets are encoded on disk, a new family of keys for the leaves. No public network runs; existing data directories are recreated.
 - **Breaking, operators:** `--insecure-bootstrap` is gone.
 - **Breaking, clients:** signed headers are 32 bytes longer. An old client refuses every anchor bundle.
+- **Events:** `tx.committed` gains the status.
 - **Breaking, events:** `sync.snapshot.created` becomes `sync.cut.created` and `sync.snapshot.applied` becomes `sync.cut.adopted`, both with the round and the state root. New: `sync.source.refused`, with the reason, and `consensus.state.diverged`, with the round and both roots.
 
 **Whitepaper:** section 5, the state root in the header and what each root is for; section 11, "Snapshot and synchronization" rewritten, including the statement that nothing Merkle-shaped travels on the wire; section 12, what a joiner still trusts; section 13, the measured costs.
