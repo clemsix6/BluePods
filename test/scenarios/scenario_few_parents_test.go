@@ -51,4 +51,5 @@ func TestScenarioFewParents(t *testing.T) {
 	})
 
 	requireZeroRollback(t, c)
+	t.Fatal("red on purpose, to keep the logs")
 }
