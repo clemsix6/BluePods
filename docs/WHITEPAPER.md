@@ -294,7 +294,7 @@ Holders change at epoch boundaries, so an attested transaction carries the epoch
 
 ### Fee deduction
 
-After commit, the protocol computes fees from the transaction header and deducts them from the sender's gas coin. This deduction is implicit: it does not increment the gas coin's version, allowing multiple in-flight transactions from the same sender without version conflicts on the gas coin. Fees are always deducted, even if the transaction subsequently fails.
+After commit, the protocol computes fees from the transaction header and deducts them from the sender's gas coin. This deduction is implicit: it does not increment the gas coin's version, allowing multiple in-flight transactions from the same sender without version conflicts on the gas coin. Fees are always deducted, even if the transaction subsequently fails. A transaction that fails creates no object, so the storage deposit it paid has nothing to be locked in: it joins the epoch reward pool with the rest of the fee.
 
 ### Version check and ownership validation
 

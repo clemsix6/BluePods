@@ -27,6 +27,8 @@ type commitRig struct {
 	dag *DAG         // dag is the commit path under test
 	st  *state.State // st is the node's object store and executor
 	pod Hash         // pod is the system pod's ID
+
+	pooled uint64 // pooled is what committed transactions paid into the reward pool
 }
 
 // newCommitRig builds a node. holds decides which replicated objects it stores
@@ -91,7 +93,8 @@ func (r *commitRig) store(data []byte) {
 func (r *commitRig) commit(t *testing.T, atx []byte) CommittedTx {
 	t.Helper()
 
-	r.dag.executeTx(types.GetRootAsAttestedTransaction(atx, 0), 1, Hash{}, nil, Hash{})
+	split := r.dag.executeTx(types.GetRootAsAttestedTransaction(atx, 0), 1, Hash{}, nil, Hash{})
+	r.pooled += split.Epoch
 
 	select {
 	case verdict := <-r.dag.Committed():

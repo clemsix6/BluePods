@@ -722,6 +722,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		return feeSplit
 	}
 
+	// A transaction that fails from here on creates no object, so nothing will lock
+	// the storage deposit deductFees already debited: every failure pools it, and
+	// the debited fee stays accounted.
+	failedSplit := poolUnlockedStorage(feeSplit, storageDeposit)
+
 	// Declared protocol operations (reparent, transfer, delete) apply here, on
 	// every node, without pod execution, and never fall through to a pod call.
 	// Routing before the ownership check is deliberate: these operations answer
@@ -736,7 +741,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Warn("mutable_ref ownership rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOwner)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "ownership")
-		return feeSplit
+		return failedSplit
 	}
 
 	// A declared deletion of an object that still has tracked children fails the
@@ -746,7 +751,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Debug("declared deletion of a parented object rejected", "func", funcName)
 		d.emitTransaction(tx, false, FailOps)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "delete_has_children")
-		return feeSplit
+		return failedSplit
 	}
 
 	// Handle system transactions. A refused registration fails the whole
@@ -757,7 +762,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 		logger.Warn("registration rejected", "func", funcName, "reason", refusal)
 		d.emitTransaction(tx, false, FailAuth)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, refusal)
-		return feeSplit
+		return failedSplit
 	}
 
 	// Nothing can reject the transaction from here on, except the pod itself.
@@ -822,15 +827,10 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	logger.Debug("tx completed", "func", funcName, "success", success)
 
-	// A failed execution created no object, so nothing locks the storage deposit
-	// deductFees already debited; pool it so the debited fee stays accounted.
-	if !success {
-		feeSplit = poolUnlockedStorage(feeSplit, storageDeposit)
-	}
-
 	reason := FailNone
 	if !success {
 		reason = FailRevert
+		feeSplit = failedSplit
 	}
 	d.emitTransaction(tx, success, reason)
 
@@ -846,11 +846,11 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 // poolUnlockedStorage folds a storage deposit that was debited but never locked
 // into a fee split's epoch pool. A created-object transaction pays its storage
 // deposit up front, withheld from the pool in anticipation of locking it against
-// the object the pod creates. When execution fails no object is created, so
-// nothing locks the withheld storage: pooling it like the consumed portion keeps
-// the full debited fee accounted, so the supply identity does not leak the
-// storage component in the deflationary direction. The verdict is
-// network-uniform: a created-object transaction's declared replication forces
+// the object the pod creates. When the transaction is refused or its execution
+// fails no object is created, so nothing locks the withheld storage: pooling it
+// like the consumed portion keeps the full debited fee accounted, so the supply
+// identity does not leak the storage component in the deflationary direction. The
+// verdict is network-uniform: a created-object transaction's declared replication forces
 // every validator to execute it, and its pod input is the attested transaction
 // plus the singleton gas coin every node debited identically, so the pod's
 // success or failure is the same on every node.
