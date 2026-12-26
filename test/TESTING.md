@@ -232,9 +232,10 @@ when it no longer matches the node's.
 A lying scenario starts with the impostor telling the truth, and each attack then
 has a budget: the honest nodes commit a fixed number of rounds within a fixed time,
 and agree on a new transaction. An attack must also prove that it arrived, or a lie
-lost on the way would pass for one the nodes resisted. Ask the node with `Holds`
-rather than reading its events: a vertex set aside on arrival is not announced when
-it is stored or refused later.
+lost on the way would pass for one the nodes resisted. So must the impostor: a lie
+can silence it, and the ones after it would then come from a validator nobody hears.
+Ask the node with `Holds` rather than reading its events: a vertex set aside on
+arrival is not announced when it is stored or refused later.
 
 `Cluster.AddMutePeers` connects strangers that take every request and never answer.
 

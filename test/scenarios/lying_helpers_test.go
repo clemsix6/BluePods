@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,11 +41,21 @@ const (
 	largestVertex = 8 << 20
 )
 
-// requireTrusted fails the test unless every honest node takes what the liar signs from now
-// on for the word of the validator it replaces, and the cluster is healthy with it: only
-// then does an attack measure a lie. It returns the time the honest nodes need for
-// lyingProgress rounds.
+// requireTrusted fails the test unless the honest nodes hear the liar and the cluster is
+// healthy with it: only then does what follows measure the lies. It returns the time the
+// honest nodes need for lyingProgress rounds.
 func requireTrusted(t *testing.T, c *harness.Cluster, liar *harness.Liar) time.Duration {
+	t.Helper()
+
+	requireHeard(t, c, liar)
+
+	return requireHonestProgress(t, c)
+}
+
+// requireHeard fails the test unless every honest node stores what the liar signs from now
+// on, as the word of the validator it replaces. A lie can silence the liar, and one told by
+// a validator nobody hears any more proves nothing.
+func requireHeard(t *testing.T, c *harness.Cluster, liar *harness.Liar) {
 	t.Helper()
 
 	replaced := c.Node(liarIndex).Journal().Events("consensus.vertex.produced")
@@ -53,15 +64,25 @@ func requireTrusted(t *testing.T, c *harness.Cluster, liar *harness.Liar) time.D
 
 	requireNoErr(t, c.WaitAll(stepCtx(t), "consensus.vertex.received",
 		harness.Attr("producer", hexID(liar.Pubkey())), harness.AttrGE("round", next)))
+}
 
-	return requireHonestProgress(t, c)
+// lie runs one attack as a step of t, once the honest nodes are known to hear the liar.
+func lie(t *testing.T, c *harness.Cluster, liar *harness.Liar, name string, tell func(t *testing.T)) {
+	t.Helper()
+
+	t.Run(name, func(t *testing.T) {
+		requireHeard(t, c, liar)
+		tell(t)
+	})
 }
 
 // inProgress returns the highest round a vertex can be signed for, and the vertices heard
-// just below it.
+// from the honest nodes just below it.
 func inProgress(liar *harness.Liar) (round uint64, below []harness.Link) {
+	own := func(l harness.Link) bool { return l.Producer == liar.Pubkey() }
+
 	for round = liar.Round() + 1; len(below) == 0; round-- {
-		below = liar.Heard(round - 1)
+		below = slices.DeleteFunc(liar.Heard(round-1), own)
 	}
 
 	return round + 1, below

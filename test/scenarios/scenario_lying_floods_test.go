@@ -21,7 +21,7 @@ func TestScenarioEquivocation(t *testing.T) {
 
 	t.Run("tells_the_truth", func(t *testing.T) { requireTrusted(t, c, liar) })
 
-	t.Run("tells_two_stories", func(t *testing.T) {
+	lie(t, c, liar, "tells_two_stories", func(t *testing.T) {
 		round, below := inProgress(liar)
 		one, other := liar.Forge(round, below...), liar.Forge(round, below...)
 
@@ -34,7 +34,7 @@ func TestScenarioEquivocation(t *testing.T) {
 		requireHonestProgress(t, c)
 	})
 
-	t.Run("signs_hundreds_in_a_round", func(t *testing.T) {
+	lie(t, c, liar, "signs_hundreds_in_a_round", func(t *testing.T) {
 		round, below := inProgress(liar)
 
 		vertices := make([]harness.Forged, flood)

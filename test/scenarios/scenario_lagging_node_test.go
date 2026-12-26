@@ -27,12 +27,12 @@ func TestScenarioLaggingNode(t *testing.T) {
 	liar := c.Impersonate(liarIndex)
 	requireTrusted(t, c, liar)
 
-	t.Run("nobody_in_its_way", func(t *testing.T) {
+	lie(t, c, liar, "nobody_in_its_way", func(t *testing.T) {
 		requireCatchUp(t, c, liar, func() {})
 	})
 
 	// These vertices wait on the lagging node alone, while it stores the ones it missed.
-	t.Run("large_vertices_that_wait", func(t *testing.T) {
+	lie(t, c, liar, "large_vertices_that_wait", func(t *testing.T) {
 		const (
 			count = 3       // count is how many are sent
 			size  = 2 << 20 // size is the filler of each
@@ -54,7 +54,7 @@ func TestScenarioLaggingNode(t *testing.T) {
 	})
 
 	// A third of the peers it can ask take its requests and never answer.
-	t.Run("a_third_of_its_peers_never_answer", func(t *testing.T) {
+	lie(t, c, liar, "a_third_of_its_peers_never_answer", func(t *testing.T) {
 		c.AddMutePeers((lyingScenarioSize - 1) / 2)
 		requireCatchUp(t, c, liar, func() {})
 	})
