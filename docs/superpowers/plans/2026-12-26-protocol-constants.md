@@ -214,6 +214,8 @@ These relations of §3 hold between values that are not in the code yet. The wor
 | A full vertex leaves for every peer before a send is cut | Network, with direct sending |
 | History covers the cuts being served, plus the common depth | The forgetting work |
 | A cut can be downloaded before it is dropped | Provable state (#58) |
+| An object is drawn again no later than a stake is returned, 21 days for both, so that a stake gets one try at each draw | The draw of the holders |
+| The shortest epoch leaves room for the draw, 100 rounds instead of 50 | Same |
 | Execution takes at most half a core | Batch 7 |
 | Updating the state tree takes at most half a core, at worst | Batch 7, or provable state (#58) if it lands after |
 | The state changes slower than a newcomer downloads it, at worst | Same |
