@@ -14,7 +14,7 @@ import (
 func ownedNetwork(t *testing.T, vals []testValidator, owners []genesis.Hex32) *genesis.Network {
 	t.Helper()
 
-	file := genesis.Network{Name: "owners", EpochLength: genesis.MinEpochLength}
+	file := genesis.Network{Name: "owners", BornAt: 1, EpochLength: genesis.MinEpochLength}
 	seen := make(map[genesis.Hex32]bool)
 
 	for i, v := range vals {

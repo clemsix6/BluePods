@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"BluePods/internal/genesis"
 )
@@ -168,5 +169,73 @@ func TestPubkey(t *testing.T) {
 
 	if err := run([]string{"--node", "127.0.0.1:1", "--key", keyPath, "pubkey"}); err != nil {
 		t.Errorf("pubkey needs a node: %v", err)
+	}
+}
+
+// newNetworkArgs returns the arguments of "network new" for a network of one founder.
+func newNetworkArgs(t *testing.T) []string {
+	t.Helper()
+
+	dir := t.TempDir()
+	podPath := filepath.Join(dir, "pod.wasm")
+	if err := os.WriteFile(podPath, []byte("pod"), 0o600); err != nil {
+		t.Fatalf("write pod: %v", err)
+	}
+
+	return []string{
+		"--name", "test", "--system-pod", podPath,
+		"--founder", founderEntry(t, filepath.Join(dir, "node.key")), "--coin", ownerHex + "=500",
+	}
+}
+
+// newNetwork runs "network new" and reads back the file it wrote.
+func newNetwork(t *testing.T, args []string) *genesis.Network {
+	t.Helper()
+
+	var out, info bytes.Buffer
+	if err := cmdNetworkNew(args, &out, &info); err != nil {
+		t.Fatalf("network new: %v", err)
+	}
+
+	network, err := genesis.ParseNetwork(out.Bytes())
+	if err != nil {
+		t.Fatalf("output does not load: %v", err)
+	}
+
+	return network
+}
+
+func TestNetworkNewBirthDate(t *testing.T) {
+	args := newNetworkArgs(t)
+
+	for date, want := range map[string]uint64{
+		"2027-03-01T12:30:00Z":          1803904200000,
+		"2027-03-01T14:30:00+02:00":     1803904200000,
+		"2027-03-01T12:30:00.250-00:00": 1803904200250,
+	} {
+		if got := newNetwork(t, append(args, "--born-at", date)).BornAt; got != want {
+			t.Errorf("%s: born_at = %d, want %d", date, got, want)
+		}
+	}
+
+	before := uint64(time.Now().UnixMilli())
+	got := newNetwork(t, args).BornAt
+	if after := uint64(time.Now().UnixMilli()); got < before || got > after {
+		t.Errorf("born_at = %d, want the clock of the machine, between %d and %d", got, before, after)
+	}
+}
+
+func TestNetworkNewRefusesABirthDate(t *testing.T) {
+	args := newNetworkArgs(t)
+
+	for _, date := range []string{
+		"", "tomorrow", "1803904200", "2027-03-01", "2027-03-01T12:30:00",
+		"1969-12-31T23:59:59Z", "1969-12-31T23:59:59.9999Z", "1970-01-01T00:00:00Z",
+	} {
+		var out, info bytes.Buffer
+
+		if err := cmdNetworkNew(append(args, "--born-at", date), &out, &info); err == nil || out.Len() != 0 {
+			t.Errorf("%q: err = %v, wrote %d bytes", date, err, out.Len())
+		}
 	}
 }

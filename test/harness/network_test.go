@@ -3,6 +3,7 @@ package harness
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"BluePods/internal/genesis"
 )
@@ -14,12 +15,17 @@ func TestWriteNetworkGivesTheFounderAnOwner(t *testing.T) {
 	founder := &Node{KeyPath: filepath.Join(dir, "node.key"), QUICAddr: "127.0.0.1:9000"}
 	path := filepath.Join(dir, "network.json")
 
+	before := uint64(time.Now().UnixMilli())
 	if err := writeNetwork(path, founder, [32]byte{1}, resolveOptions(1, nil)); err != nil {
 		t.Fatalf("write network: %v", err)
 	}
 	network, err := genesis.LoadNetwork(path)
 	if err != nil {
 		t.Fatalf("load: %v", err)
+	}
+
+	if after := uint64(time.Now().UnixMilli()); network.BornAt < before || network.BornAt > after {
+		t.Errorf("born_at %d, want the clock of the machine, between %d and %d", network.BornAt, before, after)
 	}
 
 	entry := network.Founders[0]

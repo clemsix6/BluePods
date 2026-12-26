@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"BluePods/internal/genesis"
 )
@@ -33,6 +34,7 @@ func writeNetwork(path string, founder *Node, systemPod [32]byte, o clusterOpts)
 
 	data, err := json.Marshal(genesis.Network{
 		Name:        "harness",
+		BornAt:      uint64(time.Now().UnixMilli()),
 		SystemPod:   systemPod,
 		EpochLength: o.epochLength,
 		MaxChurn:    o.maxChurn,

@@ -22,7 +22,7 @@ func newGenesisNetwork(t *testing.T, n int) (*genesis.Network, ed25519.PrivateKe
 	t.Helper()
 
 	vals, _ := seededValidatorSet(n)
-	file := genesis.Network{Name: "genesis", EpochLength: genesis.MinEpochLength}
+	file := genesis.Network{Name: "genesis", BornAt: 1, EpochLength: genesis.MinEpochLength}
 
 	for i, v := range vals {
 		founder, err := genesis.NewFounder(v.privKey, genesis.Hex32{0xA0, byte(i)}, fmt.Sprintf("192.0.2.1:%d", 9000+i), genesis.MinValidatorStake+uint64(i))

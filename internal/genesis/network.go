@@ -29,6 +29,7 @@ const maxSupply uint64 = math.MaxUint64 / 1000
 // Network is what every node of a network agrees on before the first one starts.
 type Network struct {
 	Name        string    `json:"name"`         // Name tells networks apart for their operators
+	BornAt      uint64    `json:"born_at"`      // BornAt is the planned launch, in milliseconds since the Unix epoch
 	SystemPod   Hex32     `json:"system_pod"`   // SystemPod is the hash of the system pod WASM
 	EpochLength uint64    `json:"epoch_length"` // EpochLength is the number of rounds per epoch
 	MaxChurn    int       `json:"max_churn"`    // MaxChurn limits validator changes per epoch, zero for no limit
@@ -95,6 +96,10 @@ func (n *Network) Validators() *validators.ValidatorSet {
 func (n *Network) check() error {
 	if n.Name == "" || strings.ContainsRune(n.Name, utf8.RuneError) {
 		return errors.New("name is empty or unreadable")
+	}
+
+	if n.BornAt == 0 {
+		return errors.New("born_at is missing or zero: a network states when it is born")
 	}
 
 	if n.EpochLength < MinEpochLength {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zeebo/blake3"
 
@@ -157,11 +158,18 @@ func cmdNetworkNew(args []string, out, info io.Writer) error {
 
 // parseNetworkFlags assembles the network described on the command line.
 func parseNetworkFlags(args []string) (*genesis.Network, error) {
-	network := &genesis.Network{Founders: []genesis.Founder{}, Coins: []genesis.Coin{}}
+	network := &genesis.Network{
+		BornAt:   uint64(time.Now().UnixMilli()),
+		Founders: []genesis.Founder{},
+		Coins:    []genesis.Coin{},
+	}
 
 	fs := flag.NewFlagSet("network new", flag.ContinueOnError)
 	fs.StringVar(&network.Name, "name", "", "network name")
 	podPath := fs.String("system-pod", "", "system pod WASM file")
+	fs.Func("born-at", "launch date, RFC 3339 (default: now)", func(value string) error {
+		return setBirth(network, value)
+	})
 	fs.Uint64Var(&network.EpochLength, "epoch-length", defaultEpochLength, "rounds per epoch")
 	fs.IntVar(&network.MaxChurn, "max-churn", 0, "validator changes per epoch (0 = unlimited)")
 	fs.Func("founder", "founder entry file (repeatable)", func(path string) error {
@@ -194,6 +202,22 @@ func parseAll(fs *flag.FlagSet, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
+
+	return nil
+}
+
+// setBirth sets the birth date written as an RFC 3339 date, which leaves no room to
+// write one unit of time for another.
+func setBirth(network *genesis.Network, value string) error {
+	date, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return fmt.Errorf("want a date such as 2030-01-31T12:00:00Z:\n%w", err)
+	}
+
+	if date.Before(time.Unix(0, 0)) {
+		return fmt.Errorf("%s is before 1970", value)
+	}
+	network.BornAt = uint64(date.UnixMilli())
 
 	return nil
 }

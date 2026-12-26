@@ -22,6 +22,10 @@ import (
 // loneFounderCoin is the starting coin of the founder of loneNetwork.
 const loneFounderCoin = 900_000
 
+// testBirth is the birth date of the networks of these tests, fixed so that a key gives
+// always the same file.
+const testBirth uint64 = 1_700_000_000_000
+
 // loneNetwork returns the network whose only founder owns the given key. It goes through
 // the file, so it has the fingerprint of one, always the same for a key.
 func loneNetwork(t *testing.T, key ed25519.PrivateKey) *genesis.Network {
@@ -54,6 +58,7 @@ func fileNetwork(t *testing.T, described genesis.Network) *genesis.Network {
 	t.Helper()
 
 	described.Name = "test"
+	described.BornAt = testBirth
 	if described.EpochLength == 0 {
 		described.EpochLength = genesis.MinEpochLength
 	}

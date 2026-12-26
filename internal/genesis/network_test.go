@@ -21,6 +21,9 @@ func testKey(i int) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
+// testBirth is the birth date of the networks of these tests.
+const testBirth uint64 = 1_700_000_000_000
+
 // testOwner returns the owner key of the founder of testKey(i), apart from its node key.
 func testOwner(i int) Hex32 {
 	return blake3.Sum256(fmt.Appendf(nil, "owner-%d", i))
@@ -30,7 +33,7 @@ func testOwner(i int) Hex32 {
 func testNetwork(t *testing.T, n int) *Network {
 	t.Helper()
 
-	network := &Network{Name: "test", EpochLength: 1000}
+	network := &Network{Name: "test", BornAt: testBirth, EpochLength: 1000}
 
 	for i := range n {
 		f, err := NewFounder(testKey(i), testOwner(i), fmt.Sprintf("127.0.0.1:%d", 9000+i), MinValidatorStake)
@@ -79,6 +82,8 @@ func TestParseNetworkRules(t *testing.T) {
 		ok     bool
 	}{
 		{"empty name", func(n *Network) { n.Name = "" }, false},
+		{"no birth date", func(n *Network) { n.BornAt = 0 }, false},
+		{"born at the first instant", func(n *Network) { n.BornAt = 1 }, true},
 		{"shortest epoch", func(n *Network) { n.EpochLength = MinEpochLength }, true},
 		{"epoch too short", func(n *Network) { n.EpochLength = MinEpochLength - 1 }, false},
 		{"churn limit", func(n *Network) { n.MaxChurn = 1 }, true},
@@ -141,6 +146,8 @@ func TestParseNetworkStrict(t *testing.T) {
 		"repeated in another case": {`"name"`, `"Name":"x","name"`},
 		"field in another case":    {`"name"`, `"Name"`},
 		"missing max_churn":        {`"max_churn":0,`, ``},
+		"missing born_at":          {fmt.Sprintf(`"born_at":%d,`, testBirth), ``},
+		"negative born_at":         {fmt.Sprintf(`"born_at":%d`, testBirth), `"born_at":-1`},
 		"missing epoch_length":     {`"epoch_length":1000,`, ``},
 		"missing amount":           {`,"amount":10`, ``},
 		"missing owner":            {fmt.Sprintf(`"owner":"%x",`, network.Founders[0].Owner), ``},
@@ -182,6 +189,22 @@ func TestParseNetworkStrict(t *testing.T) {
 	for _, data := range []string{"", "null", "[]", `"x"`, "{}"} {
 		if _, err := ParseNetwork([]byte(data)); err == nil {
 			t.Errorf("%q accepted", data)
+		}
+	}
+}
+
+// TestBirthDateRefusalsSayWhy refuses a file without a birth date, or with a zero one,
+// and names the field.
+func TestBirthDateRefusalsSayWhy(t *testing.T) {
+	valid := string(encode(t, testNetwork(t, 1)))
+	field := fmt.Sprintf(`"born_at":%d,`, testBirth)
+
+	for name, data := range map[string]string{
+		"missing": strings.Replace(valid, field, ``, 1),
+		"zero":    strings.Replace(valid, field, `"born_at":0,`, 1),
+	} {
+		if _, err := ParseNetwork([]byte(data)); err == nil || !strings.Contains(err.Error(), "born_at") {
+			t.Errorf("%s: err = %v, want a refusal naming born_at", name, err)
 		}
 	}
 }

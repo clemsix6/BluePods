@@ -48,8 +48,8 @@ Commands:
                                          Print this node's founder entry: --key is
                                          the node key, --owner the owner key that
                                          holds the stake and the rewards
-  network new --name <s> --system-pod <wasm> [--epoch-length <n>]
-              [--max-churn <n>] --founder <entry.json>... --coin <pubkey-hex>=<amount>...
+  network new --name <s> --system-pod <wasm> [--born-at <RFC 3339 date>]
+              [--epoch-length <n>] [--max-churn <n>] --founder <entry.json>... --coin <pubkey-hex>=<amount>...
                                          Write a network file (stdout) and
                                          print its fingerprint (stderr)
   status                                 Show round, epoch, validator count, last commit
