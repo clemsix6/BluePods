@@ -64,7 +64,7 @@ func DecodeRequest(data []byte) (*AttestationRequest, error) {
 // PositiveResponse is a positive attestation response. It carries only the hash
 // and the BLS signature; the object data travels in a separate GetObject reply.
 type PositiveResponse struct {
-	Hash      [32]byte // Hash is BLAKE3(content || version)
+	Hash      [32]byte // Hash is the attestation hash of the object (see ComputeObjectHash)
 	Signature []byte   // Signature is the BLS signature (96 bytes)
 }
 

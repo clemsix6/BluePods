@@ -1094,8 +1094,8 @@ func (d *DAG) updateRound(round uint64) {
 // tryProduceVertex attempts to produce a vertex if conditions are met, then
 // gossips whatever the attempt decided to send.
 //
-// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. A fan-out
-// costs up to sendStreamTimeout per peer that is not keeping up, and roundMu is
+// The gossip runs OUTSIDE roundMu, and that separation is load-bearing. How long it
+// takes is up to the Broadcaster, which promises nothing, and roundMu is
 // the production lock every caller of SubmitTx takes — including handleSubmitTx,
 // which calls it inline on the client's request goroutine. Holding it across the
 // send queued every producer and every client submission behind the slowest peer
