@@ -352,8 +352,9 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
-anything after the reward coin, or an address that is empty or longer than an
-address can be. It is failed whole, like `bls_pop_invalid` below, because a
+anything after the reward coin, an address that is empty or longer than an
+address can be, or declared creations other than the one singleton a registration
+creates. It is failed whole, like `bls_pop_invalid` below, because a
 validator nobody can reach would still be elected to hold objects.
 
 `bls_pop_invalid` is the verdict on a `register_validator` transaction that

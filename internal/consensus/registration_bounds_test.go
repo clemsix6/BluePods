@@ -34,10 +34,11 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 	nullKey := make([]byte, blsKeyLen)
 
 	cases := map[string]struct {
-		addr   string // addr is the address registered
-		noKey  bool   // noKey registers without a BLS key
-		key    []byte // key replaces the sender's own BLS key, under the same proof
-		reason string // reason is the refusal expected, empty when the validator joins
+		addr   string   // addr is the address registered
+		noKey  bool     // noKey registers without a BLS key
+		key    []byte   // key replaces the sender's own BLS key, under the same proof
+		reps   []uint16 // reps replaces the declared creations, one singleton
+		reason string   // reason is the refusal expected, empty when the validator joins
 	}{
 		"ordinary address":          {addr: honestAddr},
 		"one byte":                  {addr: "x"},
@@ -50,6 +51,9 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 		"point at infinity as key":  {addr: honestAddr, key: append([]byte{0xC0}, nullKey[1:]...), reason: reasonBLSPoPInvalid},
 		"key shorter than it is":    {addr: honestAddr, key: nullKey[:47], reason: reasonBLSPoPInvalid},
 		"nothing but empty lengths": {addr: "", noKey: true, reason: reasonMalformedArgs},
+		"replicated creation":       {addr: honestAddr, reps: []uint16{5}, reason: reasonMalformedArgs},
+		"one creation too many":     {addr: honestAddr, reps: []uint16{0, 0}, reason: reasonMalformedArgs},
+		"no creation":               {addr: honestAddr, reps: []uint16{}, reason: reasonMalformedArgs},
 	}
 
 	for name, c := range cases {
@@ -72,7 +76,12 @@ func TestRegisterValidator_Bounds(t *testing.T) {
 				key, proof = nil, nil
 			}
 
-			register := rigTx{key: sender, fn: "register_validator", reps: []uint16{0},
+			reps := []uint16{0}
+			if c.reps != nil {
+				reps = c.reps
+			}
+
+			register := rigTx{key: sender, fn: "register_validator", reps: reps,
 				args: encodeRegisterValidatorArgsBorsh([]byte(c.addr), key, proof)}
 			atx := rig.sign(register)
 			verdict := rig.commit(t, atx)

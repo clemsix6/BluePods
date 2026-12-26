@@ -1486,8 +1486,9 @@ func buildReplicationMap(atx *types.AttestedTransaction) map[[32]byte]uint16 {
 //
 // It returns the reason the whole transaction must be failed for: args that are
 // not a registration's, or an address that is empty or too long (a validator
-// nobody can reach would still be elected to hold objects), or no BLS public key
-// the sender proves possession of (verifiedRegistrationBLSKey). Only the length of
+// nobody can reach would still be elected to hold objects), or declared creations
+// the pod fails on (createsOneSingleton), or no BLS public key the sender proves
+// possession of (verifiedRegistrationBLSKey). Only the length of
 // the address is judged: how an address parses depends on the version of the
 // library, and every node must reach the same verdict. Every other outcome,
 // including "this is not a registration at all", returns an empty reason and leaves
@@ -1507,7 +1508,7 @@ func (d *DAG) handleRegisterValidator(tx *types.Transaction) string {
 
 	// Parse network address, BLS pubkey and its proof of possession from the args
 	quicAddr, blsPubkeyBytes, blsPoP, wellFormed := genesis.DecodeRegisterValidatorArgs(tx.ArgsBytes())
-	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength {
+	if !wellFormed || quicAddr == "" || len(quicAddr) > genesis.MaxAddressLength || !createsOneSingleton(tx) {
 		return reasonMalformedArgs
 	}
 

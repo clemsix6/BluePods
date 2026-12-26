@@ -2251,6 +2251,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	senderVec := builder.CreateByteVector(sender[:])
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 	argsVec := builder.CreateByteVector(args)
 
 	types.TransactionStart(builder)
@@ -2258,6 +2259,7 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
 	txOff := types.TransactionEnd(builder)
 
@@ -2276,6 +2278,14 @@ func buildRegisterATX(t *testing.T, sender Hash, pod Hash, quicAddr string, blsP
 	builder.Finish(atxOff)
 
 	return builder.FinishedBytes()
+}
+
+// oneSingleton writes the creations a registration declares: one singleton.
+func oneSingleton(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
+	types.TransactionStartCreatedObjectsReplicationVector(builder, 1)
+	builder.PrependUint16(0)
+
+	return builder.EndVector(1)
 }
 
 // encodeRegisterValidatorArgsBorsh encodes register_validator args in Borsh format.
@@ -2312,6 +2322,7 @@ func buildRegisterATXWithReward(t *testing.T, sender Hash, pod Hash, quicAddr st
 	senderVec := builder.CreateByteVector(sender[:])
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 	argsVec := builder.CreateByteVector(args)
 
 	types.TransactionStart(builder)
@@ -2319,6 +2330,7 @@ func buildRegisterATXWithReward(t *testing.T, sender Hash, pod Hash, quicAddr st
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	types.TransactionAddArgs(builder, argsVec)
 	txOff := types.TransactionEnd(builder)
 
@@ -2348,12 +2360,14 @@ func buildRegisterATXWithShortSender(t *testing.T, pod Hash) []byte {
 	senderVec := builder.CreateByteVector(make([]byte, 16)) // short sender
 	podVec := builder.CreateByteVector(pod[:])
 	funcNameOff := builder.CreateString("register_validator")
+	createdVec := oneSingleton(builder)
 
 	types.TransactionStart(builder)
 	types.TransactionAddHash(builder, hashVec)
 	types.TransactionAddSender(builder, senderVec)
 	types.TransactionAddPod(builder, podVec)
 	types.TransactionAddFunctionName(builder, funcNameOff)
+	types.TransactionAddCreatedObjectsReplication(builder, createdVec)
 	txOff := types.TransactionEnd(builder)
 
 	types.AttestedTransactionStartObjectsVector(builder, 0)
