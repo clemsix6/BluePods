@@ -206,7 +206,7 @@ func (n *Node) handleClientConn(conn *quic.Conn) {
 // then reads it, dispatches it through the request handler, and writes the response.
 // The gates come before the body, so a request over an IP's budget is never read.
 func (n *Node) serveClientStream(ip string, stream *quic.Stream) {
-	defer stream.Close()
+	defer releaseStream(stream)
 
 	stream.SetReadDeadline(time.Now().Add(clientIdleTimeout))
 
