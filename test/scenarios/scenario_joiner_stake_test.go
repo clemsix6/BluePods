@@ -14,7 +14,7 @@ const (
 	// two sizes go together: once one founder is dead, the founders' weight alone is
 	// short of a quorum, and stays short if a single joiner votes, while everyone
 	// alive carries one.
-	joinerStakeFounders = 3
+	joinerStakeFounders = 4
 
 	// joinerStakeJoiners is how many validators join and bond as much as a founder. They
 	// are fewer than the founders, whose stake is all the faucet's reserve could match.
@@ -68,6 +68,7 @@ func TestScenarioJoinerStake(t *testing.T) {
 
 	t.Run("their_votes_replace_a_dead_founder", func(t *testing.T) {
 		c.Kill(joinerStakeFounders - 1)
+		c.Kill(joinerStakeFounders - 2)
 
 		w, coin := fundedWallet(stepCtx(t), t, cli, c.Node(0), 1_000_000)
 		_, hash, err := w.Split(cli, coin, 1_000, client.NewWallet().Pubkey())
