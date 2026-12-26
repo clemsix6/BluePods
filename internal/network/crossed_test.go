@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"BluePods/internal/events"
 )
 
 // settleTime is how long a test waits for something that must not happen, well above
@@ -73,6 +75,7 @@ func TestCrossedConnections_LosingOneKeepsThePeer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, lostByA := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
 			b, lostByB := newWatchedNode(t, Config{PrivateKey: generateTestKey(t), ListenAddr: "127.0.0.1:0"})
+			logs := captureEvents(t)
 			for _, n := range []*Node{a, b} {
 				if err := n.Start(); err != nil {
 					t.Fatalf("start: %v", err)
@@ -106,6 +109,11 @@ func TestCrossedConnections_LosingOneKeepsThePeer(t *testing.T) {
 			requireTalking(t, a, b)
 			if lostByA.Load()+lostByB.Load() != 0 {
 				t.Fatalf("a lost its peer %d times and b %d times, neither was gone", lostByA.Load(), lostByB.Load())
+			}
+
+			// One node found, on each side, whatever the number of connections.
+			if got := len(eventsNamed(t, logs, events.EvPeerConnected)); got != 2 {
+				t.Fatalf("%d %s events, want one per node", got, events.EvPeerConnected)
 			}
 		})
 	}

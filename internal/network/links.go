@@ -11,13 +11,15 @@ import "slices"
 // tell a second connection from the return of a peer whose first one is dead, and would
 // then close the one that works.
 
-// addLink records a new connection with a peer and returns how many peers are connected.
+// addLink records a new connection with a peer. It reports whether the peer is new, which
+// is when no other connection linked it to this node, and how many peers are connected.
 // It ends the previous connection the same peer opened, if any, so that dialing again and
 // again costs this node one connection. The side that dialed ends nothing: were both to
 // choose, each could end the connection the other keeps.
-func (n *Node) addLink(keyHex string, p *Peer) (peerCount int) {
+func (n *Node) addLink(keyHex string, p *Peer) (found bool, peerCount int) {
 	n.peersMu.Lock()
 	links := n.peers[keyHex]
+	found = len(links) == 0
 
 	var replaced *Peer
 	if i := slices.IndexFunc(links, func(l *Peer) bool { return !l.dialed }); i >= 0 && !p.dialed {
@@ -33,7 +35,7 @@ func (n *Node) addLink(keyHex string, p *Peer) (peerCount int) {
 		replaced.Close()
 	}
 
-	return peerCount
+	return found, peerCount
 }
 
 // removeLink forgets a connection that ended. It reports whether the peer is gone, which

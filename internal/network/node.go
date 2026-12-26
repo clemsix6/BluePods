@@ -490,10 +490,10 @@ func (n *Node) setupPeer(conn *quic.Conn, addr string, dialed bool) (*Peer, erro
 		sendSlot:  make(chan struct{}, 1),
 	}
 
-	peerCount := n.addLink(keyHex, peer)
-
-	logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
-	events.PeerConnected(keyHex)
+	if found, peerCount := n.addLink(keyHex, peer); found {
+		logger.Info("peer added", "pubkey", keyHex[:16], "total", peerCount)
+		events.PeerConnected(keyHex)
+	}
 
 	n.knownAddrsMu.Lock()
 	n.knownAddrs[keyHex] = addr
