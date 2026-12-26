@@ -54,7 +54,7 @@ The mock-up settles how it looks. The pages marked **redrawn** are drawn again f
 | `/names/[name]` | A name | What it points to, its owner, the time left | redrawn |
 | `/keys/[key]` | A key | Its coins, objects, names and stake, and what it did as far back as the node remembers | redrawn |
 
-**Words.** The interface is in English, in words anyone knows. A round goes through "Signing", "Confirming", then "Final": it is final once the rounds after it confirm it, not when two thirds of the stake have signed. The number of its transactions appears once it is final, and never before, since several vertices carry copies of the same one. A transaction is "Succeeded", "Failed" or "Rejected", and arrives in a list already decided. When its outcome is not known, its page says why, with the reason the node gives.
+**Words.** The interface is in English, in words anyone knows. A round goes through "Signing", "Confirming", then "Final": it is final once the rounds after it confirm it, not when two thirds of the stake have signed. The number of its transactions appears once it is final, and never before, since several vertices carry copies of the same one. A late vertex can still add a few. A transaction is "Succeeded", "Failed" or "Rejected", and arrives in a list already decided. When its outcome is not known, its page says why, with the reason the node gives.
 
 **What was checked.** The details of a page carry one line with the word of the library: "Proved by the network", "Signed by the nodes that keep it", or "Told by one node". There is no badge, and nothing in the lists.
 
@@ -80,12 +80,12 @@ interface Chain {
   validators(): Promise<Answer<Validator[]>>;
   rounds(before?: bigint): Promise<Answer<Page<Round>>>;
   round(number: bigint): Promise<Answer<Round | null>>;
-  transactions(of: { before?: Position } | { round: bigint }): Promise<Answer<Page<Tx>>>;
+  transactions(of: { round?: bigint; before?: Position }): Promise<Answer<Page<Tx>>>;
   transaction(hash: string): Promise<Answer<TxDetail | null>>;
   outcomes(hashes: string[]): Promise<Answer<(Outcome | null)[]>>;
   object(id: string): Promise<Answer<ObjectView | null>>;
   children(id: string): Promise<Answer<string[]>>;
-  resolve(name: string): Promise<Answer<NameView | null>>;      // null when nobody has it
+  resolve(name: string): Promise<Answer<NameView | null>>;      // null when anyone can take it
   identify(id: string): Promise<Answer<Kinds>>;
   live(): AsyncIterable<News>;
 }
@@ -93,7 +93,8 @@ interface Chain {
 
 - Identifiers are hexadecimal strings, amounts and rounds are `bigint`.
 - `live()` gives a snapshot, which replaces everything shown and can come back at any time, or an update, which adds to it. An update describes at most twenty transactions and says how many it leaves out, so a counter adds both.
-- An error carries the code of the library: `unreachable`, `entry_expired`, `other_network`, `other_version`, `busy`, `too_large`, `changed`, `refused`, `no_quorum`.
+- A name whose end has passed is still given while its owner alone can renew it, with that end. Otherwise it would read as free.
+- An error carries the code of the library: `unreachable`, `entry_expired`, `other_network`, `other_version`, `busy`, `too_large`, `changed`, `refused`, `no_quorum`, `not_found`, `internal`.
 
 The method names, the paging and the news are agreed with the library. The fields of each record follow the node queries design, and their final names come with its code. **They are therefore read in one folder, and a page never renames one.**
 
@@ -101,9 +102,9 @@ The method names, the paging and the news are agreed with the library. The field
 
 It implements the interface, in the page, from a seed. The same seed and the same clock always give the same network, so a test can state what it expects.
 
-- **It behaves like the real one.** Fifty-four nodes, two of them silent. Two rounds per second when nobody uses it, up to twenty under load. A round becomes final with the first anchor above it, so the number of rounds to wait varies. The number of transactions of a round appears when it is final. A late vertex can join a round that is already final.
+- **It behaves like the real one.** Fifty-four nodes, two of them silent. Two rounds per second when nobody uses it, and up to twenty as soon as it has work, depending on how far apart its nodes are. A round becomes final with the first anchor above it, so the number of rounds to wait varies. The number of transactions of a round appears when it is final. A late vertex can join a round that is already final.
 - **It says what a node says, no more.** A failed transaction, a rejected one with each reason, an outcome that is being asked then arrives, one that never comes, a transaction too old to be described, updates that leave transactions out.
-- **It breaks on request.** The address takes `?sample=` followed by `unreachable`, `cut`, `empty`, `idle`, `busy` or `late`, so every situation of section 7 can be opened and tested. The parameter goes away with the sample.
+- **It breaks on request.** The address takes `?sample=` followed by `unreachable`, `cut`, `empty`, `idle`, `busy`, `late` or `new`, so every situation of section 7 can be opened and tested. The parameter goes away with the sample.
 - **It is honest.** While the sample answers, the foot of every page says "Sample network".
 - It carries no name of a person, no real address of a machine (documentation ranges only), and no figure taken from another product.
 
@@ -112,9 +113,9 @@ It implements the interface, in the page, from a seed. The same seed and the sam
 The feed speaks up to ten times per second. A screen that moved with it would never rest, and nobody could read it.
 
 - **The screen has its own pace.** What arrives is recorded at once and shown at the next step of the screen. The validated mock-up moves one step every 1.2 seconds and rests half of the time. The strip groups rounds as the validated drawing says.
-- **It stops under the pointer,** and shows the latest state as soon as the pointer leaves. A touch screen has no such pointer, so it never stops there.
+- **It stops under the pointer,** and shows the latest state as soon as the pointer leaves. It stops as well where the keyboard is. A touch screen has no such pointer, so it never stops there.
 - **A hidden tab does no work,** and shows the latest state when it comes back.
-- **It never pretends.** When the feed is cut, the page says so and the figures stay, dated. When the time of the last decided round is behind the clock of the page while rounds go on, the network is catching up after a stop: one line says that dates are late and that nothing is lost.
+- **It never pretends.** When the feed is cut, the page says so and the figures stay, dated. When the time of the last decided round is far behind the clock of the node that answers while rounds go on, the network is catching up after a stop: one line says that dates are late and that nothing is lost.
 - **With reduced motion,** everything stays up to date and nothing moves.
 
 A figure and the curve next to it never contradict each other: both come from the same record.
