@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Keys</title>
+<script type="module">
+// Runs twice: the second load finds in storage what the first one made.
+import { keys } from "/bluepods/bluepods.js";
+import { assert, check, done, rejected } from "./report.js";
+
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const message = crypto.getRandomValues(new Uint8Array(32));
+const tx = new Uint8Array([1, 2, 3]);
+
+async function judge(publicKey, signed, signature, secret = "") {
+  const response = await fetch("/signature", {
+    method: "POST",
+    body: JSON.stringify({ publicKey, message: hex(signed), signature: hex(signature), secret }),
+  });
+  return response.json();
+}
+
+// The record as the library stored it, read without the library.
+function stored(name) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open("bluepods");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const request = opening.result.transaction("keys").objectStore("keys").get(name);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        opening.result.close();
+        resolve(request.result);
+      };
+    };
+  });
+}
+
+const first = sessionStorage.getItem("made") === null;
+
+if (first) {
+  await check("create gives a secret and a public key", async () => {
+    const { key, secret } = await keys.create("player");
+    assert(/^[0-9a-f]{64}$/.test(secret), "the secret is not 64 hexadecimal characters");
+    assert(/^[0-9a-f]{64}$/.test(key.publicKey), "the public key is not 64 hexadecimal characters");
+    assert(key.name === "player", "the key has another name");
+
+    const verdict = await judge(key.publicKey, message, await key.sign(tx, message), secret);
+    assert(verdict.valid && verdict.same, `Go says ${JSON.stringify(verdict)}`);
+    sessionStorage.setItem("made", JSON.stringify({ publicKey: key.publicKey, secret }));
+  });
+
+  await check("a taken name is refused", async () => {
+    await rejected(keys.create("player"), "exists");
+    await rejected(keys.import("player", "11".repeat(32)), "exists");
+
+    const { secret, publicKey } = JSON.parse(sessionStorage.getItem("made"));
+    const again = await keys.import("player", secret);
+    assert(again.publicKey === publicKey, "importing the same key under its name gives another");
+  });
+
+  location.reload();
+} else {
+  const made = JSON.parse(sessionStorage.getItem("made"));
+
+  await check("the stored key cannot be exported", async () => {
+    const { key } = await stored("player");
+    for (const format of ["pkcs8", "jwk", "raw"]) {
+      let exported = false;
+      try {
+        await crypto.subtle.exportKey(format, key);
+        exported = true;
+      } catch {}
+      assert(!exported, `exported as ${format}`);
+    }
+  });
+
+  await check("open after a reload gives a key that signs", async () => {
+    const key = await keys.open("player");
+    assert(key?.publicKey === made.publicKey, "the public key changed");
+    assert((await keys.open("nobody")) === null, "a name never used gives a key");
+    assert((await keys.list()).join() === "player", "the list is not the one key made");
+
+    const verdict = await judge(key.publicKey, message, await key.sign(tx, message));
+    assert(verdict.valid, "Go refuses the signature");
+  });
+
+  await check("import of the secret signs as Go does", async () => {
+    const copy = await keys.import("copy", made.secret);
+    assert(copy.publicKey === made.publicKey, "another public key");
+
+    const signature = await copy.sign(tx, message);
+    const original = await (await keys.open("player")).sign(tx, message);
+    assert(hex(signature) === hex(original), "two signatures of one message differ");
+
+    const verdict = await judge(copy.publicKey, message, signature, made.secret);
+    assert(verdict.valid && verdict.same, `Go says ${JSON.stringify(verdict)}`);
+  });
+
+  await check("a bad secret is refused and stores nothing", async () => {
+    const before = await keys.list();
+    for (const secret of [made.secret.slice(0, -1) + "g", made.secret.slice(0, -1), ""]) {
+      await rejected(keys.import("bad", secret), "bad_secret");
+    }
+    assert((await keys.open("bad")) === null, "a bad secret stored a key");
+    assert((await keys.list()).join() === before.join(), "the list changed");
+  });
+
+  await check("create fails before the secret when storage fails", async () => {
+    // A known seed, so that the secret can be looked for in what the error says.
+    const secret = "5a".repeat(32);
+    crypto.getRandomValues = (bytes) => bytes.fill(0x5a);
+    indexedDB.open = () => {
+      throw new DOMException("the storage is gone", "UnknownError");
+    };
+
+    const error = await rejected(keys.create("lost"), "storage");
+    const said = [error.message, String(error.detail), String(error), error.stack ?? ""].join(" ");
+    assert(!said.includes(secret), "the error holds the secret");
+  });
+
+  await done();
+}
+</script>
