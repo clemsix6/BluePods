@@ -27,18 +27,18 @@
 
 The inputs the spec implies and that no obvious test covers, each pinned in the task that owns the code:
 
-1. The clock of the owner's computer is ten minutes off, which is common on a laptop that slept. Every signed request would be too old. The page takes the time from the node's answers and never from the computer (task 1.2, and 6.2 in the page).
+1. The clock of the owner's computer is ten minutes off, which is common on a laptop that slept. Every signed request would be too old. The page takes the time from the node's answers (task 1.2, and 6.2 in the page).
 2. The browser sends the same request twice by itself after a cut connection. The action happens once, and the second one is told that the number was used (task 1.1).
 3. The disk is full, which is when the owner opens the page. `dashboard.bin` cannot be written: the node goes on, the page works from memory and says it (task 2.1).
 4. The node starts for the first time, or has just joined. No measure, no epoch, no reward: each screen says "nothing yet", and no percentage is computed out of zero (tasks 2.4 and 3.2).
-5. The machine's clock jumps back an hour. Quarter hours never go backwards and none is written twice (task 2.1).
+5. The machine's clock jumps back an hour. The owner stays in, since requests are judged on a clock that never goes back (task 1.1). Quarter hours never go backwards and none is written twice (task 2.1).
 
 ## Order
 
 | Batch | Delivers | Waits for |
 |---|---|---|
 | 1 `review` | The door, the way in, and the attacks against it | batch 2 of the browser access plan (#72), for its browser tests |
-| 2 | What the node measures by itself, the file, the journal | nothing more |
+| 2 | What the node measures by itself, the file, the journal | batch 1 |
 | 3 `review` | Rounds signed, missed, and why. The feed over the door | #69, #16, batch 3 of #72 |
 | 4 | Settings, restart, departure, alerts | #16, the staked entry work, the forgetting history work |
 | 5 | What the node earns, and who is behind it | #54, the staked entry work |
@@ -77,14 +77,30 @@ func ReadAccess(keyPath string) (Access, error)
 
 // Link returns an address that lets one browser in, for five minutes, once.
 func (a Access) Link(now time.Time) string
+
+// Gate decides who comes in, and remembers what was used.
+type Gate struct { /* … */ }
+
+// NewGate opens a gate. handed is what the program before this one left, nil on an ordinary start.
+func NewGate(a Access, now func() time.Time, handed *Handover) *Gate
+
+func (g *Gate) Enter(code string, key ed25519.PublicKey) (pass string, err error)
+func (g *Gate) Check(r *http.Request) (ed25519.PublicKey, error) // everything but the body
+func (g *Gate) Time() time.Time                                  // the clock of requests, which never goes back
+func (g *Gate) HandOver() Handover
+
+// Handover is what a restart asked from the page must not forget.
+type Handover struct { /* the numbers and the codes used, with their end, and the clock of requests */ }
 ```
 
 - **The file** is `<key path>.dashboard`, JSON, mode 0600, written beside and renamed. `ReadAccess` refuses a file others can read, and says so.
 - **The name** is 128 random bits in lowercase hexadecimal. It fits in one label of a host name.
 - **A code** is `<end>.<mac>` and lasts five minutes, a pass is `<public key>.<end>.<mac>` and lasts thirty days. The MAC is HMAC-SHA256 over a label of its own, then the fields, each with its length. Compared in constant time.
+- **A used code** is remembered with the key it let in, until its end. The same code with the same key gives a pass again: an answer lost on the way must not look like an intruder. With another key it is "already used".
 - **A signed request** has the headers `Pass`, `Number`, `Time`, `Body-Hash`, `Signature`. The signature is Ed25519 over: a label, the method, the path with its query, the host, the number, the time, the SHA-256 of the body, one per line. The hash travels in its header so that the signature is checked before the body is read. The body is then read and compared, and nothing acts on it before that.
-- **Order of the checks:** pass, time within thirty seconds, signature, number. A number is remembered only after a good signature, so a stranger cannot fill the memory. It is forgotten once its time is refused anyway.
-- **A request older than this start is refused.** After a restart asked from the page, the list of numbers is empty, and this is what stops a request sent twice across it.
+- **Order of the checks:** pass, time within thirty seconds either way, signature, number. A number is 128 random bits, remembered for its key and only after a good signature, so a stranger cannot fill the memory. It is forgotten once its time is refused anyway.
+- **Two clocks.** Requests are judged on `Gate.Time`, which starts from the machine's clock and then only goes forward: a machine whose clock is set back an hour keeps its owner in. Codes and passes follow the machine's clock, which `bpctl` uses.
+- **A restart from the page hands over** the numbers, the codes and the clock, in the access file, written once the door accepts nothing more and erased by the program that reads it. So nothing works twice across a restart, and a request signed just before it is still good just after. The clock goes on from the later of the two, the one handed over and the machine's.
 
 - [ ] **Test** `TestCode`: once, twice, one second before and after its end, one of another access, one character changed. The refusals differ in their reason only for "already used".
 - [ ] **Test** `TestPass`: the same, with the public key replaced by another valid one.
@@ -92,7 +108,10 @@ func (a Access) Link(now time.Time) string
 - [ ] **Test** `TestSigned_BodyIsTheOneHashed`: a good signature over the hash of another body. The body is refused, and the handler was never called.
 - [ ] **Test** `TestSigned_NumberOnce`: the same request twice, the second refused as already used. A hundred at once with one number: exactly one passes.
 - [ ] **Test** `TestSigned_MemoryIsBounded`: 100,000 requests with bad signatures leave nothing. A million good ones over an hour of a false clock leave at most a minute's worth.
-- [ ] **Test** `TestSigned_BeforeThisStart`: a good request dated one second before the start is refused.
+- [ ] **Test** `TestGate_HandedOver`: a code and a request used before the handover, a request dated twenty seconds ahead among them, are refused after it. A request signed before and sent after passes once. Without the handover, the test sees each of them pass.
+- [ ] **Test** `TestGate_ClockSetBack`: the machine's clock goes back an hour, then ahead by two. The page that was in stays in, and a new link works in both cases.
+- [ ] **Test** `TestGate_LostAnswer`: the same code with the same key gives a pass that works, with another key it does not.
+- [ ] **Test** `TestSigned_NumbersArePerKey`: two pages that draw the same number both pass.
 - [ ] **Test** `TestAccessFile`: mode, a file readable by others, a damaged one, none, a write that fails in the middle and leaves the previous one whole.
 - [ ] Commit: `Who may enter the local page of a node`
 
@@ -105,7 +124,7 @@ func (a Access) Link(now time.Time) string
 ```go
 // Config is what a door needs to open.
 type Config struct {
-	Access  Access                          // Access is who may come in
+	Gate    *Gate                           // Gate decides who comes in
 	Command string                          // Command prints a new link, shown to a page that lost its access
 	Files   fs.FS                           // Files is the page, nil when the program was built without it
 	Answers map[string]Handler              // Answers holds the signed requests, by path
@@ -120,18 +139,21 @@ func (d *Door) Close(ctx context.Context) error        // waits for the requests
 ```
 
 - **`Listen`** fails if either address is taken. A machine without IPv6 is not an error.
-- **The guard** comes before anything else, in this order. Host: exactly `<name>.localhost`, any port. `Sec-Fetch-Site`: `same-origin`, or `none` for a `GET` of `/`, or absent for a `GET` of a file. `Origin`: on a `POST`, exactly `http://` then the host.
-- **Another name in `.localhost`** gets the reason `other_start` on a `POST`, and on a `GET` of `/` a page without script that says how to print a link, without the path of the key. Same rules of site and origin as above. The page left open gets the reason, and knows the command to show since it entered.
-- **Every answer** carries the headers of the trial: content policy (`default-src 'none'`, then own address only for scripts, worker, WebAssembly, styles, images, connections, no frame), `Cross-Origin-Resource-Policy`, `nosniff`, `no-referrer`, `no-store`, and `Node-Time`, which is where the page takes the time from.
-- **Only `GET /`, the files, and `POST`** exist. Reasons are short codes in JSON, with the status.
-- **Bounds:** headers in five seconds, the whole request in ten, one megabyte, sixty-four at once, counted **after** the signature is checked. Connections that have not signed anything yet are 256 at most: past that, the oldest of them is closed, so that strangers push out strangers and never keep the owner waiting.
+- **The guard** comes before anything else, in this order. Host: exactly `<name>.localhost`, any port. `Sec-Fetch-Site`: `same-origin`, or `none` for the page itself, or absent for a `GET` of a file. `Origin`: on a `POST`, exactly `http://` then the host.
+- **Another name in `.localhost`** gets the reason `other_start` on a `POST`, and on a `GET` of the page a text without script that says to print a new link, as the first time, and shows no command. An owner must not learn to paste what an old address shows: a program that took the port can still answer there. Same rules of site and origin as above. The page left open gets the reason, and knows the command to show since it entered.
+- **Every answer** carries the headers of the trial: content policy (`default-src 'none'`, then own address only for scripts, worker, WebAssembly, styles, images, connections, no frame), `Cross-Origin-Resource-Policy`, `nosniff`, `no-referrer`, `no-store`, and `Node-Time`, the clock of the gate, which is where the page takes the time from. A refusal carries it as well.
+- **Only the page, its files, and `POST`** exist. A `GET` of an address that is no file and has no extension gives the page, since the explorer inside has addresses of its own and an owner reloads them. A missing file is a 404. Reasons are short codes in JSON, with the status.
+- **The policy is never loosened for the page.** A page that needs a script written inside its HTML does not start here: task 6.5 checks what is carried.
+- **Bounds:** headers read in five seconds, the whole request in ten, which bounds reading and not the answer, since the feed holds one for longer, one megabyte, sixty-four at once, counted **after** the signature is checked. Connections that have not signed anything yet are 256 at most: past that, the oldest of them is closed, so that strangers push out strangers and never keep the owner waiting.
 - `POST /enter` takes `{code, key}` and gives `{pass, command}`. `POST /renew` gives a new pass to a signed request.
 
 - [ ] **Test** `TestGuard`: a table of every combination of host, site, origin and method that matters, with the verdict. It includes `127.0.0.1`, `localhost`, `[::1]`, the name in capitals, the name with a final dot, a name that ends in `.localhost.evil.example`, an empty host, two `Host` values, and a public address as a proxy would write it.
 - [ ] **Test** `TestDoor_EveryPathNeedsASignature`: walks the routes of the door, and fails for a route added later that answers without one.
 - [ ] **Test** `TestDoor_HeadersEverywhere`: refusals and errors carry them too.
-- [ ] **Test** `TestDoor_StrangersDoNotLockOut`: a hundred connections that send one byte per second and a hundred unsigned requests. The owner is answered within a second.
-- [ ] **Test** `TestDoor_OtherStart`: the reason, the page, no script in it, no path of the key in it.
+- [ ] **Test** `TestDoor_StrangersDoNotLockOut`: a thousand connections, half that send one byte per second and half that send unsigned requests without pause, then the owner arrives, last. They are answered within a second. With the closing of the oldest removed, the test fails.
+- [ ] **Test** `TestDoor_OtherStart`: the reason, the page, no script and no command in it.
+- [ ] **Test** `TestDoor_InnerAddress`: `/`, an address of the explorer, a file, a missing file, each opened and reloaded.
+- [ ] **Test** `TestDoor_LongAnswer`: a handler that answers after thirty seconds is not cut.
 - [ ] **Test** `TestDoor_CloseWaits`: a request in progress ends, a new one is refused, and the time limit of the context holds.
 - [ ] **Test** `TestListen`: `::1` taken alone, `127.0.0.1` taken alone: an error, and nothing left open.
 - [ ] Commit: `A door on the machine only`
@@ -141,16 +163,19 @@ func (d *Door) Close(ctx context.Context) error        // waits for the requests
 **Files:** Modify `cmd/node/config.go`, `node.go`, `internal/events/catalog.go`, `internal/events/node.go`, `cmd/cli/main.go`, `test/harness/options.go`, `node.go`. Create `cmd/node/dashboard.go`, `cmd/node/dashboard_test.go`, `cmd/cli/dashboard.go`, its test.
 
 - `--dashboard <port>`, 0 for none. Without `--key`, an error that says why.
-- `bpctl --key <path> dashboard` prints the link and nothing else, so it can be piped to `open`. No access file: it says that the node was not started with `--dashboard`.
+- **The order of a start:** take the port, then write the access file, then answer. The file is erased at a normal stop, and when the door does not open.
+- **`bpctl --key <path> dashboard`** prints the link on its output, and beside it, on the error output, to paste it in the address bar. The help says not to hand it to a command that opens it: every account of a machine can read the arguments of a program, and use the code first.
+- **It first makes sure that the node answers.** It enters by itself, on each of the two addresses, with a key it throws away, and checks the pass with the secret, which only the node can satisfy. Else it says that the node is stopped, that it was started without `--dashboard`, or that another program holds the port, and prints no link.
 - Events `dashboard.opened`, attribute `port`, and `dashboard.unavailable`, attribute `reason`. Neither carries the name, a code or a link. A taken port is the second event, a warning in the log, and a node that runs.
-- The door opens before the node joins or replays, so the page can say that it is catching up. It closes in `Node.Close`, before the snapshot manager.
-- One answer to begin with, `now`: version, public key, address, mode, running since, stage (joining, resuming, running), round, epoch, peers.
+- The door opens before the node joins or replays, so the page can say that it is catching up. A node that joins sets its DAG later (`cmd/node/sync.go`), while the page already asks: the door reads it through an atomic pointer, and `now` has no round before it is there. It closes in `Node.Close`, before the snapshot manager.
+- One answer to begin with, `now`: version, from `debug.ReadBuildInfo` (the revision, and whether it was modified, or absent), public key, address, mode, running since, stage (joining, resuming, running), round, epoch, peers.
 
 - [ ] **Test** `TestConfig_Dashboard`: each accepted and refused combination.
 - [ ] **Test** `TestNode_NoDashboardNothing`: no option, no goroutine, no file, no port.
 - [ ] **Test** `TestNode_PortTaken`: the node runs, and the event says so.
 - [ ] **Test** `TestLogs_NoSecret`: a full run through entering, a refusal and closing, at debug level: neither the name, the code, the pass nor the secret is in the log.
-- [ ] **Test** `TestBpctlDashboard`: the printed link enters a door opened on the same file.
+- [ ] **Test** `TestBpctlDashboard`: the printed link enters a door opened on the same file. No link, and the right reason: no file, a file left by a node that crashed, a port held by a program that answers everything with 200, one that holds a single address of the two.
+- [ ] **Test** `TestNow_WhileJoining`: asked without pause during a join, under `-race`.
 - [ ] Commit: `A node opens a local page for its owner`
 
 ### Task 1.4: attacked in browsers (integration)
@@ -159,7 +184,8 @@ func (d *Door) Close(ctx context.Context) error        // waits for the requests
 
 The trials of the design are the model: a door with and without its protections, a hostile site at another address, and a program that takes the port.
 
-- [ ] **Test** `TestDoor_HostileSite`: read, simple `POST`, `POST` with headers, image, script, frame, form, and a domain that resolves to `127.0.0.1`, first against a door whose guard is off, where the test must see at least the image, the script and the frame succeed. Then against the real one: nothing.
+- [ ] **Test** `TestDoor_HostileSite`: read, simple `POST`, `POST` with headers, image, script, frame, form, and a domain that resolves to `127.0.0.1`, against the real door: nothing. Then with each protection removed in turn, where the test must see the attempt that this one stops succeed: `Host`, `Origin`, `Sec-Fetch-Site`, the policy against frames, the one on resources.
+  - **The door has no switch for that.** The test puts a proxy of its own in front of the real door, which rewrites one request header or drops one answer header at a time, and which receives the reports of the pages, since the policy of the door lets them talk to nobody else.
 - [ ] **Test** `TestDoor_Owner`: enters, signs, reloads and is still in. The key of the page cannot be exported. A code used twice is refused.
 - [ ] **Test** `TestDoor_PortStolen`: the node stops, a program takes the port, records, uses the key, installs a worker. The node starts again. Nothing recorded passes, the page left open shows how to print a link, and the new link reaches the real page with no worker in the way.
 - [ ] By hand, before the batch is called green: Safari on the machine, and an iPhone simulator. Quote both.
@@ -226,7 +252,7 @@ func (s *Storage) Sizes(prefixes ...[]byte) []uint64
 - Bytes of closed connections are added to a total, so the curve never goes down.
 - Read every five seconds while a page asks, every minute otherwise.
 
-- [ ] **Tests:** a figure that cannot be read is absent and not zero; processor time over an interval, on several cores; a peer that leaves and comes back; the sizes of a database filled with known amounts under two prefixes, within a tenth.
+- [ ] **Tests:** a figure that cannot be read is absent and not zero; processor time over an interval, on several cores; a peer that leaves and comes back; the sizes of a database filled with known amounts of random content under two prefixes and then flushed, within a tenth: what is not flushed is not counted, and what repeats is compressed.
 - [ ] Commit: `What a node uses of its machine`
 
 ### Task 2.3: the journal
@@ -240,9 +266,9 @@ A line has a time, a kind, up to three numbers, a key, and a short text. The pag
 
 ### Task 2.4: the page's questions about it (integration)
 
-**Files:** Modify `cmd/node/dashboard.go`, `internal/consensus/scanner.go` (counts by number of holders). Create `internal/dashboard/answers.go`, its test.
+**Files:** Modify `cmd/node/dashboard.go`, `internal/consensus/scanner.go` (counts by number of holders), `internal/aggregation/handler.go` (proofs given). Create `internal/dashboard/answers.go`, its test, and the benchmark of the commit loop in `internal/consensus` if #69 has not brought its own by then.
 
-`now` gains the machine, the disk, the objects kept, the proofs given and the last twenty objects this node signed, which live in memory only. New: `history {kind, since}`, `peers {after}`, `journal {after}`, a hundred lines each at most, with a continuation. The date the disk fills up comes from the last seven days: at least two days of measures, a rise, and less than three months away, or it is absent.
+`now` gains the machine, the disk, the objects kept, the proofs given and the last twenty objects this node signed, which live in memory only. A quarter hour gains the stake of this node, own and delegated, read from the validator set. New: `history {kind, since}`, `peers {after}`, `journal {after}`, a hundred lines each at most, with a continuation. The date the disk fills up comes from the last seven days: at least two days of measures, a rise, and less than three months away, or it is absent.
 
 - [ ] **Tests:** each list at its limit and past it; a node with no measure at all; the filling date with a flat disk, a falling one, two days, one hour; the count of objects equal to what the state holds after an epoch.
 - [ ] **Check:** the benchmark of the commit loop, with the dashboard open and a page asking, against none: within 5%. Quote both.
@@ -278,9 +304,9 @@ The message gains the vertices of this node that the decision applied, by round,
 
 **Files:** Create `internal/dashboard/node.go`, its test. Modify `cmd/node/dashboard.go`.
 
-`POST /node` takes one client message and gives the answer, from the closed list of the browser entry and through the same handler, without the limits for strangers. `POST /feed {series, after}` gives the announcements after a number, at once if there are some, or empty after twenty-five seconds. It uses the buffer of #69 as one more reader.
+`POST /node` takes one client message and gives the answer, from the closed list of the browser entry and through the same handler, without the limits for strangers. `POST /feed {series, after}` gives the announcements after a number, at once if there are some, or empty after twenty-five seconds. It uses the buffer of #69 as one more reader. `POST /network` gives the network file and the committee of this node, dated by it, which is where the library starts (task 6.1).
 
-- [ ] **Tests:** a message outside the list is refused; an answer above the size of the door's answers; the feed resumes, gives a snapshot for another series, returns at once when the node closes; two tabs do not take each other's announcements.
+- [ ] **Tests:** a message outside the list is refused; an answer above the size of the door's answers; the feed resumes, gives a snapshot for another series, returns at once when the node closes; two tabs do not take each other's announcements; the committee given is the one the node holds, before and after an epoch.
 - [ ] Commit: `The explorer works through the local door`
 
 ### Task 3.4: on a cluster (integration)
@@ -299,6 +325,7 @@ The message gains the vertices of this node that the decision applied, by round,
 - `settings.json` in the data directory: history kept, alerts that are on. Read strictly: an unknown field, a value out of range or a damaged file stops the start with its name.
 - The command line wins, and the answer says which ones are fixed there.
 - `act/free-space` lowers the history to its minimum. The answer gives what it will give back.
+- **Every action** writes the event `node.action`, with the action and its outcome, and a line among the actions, whoever asked. This task brings both, for the space and the settings. Tasks 4.2 and 4.3 use them.
 
 - [ ] **Tests:** each refusal; written beside and renamed; a change takes effect without a restart; an option given on the command line cannot be changed from the page; the departure alert has no switch, and a file that tries to turn it off is refused.
 - [ ] Commit: `A node's settings change without a restart`
@@ -308,16 +335,18 @@ The message gains the vertices of this node that the decision applied, by round,
 **Files:** Create `cmd/node/restart.go`, `restart_unix.go`, `restart_other.go`, their tests. Modify `cmd/node/main.go`, `config.go` (`--check`), `node.go`, `internal/network/node.go` (close waits), `cmd/node/tui/dashboard.go` (closes from outside).
 
 - `--check` reads the options, the key, the settings and the system pod, opens no database and no port, prints what is wrong, and exits. A program that does not know `--check` fails, which is a refusal.
-- **Order:** the check, the door answers `restarting` to all that comes, requests in progress end, the terminal view closes, the node closes, then the program replaces itself. Thirty seconds at most before the last step. Just before it, the door stops accepting: what arrives then waits in the system for the next program.
+- **Order:** the check, the door answers `restarting` to all that comes before its gate looks at it, requests in progress end, the terminal view closes, the node closes, then the program replaces itself. Thirty seconds at most before the last step. Just before it, the door stops accepting, what arrives then waits in the system for the next program, and the gate writes its handover (task 1.1).
+- **One goroutine owns the end of a node,** the main one. The door only asks it. Today the terminal view, a signal and an error each lead to `Node.Close`, and a second call would panic on a closed channel: `Close` does its work once, and whoever calls it again waits for the first. Only the main goroutine leaves the program or replaces it.
+- **Absent while the node joins,** since nothing serves yet, as on a system that cannot replace a program by another. Absent from `now`, it is absent from the page.
 - **The two sockets go to the new program** through inherited descriptors, named in one variable of the environment that it reads, checks and erases. It takes its access from the file beside the key instead of drawing a new one. A descriptor that is not a listener on the right port is refused, and the door opens as on any start.
-- Refused within a minute of the start, and while another restart runs.
-- `node.stopping` gains the reason `restart`. Every action writes the event `node.action`, with the action and its outcome, and a line among the actions: here, in task 4.1 for the space and the settings, in 4.3 for the departure.
-- On a system that cannot replace a program by another, the action is absent from `now`, and so from the page.
+- Refused within a minute of the start, and while another restart runs. The delay is a field of the type that restarts, which the tests set to zero, all but the one that checks the refusal.
+- `node.stopping` gains the reason `restart`.
 - If replacing the program fails, the node has already closed: it logs why and exits with an error, so that a supervisor starts it.
 
 - [ ] **Test** `TestCheck`: a good set of options, an unknown one, a missing key, a damaged settings file. No file is created or changed.
 - [ ] **Test** `TestRestart_KeepsThePort`, on Linux and macOS: a real child process, restarted ten times, a client that asks without pause and never fails, and another program that tries to take the port without pause and never does.
-- [ ] **Test** `TestRestart_KeepsTheAccess`: the same page goes on, and a request sent twice across the restart acts once.
+- [ ] **Test** `TestRestart_KeepsTheAccess`: the same page goes on, a request sent twice across the restart acts once, and a code used before it is refused after it.
+- [ ] **Test** `TestClose_Once`: a signal, the terminal view and a restart at the same moment, in each order. One close, one end.
 - [ ] **Test** `TestRestart_Refused`: the program gone, replaced by one that refuses an option, by one without `--check`: the node still answers.
 - [ ] **Test** `TestRestart_UnderLoad`: requests of clients and peers in progress. No read of a closed database.
 - [ ] Commit: `A node restarts without closing its door`
@@ -338,7 +367,7 @@ The message gains the vertices of this node that the decision applied, by round,
 
 **Files:** Create `internal/dashboard/alerts.go`, `notify.go`, their tests. Modify `cmd/node/config.go` (`--alert-url`).
 
-- The five of section 7, each a rule over the measures, looked at every ten seconds. Raised once, cleared once.
+- The five of section 7, each a rule over the measures, the stake of task 2.4 among them, looked at every ten seconds. Raised once, cleared once.
 - Sent as `{"node": …, "alert": …, "text": …, "since": …}` over HTTPS, no redirect followed, ten seconds, three tries with growing pauses, from a queue of its own of thirty-two. `text` is one plain sentence, since most services show only that.
 - `act/test-alert` sends one, at most once a minute.
 
@@ -396,10 +425,11 @@ Who writes the screens is settled with the design work before this batch is disp
 **Files:** Create the page's `access.js` and its test pages.
 
 - Reads the code, erases it from the address, makes the key, stores it with the pass, asks for a new pass once a day.
-- Takes the time from `Node-Time`: the difference with its own clock, kept small by each answer.
+- Takes the time from `Node-Time`: the difference with its own clock, corrected by each answer. **It follows a time that falls behind, and refuses one more than thirty seconds ahead of what its own clock expected:** it then stops and asks to be reloaded. A program that takes the port can so never obtain a request it could keep for later.
+- A request refused for its time alone is signed again and sent once more, with the time the refusal gives. A computer that slept needs it.
 - Four states with a screen each: no access, stopped, restarted ("the node restarted, print a new link", with the command to copy), restarting from the page.
 
-- [ ] **Tests:** a clock an hour off, in both directions; the four states, each reached for real; no text of the browser's own errors on the screen; two tabs; a hidden tab asks for nothing.
+- [ ] **Tests:** a clock an hour off, in both directions; a node's time that jumps an hour ahead under an open page, which then signs nothing more; one that falls an hour behind, which it follows; the four states, each reached for real; no text of the browser's own errors on the screen; two tabs; a hidden tab asks for nothing.
 - [ ] Commit: `The owner's page opens, and knows when it no longer can`
 
 ### Task 6.3: the screens
@@ -420,10 +450,11 @@ The six pages and the explorer, from the design work's components, over the answ
 
 ### Task 6.5: inside the program (integration)
 
+- **What is carried holds no script written inside its HTML,** which the policy of the door would refuse. The export puts the script that starts the page in a file. The build reads each HTML file and fails on one that holds any.
 - The page is built by a recipe and embedded under a build tag. Without it, the node compiles and its door says that the page was not included. The build of releases uses the tag, and CI checks both.
 
 - [ ] **Test** `TestBrowser_OwnerJourney`, Chrome and Firefox: the link of `bpctl`, the six pages, a payment seen in the feed, a restart, a stop and the message, a new link.
-- [ ] By hand: Safari, an iPhone through a tunnel, and a tunnel from another computer. Quote each.
+- [ ] By hand: Safari, an iPhone through a tunnel, and a tunnel from another computer, with the command of section 3, then with one of the two addresses already taken there: `ssh` must stop. Quote each.
 - [ ] Commit: `A node carries its page`
 
 ---
