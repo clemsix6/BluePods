@@ -15,15 +15,16 @@
 | Needed before | What must be in `main` |
 |---|---|
 | Batch 1 | nothing |
-| Batch 2 | #23, #32, #48, #17, #19, #28, #31, #40, and the design of how the holders of an object are chosen, which adds a field to the leaf of an object |
+| Batch 2a | #23, #32, #48, #17, #19, #28, #31, #40 |
+| Batch 2b | #54, which rewrites the epoch state that Task 5 encodes |
 | Batch 3 | #33, the three-round commit and common depth of #16, and the end of a node's early registration of itself |
 | Batch 4 | #27 with its fuzz targets, #55 |
-| Batch 6 | #35 |
-| Batch 7 | nothing more. The erasing of old rounds waits for it, not the other way round |
+| Batch 6 | nothing more |
+| Batch 7 | the content hash design (`2026-12-26-content-hash-in-state-design.md`): Task 24 accepts a body by its hash alone. The erasing of old rounds waits for it, not the other way round |
 
 - Batch 3 is written against `a756d4d` of `fix/consensus-three-round-commit`. That commit gives a vertex a single accepted form (`internal/consensus/vertex_form.go`, `sealVertex`): the new header field enters it, and nothing else may write a vertex.
 - The names `causalFloor`, `storageFloor` and `CheckSnapshotWindow` come from the common depth plan. If the merged code differs, follow the code and report it.
-- The entry and exit of validators adds waiting lines to the epoch state. If it lands before batch 2, Task 5 lists them. If it lands later, its own change does: a name the record does not know stops the round.
+- Other designs add entries to the record (spec, section 4). One that lands before batch 2b is listed by Task 5. If it lands later, its own change does: a name the record does not know stops the round.
 - **Imports.** `internal/index` holds the pure types and hash rules, so that `internal/network` and `pkg/client` never pull storage in. `internal/provable` imports `index`, `storage`, `attest` and `types` only: tests inside `internal/consensus` use it, so it can import neither `consensus` nor `state`, and reads the stored form of `t:` and `d:` itself.
 
 ## Global constraints
@@ -53,7 +54,7 @@ What the spec implies without a test, most likely first. Each line has its test 
 
 ## Batch 1: the tree (complex: `model: opus`)
 
-One task, which nothing else waits for. Its tests are its integration: batch 2 is the first to use it.
+One task, which nothing else waits for. Its tests are its integration: batch 2b is the first to use it.
 
 ### Task 1: A tree over leaves kept in storage
 
@@ -94,9 +95,9 @@ func FoldChildren(p Prefix, children [16]Subtree) ([32]byte, error)
 
 ---
 
-## Batch 2: the root of the state (`review`, complex: `model: opus`)
+## Batch 2a: what every node knows (complex: `model: opus`)
 
-Marked `review` because every later batch builds on this definition of the root, and a wrong one still compiles and still agrees with itself. The review is given the commit of Task 1 too, and reads it again with these.
+Two tasks that change what a round writes. Each is wired into the commit path as it lands. The review of batch 2b reads them too.
 
 ### Task 2: Every remembered transaction has a status
 
@@ -107,12 +108,13 @@ Marked `review` because every later batch builds on this definition of the root,
 ```go
 type txStatus byte                                           // 1 refused, 2 succeeded, 3 failed, 4 entrusted; any other byte is invalid
 func (ot *objectTracker) setStatus(validUntil uint64, txHash Hash, status txStatus)
-func runByEveryone(atx *types.AttestedTransaction, tx *types.Transaction) bool // creates an object, modifies nothing, or modifies a singleton
+func (d *DAG) runByEveryone(tx *types.Transaction) bool      // creates an object, modifies nothing, or modifies a singleton named by its ID
 func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, status string) // package events: one more attribute
 ```
 
 - The status is the byte already stored as the value under `c:`. `markCommitted` writes refused, and each later way out writes its own over it, in the same ledger round: a crash keeps both or neither.
-- `runByEveryone` reads the transaction and the replications `buildReplicationMap` gives, nothing local. `shouldExecute` becomes "run by everyone, or this node holds one of them", so the two cannot drift apart. When it is false the status is entrusted, on a holder too, whatever its pod answered.
+- `runByEveryone` reads the transaction and the replications of the tracking entries, which every node has and which `checkAttachedObjects` has matched with the attached copies. Nothing else. `shouldExecute` becomes "run by everyone, or this node holds one of them", so the two cannot drift apart, and `buildReplicationMap` goes if nothing else reads it. When `runByEveryone` is false the status is entrusted, on a holder too, whatever its pod answered.
+- It is not `executedByAll`, which answers for a declared deletion: that one wants every mutable object to be a singleton. Say so in both comments.
 - Declared operations are applied by every node: succeeded, or refused when the list is rejected.
 - `forgetCommitted` drops the epoch before the one that ends, not the one that ends. The dates alone already refuse a replay.
 - The snapshot carries the byte after each key. An entry whose byte is not a status refuses the snapshot. The format number goes up.
@@ -125,28 +127,44 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, status
 - [ ] **Run** `go test ./internal/consensus ./internal/sync ./internal/events -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every remembered transaction has a status`
 
-### Task 3: What a replicated object held when it was created
+### Task 3: What every node knows of a replicated object
 
-**Files:** Modify `internal/attest/hash.go`, `internal/state/state.go` (`applyCreatedObjects`), `internal/consensus/tracker.go`, `dag.go` (`TrackObject`), `commit.go`, `ops.go`, `cmd/node/aggregation.go`, `types/snapshot.fbs` and its generated files, `internal/validation/shapes.go`, `internal/sync/snapshot.go`, and their tests.
+**Files:** Create `internal/consensus/tracked.go`, its test. Modify `internal/attest/hash.go`, `internal/state/state.go` (`applyCreatedObjects`, `applyUpdatedObjects`), `internal/consensus/tracker.go`, `dag.go` (`TrackObject`), `commit.go`, `ops.go`, `cmd/node/aggregation.go`, `types/snapshot.fbs` and its generated files, `internal/validation/shapes.go` if it exists by then, `internal/sync/snapshot.go`, and their tests.
 
 **Interfaces produced:**
 
 ```go
 func ContentHash(kind types.ObjectKind, content []byte) [32]byte // package attest: blake3(kind (1) || content)
-func (ot *objectTracker) contentHash(objectID Hash) Hash         // zeros for a singleton, or when it is not known any more
-func (ot *objectTracker) advanceVersions(tx *types.Transaction, contentKept bool)
+type tracked struct {                                        // package consensus: one tracking entry
+	version uint64; replication uint16; fees uint64; parentKind byte; parent Hash; childCount uint32
+	contentHash Hash; createdAt, modifiedAt, draw uint64     // replicated objects only
+}
+func (t tracked) encode() []byte
+func decodeTracked(value []byte) (tracked, error)            // refuses any length but the exact one
 func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent, contentHash [32]byte)
+func (d *DAG) SetContentHash(id, hash [32]byte)              // called by the state layer when a pod changed a replicated object
 ```
 
-- The hash takes 32 bytes at the end of the tracking entry, there only when it is known. `applyCreatedObjects` computes it before it asks whether this node holds the object, and gives zeros for a singleton.
-- A declared operation keeps it, as does a new or lost child. A transaction that calls a pod drops it for every object it references mutably, whatever the pod answered and on every node: a node that did not run it cannot tell a failure from a change.
-- The snapshot carries it until Task 23 removes the snapshot.
+- The last four fields take 56 bytes at the end of the entry, there exactly when the replication is above zero. The dates and the draw stay at zero: nothing fills them yet, and the designs that do find their place ready.
+- The tracker reads and writes whole entries, so that changing one field cannot lose another. An entry that does not decode means a damaged directory: the node stops, as it does for a failing disk, and names the object.
+- `applyCreatedObjects` computes the content hash before it asks whether this node holds the object, and gives zeros for a singleton. `applyUpdatedObjects` gives the hash of the kind it keeps and of the content the pod returned, for each replicated object.
+- An entrusted call sets to zero the hash of every replicated object it references mutably, on every node, whatever the pod answered: a node that did not run it cannot tell a failure from a change. A holder that runs it must not write the hash it computed. The content hash design writes it back later, when the call is settled.
+- A call that every node runs keeps the hash of the objects its pod does not return, and all of them when it fails. A declared operation keeps it, as does a new or lost child.
+- The snapshot carries the 56 bytes as they are until Task 23 removes it.
 
 - [ ] **Test** `TestContentHashOutlivesATransfer`: a holder and a node that holds nothing write the same entry at the creation, then after a transfer, a reparent, a child gained and lost, a refused transaction and a refused list of operations: the hash stays, and it is the one of the kind and content the holder stores.
-- [ ] **Test** `TestContentHashGoneAfterAPod`: a pod that succeeds, one that fails, one that every node runs because a singleton is modified too: no hash left, on either node. A singleton never has one.
+- [ ] **Test** `TestContentHashFollowsAPodEveryoneRuns`: a transaction that modifies a singleton and two replicated objects, of which the pod returns one: that one has its new hash and the other keeps its own, on both nodes. When the pod fails, both keep theirs. A singleton never has one.
+- [ ] **Test** `TestContentHashUnknownWhileEntrusted`: a transaction that modifies only replicated objects, a pod that succeeds then one that fails: zeros on both nodes. Red if a holder writes what it computed.
+- [ ] **Test** `TestTrackedEntryHasOneLength`: an entry of each kind, cut or lengthened by one byte at a time, is refused. The round trip keeps every field, enumerated by reflection.
 - [ ] **Test:** a joiner has the tracking entries of its source, byte for byte.
-- [ ] **Run** `go test ./internal/attest ./internal/state ./internal/consensus ./internal/sync ./internal/validation ./cmd/node -race -timeout 15m`, FAIL, implement, PASS.
-- [ ] **Commit:** `Every node knows what a replicated object held at its creation`
+- [ ] **Run** `go test ./internal/attest ./internal/state ./internal/consensus ./internal/sync ./cmd/node -race -timeout 15m`, FAIL, implement, PASS. Then `TestScenarioObjects` and `TestScenarioJoining` once each, after the commit.
+- [ ] **Commit:** `Every node knows what a replicated object holds`
+
+---
+
+## Batch 2b: the root of the state (`review`, complex: `model: opus`)
+
+Marked `review` because every later batch builds on this definition of the root, and a wrong one still compiles and still agrees with itself. The review is given the commits of Task 1 and of batch 2a too, and reads them again with these.
 
 ### Task 4: What is shared, what is derived, what is local
 
@@ -174,12 +192,13 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 | `d:` | Proven, domains |
 | `c:` | Proven, transactions |
 | `m:` followed by a name of the record, listed in Task 5 and written here | Proven, record |
+| `m:time`, the time of the last decided round, 8 bytes in milliseconds, absent until the object dates design writes it | Proven, by the root itself |
 | `l:` the stored leaves, and `l:ready` once they are complete | Derived |
 | `vc/`, `m:commitCursor`, `m:latestRound` | Derived |
 | `v:` `r:` `vq/` `fault/` `objsig:` `signed/` (the last round signed, #16), `m:commitFloor` while it exists, `m:stateAdopted`, `m:syncing`, `aside/` | Local |
 | Anything else, an unlisted `m:` name included | Unknown |
 
-- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), integers big-endian. The first six come from `t:`. The content hash is `attest.ComputeObjectHash` when the replication is zero, and otherwise the one of the tracking entry, zeros when it has none.
+- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), creation date (8), date of the last change (8), draw (8), integers big-endian. They come from `t:`. For a singleton, the content hash is `attest.ComputeObjectHash` of its body, and the last three are zeros.
 - A stored body without a `t:` entry has a leaf only when the body itself has a replication of zero: that is a delegation position, and its tracking fields are zeros. A replicated body without an entry is a leftover: former holders keep their copies, and a node that did not execute a deletion keeps the body. It has no leaf.
 - Leaf of a domain: `index` domain leaf bytes, under `blake3(name)`. Leaf of a transaction: its status byte, read from `c:` itself. A joiner refuses a leaf whose byte is not a status.
 - The `LeafSource` over `l:` and the one over `c:` compute the bounds of a prefix to the bit, not to the byte.
@@ -187,7 +206,7 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 
 - [ ] **Test** `TestEveryKeyIsClassified`: runs the history of `round_crash_fixture_test.go`, inside `internal/consensus` where that fixture lives, scans the whole storage, and fails on any key `Classify` does not know. The table above is checked entry by entry.
 - [ ] **Test** `TestLeafCoversEveryField`: one object, one domain, one delegation position; changing any single field listed above changes the leaf. Tracking entries and domains are written by their own packages, so a change of their stored form fails here. The test enumerates the fields of `types.Object` by reflection over its accessors, so a field added later fails it until it is covered.
-- [ ] **Test** `TestReplicatedLeafIgnoresBody`: a holder, a node without the body, and a node with an old version of it compute the same leaf, with a content hash and without. Once the object is deleted, the one that still has the body has no leaf either.
+- [ ] **Test** `TestReplicatedLeafIgnoresBody`: a holder, a node without the body, and a node with an old version of it compute the same leaf, with a content hash and while it is zero. Once the object is deleted, the one that still has the body has no leaf either.
 - [ ] **Test** `TestLeafSourceBounds`: for every depth from 0 to 256, the source returns exactly the leaves whose key starts with the prefix, the last key of a range and keys full of ones included.
 - [ ] **Test** `TestLedgerChanges`: a set, a deletion, a range deletion with both bounds, in order; nothing outside a round.
 - [ ] **Run** `go test ./internal/provable ./internal/storage -race -timeout 5m`, FAIL, implement, PASS.
@@ -211,10 +230,12 @@ func SplitEntry(name string, value []byte) []Piece           // Piece{Name strin
 
 - Entries are the values stored under these `m:` names, byte for byte: `supply`, `coins_total`, `issuanceRate`, `currentEpoch`, `epochHolders`, `prevEpochHolders`, `nextEpochHolders`, `producedMembers`, `eligibleHolders`, `prevEligibleHolders`, `nextEligibleHolders`, `liveValidators`, `epochFees`, `epochRoundsProduced`, `epochAdditions`, `pendingRemovals`, and `committedMembers` and `strictStartRound` while they exist. Task 8 adds `applied/`, Task 13 adds `lastCut`.
 - `RecordRoot` is `blake3("bluepods/state/record/v1" || count (4) || for each: name length (2), name, hash)`. A value above 1 MiB becomes pieces named `name#0`, `name#1` and so on. A name is printable ASCII, and `#` appears in no other one: a round inside a name is written as 16 hexadecimal digits, never as raw bytes, which could contain a `#` and keep the same order.
+- Every decoder takes the whole value or returns an error, trailing bytes included. An entry that does not decode stops the node at its start, with its name in the message.
 - Every encoder of a set sorts by key. Lists whose order decides something keep it: say which in the encoder's comment.
 
 - [ ] **Test** `TestRecordEncodingIgnoresArrivalOrder`: two DAGs that learn the same members, additions and holders in two orders write the same bytes for every entry.
 - [ ] **Test** `TestWaitingLineKeepsItsOrder`: more additions than the cap; the order decides who is seated, survives the encoding, and is the same on two nodes.
+- [ ] **Test** `TestDamagedEntryStopsTheStart`: every entry of a node with members, delegations, additions and removals waiting, cut at every length and lengthened by one byte, is refused by its decoder. A node started on one of them stops and names it. The entries come from the list above, so a new one is covered as soon as it is listed.
 - [ ] **Test** `TestSplitEntry`: 1 MiB, 1 MiB + 1 byte, empty. Round 35, whose last byte is a `#`, has a valid name and sorts between 34 and 36.
 - [ ] **Run** `go test ./internal/provable ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Shared epoch state has one encoding`
@@ -228,7 +249,7 @@ func SplitEntry(name string, value []byte) []Piece           // Piece{Name strin
 ```go
 // package index
 type StateRoots struct { Objects, Domains, Transactions, Record [32]byte }
-func (r StateRoots) At(round uint64) [32]byte                // the formula of the spec, section 4
+func (r StateRoots) At(round, time uint64) [32]byte          // the formula of the spec, section 4
 type EpochRoot struct { Epoch uint64; Root [32]byte }
 func TransactionsRoot(epochs []EpochRoot) [32]byte           // "bluepods/state/transactions/v1", sorted by epoch
 
@@ -236,7 +257,8 @@ func TransactionsRoot(epochs []EpochRoot) [32]byte           // "bluepods/state/
 func OpenKeeper(db *storage.Storage) (*Keeper, error)        // builds the trees from l: and c:
 func (k *Keeper) CloseRound(round uint64) [32]byte           // inside the open ledger round, last write before it closes
 func (k *Keeper) RootAt(round uint64) ([32]byte, bool)       // as far back as the index history
-func (k *Keeper) DetailAt(round uint64) (index.StateRoots, []index.RecordEntry, bool) // as far back as the anchor window
+type Detail struct { Time uint64; Sections index.StateRoots; Record []index.RecordEntry }
+func (k *Keeper) DetailAt(round uint64) (Detail, bool)       // as far back as the anchor window
 
 // package consensus
 type StateKeeper interface { CloseRound(uint64) [32]byte; RootAt(uint64) ([32]byte, bool) }
@@ -244,12 +266,14 @@ func (d *DAG) SetStateKeeper(k StateKeeper)                  // before Start
 ```
 
 - `commitNextRound` calls `CloseRound` after `advanceCommitCursor` and before the ledger commits, never for a stalled round.
+- The time of the round is read from `m:time`, zero when it is absent. The object dates design writes it in the same round, before `CloseRound`.
 - `CloseRound` reads `Changes`, maps each proven key to its leaf, rewrites those leaves in the same round, and updates the trees. A range deletion is accepted when it covers whole epochs of `c:`, or when both bounds are in one family that is not proven: nodes will erase old rounds that way. An unknown key, or any other range deletion, stops the node the way a failing disk does, with reason `undeclared_state`.
 - `OpenKeeper` calls `RebuildLeaves` when `l:ready` is missing: after genesis, after a join, and after a crash in the middle of either. On a node that was stopped, it gives back `RootAt` for its last decided round.
 - The keeper reads the state when it opens, then only what rounds write. So it opens **after** the genesis is seeded and **before** `Start`, and from there nothing writes a proven key outside a round, replicated bodies excepted.
 
 - [ ] **Test** `TestIncrementalRootMatchesReference`: over the crash test history, after every round, the keeper's root equals one computed from the storage alone by a reference in the test that shares no code with the keeper.
 - [ ] **Test** `TestFailedPodKeepsOneRoot`: a holder and a node that holds nothing, a transaction that modifies only replicated objects, a pod that fails: the same root on both, at that round and the next. Red with two statuses.
+- [ ] **Test** `TestTimeIsInTheRoot`: two states that differ by `m:time` alone have two roots, and a restarted node finds its own again.
 - [ ] **Test** `TestStatusWrittenOver`: an entrusted status replaced by an outcome in a later round changes the root as the reference says, and older versions of the tree still give the old one. A status written in the round that also forgets its epoch leaves nothing behind.
 - [ ] **Test** `TestSameRootInAnotherArrivalOrder`: two nodes fed the same vertices in two orders agree on every round, epoch boundaries included.
 - [ ] **Test** `TestRootSurvivesRestart`: the crash test kills the node after every write; its root after the restart equals the one of a node that never stopped.
@@ -396,6 +420,7 @@ type GetCutResponse struct {
 	Cut         uint64
 	CutSections [4][32]byte
 	CutEpochs   []index.EpochRoot      // what the transactions root of the cut is made of
+	Time, CutTime uint64               // the time of each of the two rounds
 	CutRecord   []index.RecordEntry    // what the record root of the cut is made of: the names to ask for
 }
 type StatePrefix struct { Epoch uint64; Prefix index.Prefix } // Epoch for transactions only
@@ -454,7 +479,7 @@ func (k *Keeper) CutProven(cut uint64, proof []byte)           // writes the pro
 func (k *Keeper) SavedCut() (cut *Cut, proof []byte, ok bool)
 ```
 
-- `CopyTo` is Pebble's `Checkpoint` with a flushed journal, restricted to the families the state root covers and the leaves. It must run while nothing commits: Pebble copies the journal after it has released its locks, so a later round would enter the copy. `RoundCommitted` calls it inside the commit loop.
+- `CopyTo` is Pebble's `Checkpoint` with a flushed journal, restricted to the families the state root covers, the leaves, and what the record names by its hash alone. It must run while nothing commits: Pebble copies the journal after it has released its locks, so a later round would enter the copy. `RoundCommitted` calls it inside the commit loop.
 - A node copies the cut of round C when `C / interval` and the first eight bytes of its public key are equal modulo 10. Copies live in `cuts/<round>` of the data directory, beside the storage.
 - The proof is an encoded `GetCutResponse` for the first later round that a quorum of the committee of that round signed, with every signature the node holds for it. It is written to a second name, then renamed: a copy without a proof is not a saved cut.
 - At start, the node opens the newest copy that has a proof, builds its trees from its leaves in the background, and drops the others. `HandleGetCut` tries the live cuts, then the saved one, whose judge is weighed again from the signatures in the proof. `HandleGetState` answers for it like for any other cut.
@@ -487,7 +512,7 @@ func (k *Keeper) SavedCut() (cut *Cut, proof []byte, ok bool)
 ```go
 type Judge struct { Members []network.JudgeMember }
 func NewJudge(leaves []index.ValidatorLeaf) Judge            // already capped weights
-type ProvenCut struct { Round uint64; State [32]byte; Sections index.StateRoots; Epochs []index.EpochRoot; Record []index.RecordEntry }
+type ProvenCut struct { Round, Time uint64; State [32]byte; Sections index.StateRoots; Epochs []index.EpochRoot; Record []index.RecordEntry }
 func VerifyCut(resp *network.GetCutResponse, judge Judge) (ProvenCut, error)
 type Source interface {
 	Name() string
@@ -594,7 +619,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 ---
 
-## Batch 6: what the old path leaves, and replicated objects (complex: `model: opus`)
+## Batch 6: what the old path leaves (complex: `model: opus`)
 
 ### Task 23: The old snapshot goes away
 
@@ -607,47 +632,45 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 - [ ] **Run** `go vet ./...`, the unit suite, and a search for the removed names in the code, the harness and the documents. Expect no hit outside the specs and plans.
 - [ ] **Commit:** `The single-message snapshot is gone`
 
-### Task 24: Objects held by a quorum only
-
-**Files:** Create `cmd/node/missing_objects.go`, its test. Modify `cmd/node/epochobjects.go`, `cmd/node/clienthandlers.go`, `internal/aggregation/handler.go`.
-
-**Interfaces consumed:** `attestedHash` and `fetchAttested` of `cmd/node/epochobjects.go` (#35).
-
-**Interfaces produced:** `func (n *Node) fetchMissingObjects(ctx context.Context)`, started when the node goes live.
-
-- Reads the leaves with a replication above zero, the epoch and the frozen holder sets from the adopted state, and lists the objects this node must hold and does not hold at the version of the leaf.
-- When the leaf has a content hash, a single copy whose kind and content match it is enough: the body is encoded from them and from the fields of the leaf, never from the other fields of the copy. The new holders of an epoch change use the same rule.
-- Otherwise a body is stored when a quorum of holders attests its hash at that version. Without either, the object stays listed, is asked for again with growing pauses, and its new version replaces it in the list when it changes.
-- For a listed object, the node answers that it does not have it, and never signs an attestation.
-
-- [ ] **Test:** a fresh node owes nothing before the boundary that seats it. One lying holder does not get its copy accepted, with a content hash or without. Ten holders, four of them away at the creation: the four take the object from one peer, sign attestations the others accept, and a transaction can use the object again. An object without a quorum lets the join finish, is never attested, and is fetched once the holders are back.
-- [ ] **Run**, FAIL, implement, PASS.
-- [ ] **Commit:** `A node says which objects it lacks, and keeps asking`
-
 ### Task 25: Integration, hostile sources on a cluster
 
 **Files:** Create `test/scenarios/scenario_provable_join_test.go`. Modify `cmd/node/testhooks.go`, `test/harness/node.go`, `test/harness/options.go`, `test/TESTING.md`.
 
 - The lying relay is a node of the cluster. A new command of the test control message, served under `--test-hooks` only, makes its answers to `GetState` carry another balance for one coin.
 
-- [ ] **Scenario** `TestScenarioProvableJoin`, with a cut interval of 20 rounds: a joiner given a relay that falsifies a balance and an honest node goes live with the genuine balance, and its journal holds `sync.source.refused`. A joiner given the relay alone never becomes ready. A joiner killed twice during its download finishes. A node that joined serves the next one. A replicated object whose holders are stopped does not prevent a join.
+- [ ] **Scenario** `TestScenarioProvableJoin`, with a cut interval of 20 rounds: a joiner given a relay that falsifies a balance and an honest node goes live with the genuine balance, and its journal holds `sync.source.refused`. A joiner given the relay alone never becomes ready. A joiner killed twice during its download finishes. A node that joined serves the next one.
 - [ ] **Run** three passes, with `TestScenarioJoining`, `TestScenarioObjects` and `TestScenarioEpochs`.
 - [ ] **Commit:** `Scenario: a node joins among liars`
 
 ---
 
-## Batch 7: returning over an existing directory (complex: `model: opus`)
+## Batch 7: replicated objects, and returning over an existing directory (complex: `model: opus`)
+
+### Task 24: Replicated objects a node must hold and lacks
+
+**Files:** Create `cmd/node/missing_objects.go`, its test. Modify `cmd/node/epochobjects.go`, `cmd/node/clienthandlers.go`.
+
+**Interfaces produced:** `func (n *Node) fetchMissingObjects(ctx context.Context)`, started when the node goes live.
+
+- Lists, from the adopted state, the replicated objects this node must hold and whose body it lacks or does not match the hash of the leaf. Who holds an object is asked to the code of the draw, never computed here.
+- A single copy whose kind and content match the hash is enough, whoever gives it. The body is encoded from them and from the fields of the leaf, never from the other fields of the copy.
+- A leaf without a hash is being settled: the object is asked for once it has one. An object nobody gives stays listed, is asked for again with growing pauses, and its new content replaces it in the list when it changes.
+- For a listed object, the node answers that it does not have it.
+
+- [ ] **Test:** a fresh node owes nothing before the boundary that seats it. A copy with another content is refused, and one with a genuine content and another owner is stored with the owner of the leaf. Ten holders, four of them away at the creation: the four take the object from one peer, and a transaction can use it again. An object being settled is fetched once it is. An object nobody has lets the join finish, and is fetched when a holder comes back.
+- [ ] **Run**, FAIL, implement, PASS.
+- [ ] **Commit:** `A node says which objects it lacks, and keeps asking`
 
 ### Task 26: What a returning node keeps
 
 **Files:** Create `internal/sync/readopt.go`, its test. Modify `internal/sync/descent_apply.go`, `cmd/node/join.go`, `internal/consensus` where the last signed round is restored.
 
 - Before the descent, `RebuildLeaves` computes every leaf from the data beside it. That is what lets a directory marked as diverged start again: from here on it takes this path instead of refusing to run.
-- Kept: the record of the last signed round, the evidence of faults, the bodies of replicated objects whose version matches their leaf, and whose content matches the hash of the leaf when it has one, the node's own object signatures for those versions. Dropped with the adoption, in the same write: `v:`, `r:`, `vc/`, `vq/` and the round indexes.
+- Kept: the record of the last signed round, the evidence of faults, the bodies of replicated objects whose kind and content match the hash of their leaf. Dropped with the adoption, in the same write: `v:`, `r:`, `vc/`, `vq/` and the round indexes.
 - The vertices this node signed above the cut are not dropped: the same write moves them to `aside/round/`, and they come back through the ordinary checks. The node never signs those rounds again, so if the others are waiting for one of them and never received it, nobody else can give it and the network would stay stopped for good.
 - The last signed round is the highest of its own record, its own stored vertices, and its own entries in the applied list.
 
-- [ ] **Test:** two balances altered on disk and one spent: the node stops, and its next start repairs both and downloads nothing but their two groups. A validator that lost its directory never signs a round the applied list shows it signed. A replicated body at an old version is not kept. A vertex this node signed above the cut and nobody else received is served to the peers that ask for its round once the node is back, and one signed on a false state is refused like any other.
+- [ ] **Test:** two balances altered on disk and one spent: the node stops, and its next start repairs both and downloads nothing but their two groups. A validator that lost its directory never signs a round the applied list shows it signed. A replicated body with an old content is not kept. A vertex this node signed above the cut and nobody else received is served to the peers that ask for its round once the node is back, and one signed on a false state is refused like any other.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A returning node repairs what differs and keeps what is its own`
 
