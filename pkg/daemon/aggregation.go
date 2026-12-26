@@ -1,3 +1,5 @@
+//go:build !js
+
 package daemon
 
 import (
@@ -27,12 +29,6 @@ const (
 // reached, even after a validator-set resync and bounded retries.
 var ErrQuorumImpossible = errors.New("attestation quorum impossible")
 
-// objectRef is a replicated object the daemon must collect attestations for.
-type objectRef struct {
-	ID      [32]byte // ID is the object identifier
-	Version uint64   // Version is the version declared by the transaction
-}
-
 // attestationResult holds the collected quorum proof for one replicated object.
 type attestationResult struct {
 	ObjectID    [32]byte // ObjectID is the attested object
@@ -49,7 +45,7 @@ type attestationResult struct {
 // from them in parallel with fail-fast when quorum becomes impossible. It
 // verifies locally that every signature is on the same H and that H matches the
 // fetched object's content. Singletons must be excluded by the caller.
-func (d *Daemon) CollectAttestations(ctx context.Context, refs []objectRef) ([]attestationResult, error) {
+func (d *Daemon) CollectAttestations(ctx context.Context, refs []ObjectRef) ([]attestationResult, error) {
 	results := make([]attestationResult, 0, len(refs))
 
 	for _, ref := range refs {
@@ -66,7 +62,7 @@ func (d *Daemon) CollectAttestations(ctx context.Context, refs []objectRef) ([]a
 
 // collectOne fetches one object, computes its holders, and collects a quorum of
 // attestations over the canonical hash of its content.
-func (d *Daemon) collectOne(ctx context.Context, ref objectRef) (attestationResult, error) {
+func (d *Daemon) collectOne(ctx context.Context, ref ObjectRef) (attestationResult, error) {
 	objData, err := d.GetObject(ref.ID)
 	if err != nil {
 		return attestationResult{}, fmt.Errorf("fetch object:\n%w", err)

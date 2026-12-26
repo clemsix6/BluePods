@@ -140,7 +140,7 @@ func TestCollectAttestationsSuccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	results, err := d.CollectAttestations(ctx, []objectRef{{ID: objID, Version: 1}})
+	results, err := d.CollectAttestations(ctx, []ObjectRef{{ID: objID, Version: 1}})
 	if err != nil {
 		t.Fatalf("collect failed: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestCollectAttestationsQuorumImpossible(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := d.CollectAttestations(ctx, []objectRef{{ID: objID, Version: 1}})
+	_, err := d.CollectAttestations(ctx, []ObjectRef{{ID: objID, Version: 1}})
 	if err == nil {
 		t.Fatal("expected quorum-impossible error, got nil")
 	}

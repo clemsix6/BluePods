@@ -1,11 +1,7 @@
 package client
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"fmt"
-	"sync"
-	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
@@ -15,9 +11,9 @@ import (
 
 // fakeNode answers a client from memory and keeps what it is given to submit.
 type fakeNode struct {
-	mu        sync.Mutex          // mu protects submitted
-	objects   map[[32]byte][]byte // objects are the objects it serves
-	submitted [][]byte            // submitted are the bodies received, in order
+	objects    map[[32]byte][]byte // objects are the objects it serves
+	validators []ValidatorInfo     // validators are the ones it reports
+	submitted  [][]byte            // submitted are the bodies received, in order
 }
 
 // answer is the node's side of one exchange.
@@ -28,10 +24,8 @@ func (n *fakeNode) answer(request []byte) ([]byte, error) {
 	}
 
 	switch tag {
-	case network.MsgTagStatus:
-		return network.EncodeStatusResp(&network.StatusResponse{}), nil
 	case network.MsgTagGetValidators:
-		return network.EncodeGetValidatorsResp(&network.GetValidatorsResponse{}), nil
+		return n.answerValidators(), nil
 	case network.MsgTagGetObject:
 		return n.answerObject(request)
 	case network.MsgTagSubmitTx:
@@ -39,6 +33,16 @@ func (n *fakeNode) answer(request []byte) ([]byte, error) {
 	}
 
 	return nil, fmt.Errorf("unexpected request %#x", tag)
+}
+
+// answerValidators reports the validators.
+func (n *fakeNode) answerValidators() []byte {
+	resp := &network.GetValidatorsResponse{}
+	for _, v := range n.validators {
+		resp.Validators = append(resp.Validators, network.ValidatorEntry{Pubkey: v.Pubkey, QUICAddr: v.QUICAddr})
+	}
+
+	return network.EncodeGetValidatorsResp(resp)
 }
 
 // answerObject serves an object, or says it is not there.
@@ -60,47 +64,14 @@ func (n *fakeNode) answerSubmit(request []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.submitted = append(n.submitted, body.Body)
 
 	return network.EncodeSubmitTxResp(&network.SubmitTxResponse{Hash: make([]byte, 32)}), nil
 }
 
-// received returns the bodies submitted so far.
-func (n *fakeNode) received() [][]byte {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	return n.submitted
-}
-
 // clientOf returns a client of the fake node.
-func clientOf(t *testing.T, n *fakeNode) *Client {
-	t.Helper()
-
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-
-	server, err := network.NewNode(network.Config{PrivateKey: priv, ListenAddr: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatalf("create node: %v", err)
-	}
-	t.Cleanup(func() { server.Close() })
-
-	server.OnRequest(func(_ *network.Peer, request []byte) ([]byte, error) { return n.answer(request) })
-	if err := server.Start(); err != nil {
-		t.Fatalf("start node: %v", err)
-	}
-
-	c, err := NewClient(server.Addr(), testPod())
-	if err != nil {
-		t.Fatalf("create client: %v", err)
-	}
-
-	return c
+func clientOf(n *fakeNode) *Client {
+	return NewClientOver(NewTransport(n.answer), testPod())
 }
 
 // objectBytes encodes an object as a node serves it.

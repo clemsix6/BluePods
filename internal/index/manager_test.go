@@ -1,6 +1,7 @@
 package index
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -266,6 +267,9 @@ func TestManager_CommittedFrontier_ConcurrentWithApply(t *testing.T) {
 				case <-done:
 					return
 				default:
+					// WebAssembly runs every goroutine on one thread, and never takes
+					// it back from a loop: the writer needs it to be given.
+					runtime.Gosched()
 				}
 			}
 		}()
@@ -364,6 +368,7 @@ func TestManager_RootAt_ConcurrentWithCommitPath(t *testing.T) {
 				case <-done:
 					return
 				default:
+					runtime.Gosched() // for WebAssembly, as in the test above
 				}
 			}
 		}()

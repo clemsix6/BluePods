@@ -1,3 +1,5 @@
+//go:build !js
+
 package daemon
 
 import (
@@ -21,7 +23,7 @@ import (
 // resyncs and retries with bounded randomized backoff before surfacing
 // ErrQuorumImpossible.
 func (d *Daemon) SubmitTransaction(ctx context.Context, rawTx []byte) ([]byte, error) {
-	refs, err := replicatedRefs(d, ctx, rawTx)
+	refs, err := ReplicatedRefs(rawTx, d.GetObject)
 	if err != nil {
 		return nil, fmt.Errorf("inspect refs:\n%w", err)
 	}
@@ -41,7 +43,7 @@ func (d *Daemon) SubmitTransaction(ctx context.Context, rawTx []byte) ([]byte, e
 // commit (past grace) with no feedback, since collection itself still succeeds
 // against an unchanged holder set. On a quorum-impossible result it resyncs again
 // and retries with bounded randomized backoff before surfacing ErrQuorumImpossible.
-func (d *Daemon) collectBuildSubmit(ctx context.Context, rawTx []byte, refs []objectRef) ([]byte, error) {
+func (d *Daemon) collectBuildSubmit(ctx context.Context, rawTx []byte, refs []ObjectRef) ([]byte, error) {
 	// Refresh the epoch and holder set before collecting so the ATX carries the
 	// current attestation epoch, not the one cached when the daemon was created.
 	_ = d.SyncValidators()
@@ -150,74 +152,4 @@ func (d *Daemon) submitBody(body []byte) ([]byte, error) {
 	}
 
 	return parsed.Hash, nil
-}
-
-// replicatedRefs inspects a raw transaction's object references and returns those
-// that are replicated (replication > 0). It fetches each referenced object to
-// learn its replication; singletons (including the gas coin) are excluded.
-func replicatedRefs(d *Daemon, ctx context.Context, rawTx []byte) ([]objectRef, error) {
-	tx := types.GetRootAsTransaction(rawTx, 0)
-
-	candidates := collectRefs(tx)
-	refs := make([]objectRef, 0, len(candidates))
-
-	for _, c := range candidates {
-		objData, err := d.GetObject(c.ID)
-		if err != nil {
-			return nil, fmt.Errorf("fetch ref %x:\n%w", c.ID[:4], err)
-		}
-		if objData == nil {
-			// Unknown object: leave it for the validator's lifecycle checks.
-			continue
-		}
-
-		obj := types.GetRootAsObject(objData, 0)
-		if obj.Replication() == 0 {
-			continue // singleton: never attested
-		}
-
-		refs = append(refs, c)
-	}
-
-	return refs, nil
-}
-
-// collectRefs extracts the read and mutable object references from a transaction,
-// keyed by 32-byte ID (domain refs without an ID are skipped here).
-func collectRefs(tx *types.Transaction) []objectRef {
-	var refs []objectRef
-	var ref types.ObjectRef
-
-	for i := 0; i < tx.MutableRefsLength(); i++ {
-		if tx.MutableRefs(&ref, i) {
-			if r, ok := refFromObjectRef(&ref); ok {
-				refs = append(refs, r)
-			}
-		}
-	}
-
-	for i := 0; i < tx.ReadRefsLength(); i++ {
-		if tx.ReadRefs(&ref, i) {
-			if r, ok := refFromObjectRef(&ref); ok {
-				refs = append(refs, r)
-			}
-		}
-	}
-
-	return refs
-}
-
-// refFromObjectRef extracts an objectRef from an ObjectRef, or false when it
-// carries no 32-byte ID (a domain-only reference).
-func refFromObjectRef(ref *types.ObjectRef) (objectRef, bool) {
-	idBytes := ref.IdBytes()
-	if len(idBytes) != 32 {
-		return objectRef{}, false
-	}
-
-	var r objectRef
-	copy(r.ID[:], idBytes)
-	r.Version = ref.Version()
-
-	return r, true
 }

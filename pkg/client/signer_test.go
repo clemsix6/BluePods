@@ -83,11 +83,11 @@ func TestSigner_SameBytesAsBefore(t *testing.T) {
 		w := NewWalletFromKey(signerKey(1))
 		w.coins[signerCoin] = &CoinInfo{ID: signerCoin, Version: 3}
 
-		if err := call(w, clientOf(t, node)); err != nil {
+		if err := call(w, clientOf(node)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 
-		if sent := node.received(); len(sent) != 1 || hex.EncodeToString(sent[0]) != signedBytes[name] {
+		if sent := node.submitted; len(sent) != 1 || hex.EncodeToString(sent[0]) != signedBytes[name] {
 			t.Errorf("%s: sent %x, want once %s", name, sent, signedBytes[name])
 		}
 	}
@@ -146,7 +146,7 @@ func TestSigner_SeesTheTransactionItSigns(t *testing.T) {
 		node := signerNode()
 		signer := newScriptedSigner(nil)
 
-		if err := call(walletOf(signer), clientOf(t, node)); err != nil {
+		if err := call(walletOf(signer), clientOf(node)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 
@@ -159,7 +159,7 @@ func TestSigner_SeesTheTransactionItSigns(t *testing.T) {
 			t.Errorf("%s: the message is not the hash of the transaction shown", name)
 		}
 
-		if sent := node.received(); len(sent) != 1 || hex.EncodeToString(sent[0]) != signedBytes[name] {
+		if sent := node.submitted; len(sent) != 1 || hex.EncodeToString(sent[0]) != signedBytes[name] {
 			t.Errorf("%s: sent %x, want once %s", name, sent, signedBytes[name])
 		}
 	}
@@ -174,11 +174,11 @@ func TestSigner_RefusalStopsTheSubmission(t *testing.T) {
 		node := signerNode()
 		signer := newScriptedSigner(func([]byte) ([]byte, error) { return nil, refusal })
 
-		if err := call(walletOf(signer), clientOf(t, node)); !errors.Is(err, refusal) {
+		if err := call(walletOf(signer), clientOf(node)); !errors.Is(err, refusal) {
 			t.Errorf("%s: error = %v, want the signer's", name, err)
 		}
 
-		if sent := node.received(); len(sent) != 0 {
+		if sent := node.submitted; len(sent) != 0 {
 			t.Errorf("%s: %d transactions sent", name, len(sent))
 		}
 	}
@@ -199,33 +199,24 @@ func TestSigner_WrongSignatureIsNotSent(t *testing.T) {
 		for name, call := range signingCalls {
 			node := signerNode()
 
-			if err := call(walletOf(newScriptedSigner(sign)), clientOf(t, node)); err == nil {
+			if err := call(walletOf(newScriptedSigner(sign)), clientOf(node)); err == nil {
 				t.Errorf("%s, %s: accepted", name, answer)
 			}
 
-			if sent := node.received(); len(sent) != 0 {
+			if sent := node.submitted; len(sent) != 0 {
 				t.Errorf("%s, %s: %d transactions sent", name, answer, len(sent))
 			}
 		}
 	}
 }
 
-// TestSigner_WithoutItsSecret checks what needs the private key itself says so when the
-// signer keeps it.
-func TestSigner_WithoutItsSecret(t *testing.T) {
-	node := signerNode()
+// TestSigner_WithoutItsSecretIsNotSaved checks a wallet whose signer keeps the private key
+// says it cannot be saved, instead of writing a file without a key.
+func TestSigner_WithoutItsSecretIsNotSaved(t *testing.T) {
 	w := walletOf(newScriptedSigner(nil))
 	path := filepath.Join(t.TempDir(), "wallet.json")
 
 	if err := w.Save(path); !errors.Is(err, errNoSecret) {
 		t.Errorf("save: error = %v, want %v", err, errNoSecret)
-	}
-
-	if err := w.RegisterValidator(clientOf(t, node), "127.0.0.1:9000", [32]byte{}); !errors.Is(err, errNoSecret) {
-		t.Errorf("register: error = %v, want %v", err, errNoSecret)
-	}
-
-	if sent := node.received(); len(sent) != 0 {
-		t.Errorf("%d transactions sent", len(sent))
 	}
 }

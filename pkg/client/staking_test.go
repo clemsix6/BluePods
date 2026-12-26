@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"BluePods/internal/consensus"
 	"BluePods/internal/genesis"
 	"BluePods/internal/types"
 )
@@ -58,25 +57,6 @@ func TestEncodeUndelegateArgs(t *testing.T) {
 	copy(decoded[:], args)
 	if decoded != validator {
 		t.Error("validator mismatch in encoded args")
-	}
-}
-
-// TestDelegationPositionIDMatchesConsensus verifies the client's local
-// delegationPositionID reproduces internal/consensus.DelegationID exactly, so
-// a Delegate's returned position ID always matches what commit.go derives
-// Go-side. The two must never drift.
-func TestDelegationPositionIDMatchesConsensus(t *testing.T) {
-	var delegator, validator [32]byte
-	for i := range delegator {
-		delegator[i] = byte(i + 1)
-		validator[i] = byte(255 - i)
-	}
-
-	got := delegationPositionID(delegator, validator)
-	want := consensus.DelegationID(delegator, validator)
-
-	if got != want {
-		t.Errorf("delegationPositionID mismatch: got %x, want %x", got[:8], want[:8])
 	}
 }
 

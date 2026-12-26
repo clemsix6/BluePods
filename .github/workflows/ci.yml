@@ -30,6 +30,20 @@ jobs:
       - name: Build
         run: go build ./...
 
+      # The client also runs in a web page, which has neither QUIC nor C. Any change to a
+      # package it is made of can break that without breaking the node.
+      - name: Build the client as WebAssembly
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: |
+          go build ./pkg/client
+          deps=$(go list -deps ./pkg/client)
+          if grep -E 'quic-go|supranational/blst' <<< "$deps"; then
+            echo "::error::the browser build of the client depends on the packages above"
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 
