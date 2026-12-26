@@ -1,8 +1,8 @@
 module BluePods
 
-go 1.26
+go 1.27
 
-toolchain go1.26.4
+toolchain go1.27.5
 
 require (
 	charm.land/bubbles/v2 v2.1.0

@@ -15,7 +15,7 @@ library in browsers.
 
 ## Prerequisites
 
-- Go 1.26 or newer.
+- Go 1.27 or newer.
 - The system pod built once: `cd pods/pod-system && make release && cd ../..`.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
