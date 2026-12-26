@@ -29,7 +29,15 @@ type objectScanner struct {
 // hasLocal checks if an object exists in local state.
 // Returns objects to fetch and objects that can be dropped. Closing the DAG ends the
 // scan early: it then finds nothing.
+//
+// It first waits for the round being committed to be complete. An epoch change calls for
+// a scan from inside a round, and the objects that round created would be missed: they
+// have no holder in the new epoch until this scan finds them. So a commit callback must
+// start it in the background, never call it.
 func (d *DAG) ScanObjects(isHolder func([32]byte, uint16) bool, hasLocal func([32]byte) bool) ScanResult {
+	d.commitMu.Lock()
+	d.commitMu.Unlock()
+
 	s := &objectScanner{
 		tracker:  d.tracker,
 		isHolder: isHolder,

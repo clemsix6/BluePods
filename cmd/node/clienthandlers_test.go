@@ -305,6 +305,7 @@ func TestHandleGetObject_HolderServesLocalCopy(t *testing.T) {
 	id[0] = 0x22
 	owner[0] = 0xBB
 	storeReplicatedObject(n.state, id, owner, 5, 3)
+	n.dag.TrackObject(id, 5, 3, 0, 0, owner)
 
 	resp := routedGetObject(t, n, id)
 

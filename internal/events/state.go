@@ -37,6 +37,12 @@ func ObjectReparented(object, tx [32]byte, kind byte, parent [32]byte, version u
 		slog.Uint64("version", version))
 }
 
+// ObjectAdopted marks an object's copy, at its committed version, taken from another node
+// by one that holds the object and had none, or an old one. The object did not change.
+func ObjectAdopted(object [32]byte, version uint64) {
+	emit(EvObjectAdopted, hexAttr("object", object), slog.Uint64("version", version))
+}
+
 // DomainRegistered marks a new domain name bound to object.
 func DomainRegistered(name string, object, tx [32]byte) {
 	emit(EvDomainRegistered, slog.String("name", name), hexAttr("object", object), hexAttr("tx", tx))
