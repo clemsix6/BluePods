@@ -44,7 +44,7 @@ It would be a failure, even if everything else worked, that:
 
 - the archive delayed a commit, or stopped the node when its disk is full;
 - a hole was filled in silence, or shown as calm;
-- an outcome was recorded that this node neither saw nor obtained from enough holders;
+- an outcome was recorded that this node did not see;
 - a node without an archive wrote a single byte more.
 
 ## 3. Approaches
@@ -111,18 +111,18 @@ This comes from 779 bytes per transaction, measured on a million of them with th
 ## 6. Following the network
 
 1. **The commit writes a note with each decided round,** in the same write, on a node that has an archive. It holds what the vertices do not: the outcomes this node knows, reasons, fees, objects and versions, amounts after each transaction. Between 15 and 70 KB for 100 transactions, by calculation.
-2. **One task reads the notes in order.** It takes the contents from the vertices, asks the holders for the outcomes this node does not know, and writes the round into the archive with its number, in one write.
+2. **One task reads the notes in order.** It takes the contents from the vertices, and writes the round into the archive with its number, in one write.
 3. **It erases the note** once the archive is safely on disk.
 
 **After a crash** the task resumes after the last round the archive holds. A round is written whole or not at all, and writing it again gives the same entries.
 
-**Outcomes entrusted to holders** are asked by the rule of the first part, for every such transaction. A round waits for them ten seconds at most, then it is archived with "not known". An archive never changes what it wrote. The day every node learns every outcome (#73), this step goes away.
+**An outcome this node does not know** is archived as "not known", and an archive never changes what it wrote. This concerns the calls that only the holders of their objects run, never a payment. The hash of every object's content in the state (`2026-12-26-content-hash-in-state-design.md`) teaches every outcome to every node: a round is then archived once none of its calls is open, and "not known" goes away.
 
 **When the archive cannot follow,** notes pile up in the node's database, up to the number of rounds the node keeps. Past that, or when the vertices are gone, the oldest are given up and the archive has a hole.
 
 **When its disk fails or fills up,** the archive stops, says so in the status and in an event, and the node goes on. It stops by itself while 5% of the disk is still free, before the node is in danger.
 
-**What this costs a commit:** on a simulated round of 100 transactions, a note of 70 KB made no difference larger than the noise of the measure, about half a millisecond on three. To be measured on a real commit before anything else is built: **at most 5% longer, or the note is thought again.**
+**What this costs a commit:** on a simulated round of 100 transactions, a note of 70 KB made no difference larger than the noise of the measure, about half a millisecond on three. On real commits of 100 payments, with the archive working beside, it added 0.7%, when two series without any note differ by 0.8%. **At most 5% longer, measured again with the real note, or it is thought again.**
 
 ## 7. Holes
 
@@ -158,7 +158,7 @@ The limits per IP are those of every request.
 | Versions, names, hours, epochs | The word of one node |
 | That nothing is missing | The word of one node |
 
-The library says so, as in the other parts. A page that needs more can ask two nodes and compare: two honest archives agree on everything in this table except the time to final, and the outcomes one of them could not obtain. Proving the past would need the roots of past states to be kept and signed again, and nothing here prevents it.
+The library says so, as in the other parts. A page that needs more can ask two nodes and compare: two honest archives agree on everything in this table except the time to final, and, until every node learns every outcome, those one of them does not know. Proving the past would need the roots of past states to be kept and signed again, and nothing here prevents it.
 
 ## 10. Confidentiality
 
@@ -185,7 +185,7 @@ The library says so, as in the other parts. A page that needs more can ask two n
 - Crash: a node killed between any two writes resumes with no hole and nothing twice.
 - Holes: each of the three causes; a list that meets one; an hour cut in two.
 - A full or failing disk stops the archive, and the node goes on deciding.
-- Outcomes: learned, not known after ten seconds, and never changed afterwards.
+- Outcomes: known, not known, and never changed afterwards.
 - A node without the option writes no note and creates no folder.
 
 **Speed.** A commit takes at most 5% longer with the archive on, and at most 5% longer again with 64 readers of it. The archive follows 2,000 transactions per second on the test machine. These thresholds are fixed here, before any run.
@@ -202,7 +202,8 @@ The library says so, as in the other parts. A page that needs more can ask two n
 
 | Work | Why |
 |---|---|
-| First part (#69) | The record of a decided round, outcomes asked to holders, the requests that go on into the archive |
+| First part (#69) | The record of a decided round, the requests that go on into the archive |
+| Hash of contents (#95) | Every outcome known to every node. Either order |
 | Page of a key (#84) | `ListActivity`, and which keys received something |
 | Rewards (#54) | What each validator earned at an epoch |
 | Forgetting old rounds | How long vertices stay, which bounds how late the archive may be. Either order |
