@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -234,20 +235,60 @@ func goSnapshot(object, vertex []byte) []byte {
 	return b.FinishedBytes()
 }
 
+// fieldReader is one method of a generated type that reads a field.
+type fieldReader struct {
+	method int          // method is the index of the method among those of the type
+	length int          // length is the index of the method giving the number of elements, -1 when the field is not a vector
+	nested reflect.Type // nested is the table the method fills, nil when it returns the value itself
+}
+
+// fieldReaders keeps the readers of each generated type: finding them costs far more than
+// calling them.
+var fieldReaders sync.Map
+
+// readersOf returns the methods of a generated type that read a field. It finds them by
+// reflection, so a field added to a schema is read here without a change.
+func readersOf(message reflect.Type) []fieldReader {
+	if known, ok := fieldReaders.Load(message); ok {
+		return known.([]fieldReader)
+	}
+
+	var readers []fieldReader
+	for i := range message.NumMethod() {
+		method := message.Method(i)
+		if method.Name == "Init" || method.Name == "Table" || strings.HasPrefix(method.Name, "Mutate") {
+			continue
+		}
+		if _, whole := message.MethodByName(method.Name + "Bytes"); whole {
+			continue // the same bytes, one at a time
+		}
+
+		// The receiver is the first argument, a table to fill or an index follow.
+		reader := fieldReader{method: i, length: -1}
+		if method.Type.NumIn() > 1 && method.Type.In(1).Kind() == reflect.Pointer {
+			reader.nested = method.Type.In(1).Elem()
+		}
+		if last := method.Type.In(method.Type.NumIn() - 1); last.Kind() == reflect.Int {
+			length, _ := message.MethodByName(method.Name + "Length")
+			reader.length = length.Index
+		}
+
+		readers = append(readers, reader)
+	}
+
+	fieldReaders.Store(message, readers)
+
+	return readers
+}
+
 // readEverything calls every reader a message's generated types offer, at every
-// depth, and returns how many bytes of fields they gave out. It goes through the
-// methods by reflection, so a field added to a schema is read here without a change.
+// depth, and returns how many bytes of fields they gave out.
 func readEverything(message any) int {
 	value := reflect.ValueOf(message)
 	total := 0
 
-	for i := 0; i < value.NumMethod(); i++ {
-		name := value.Type().Method(i).Name
-		if name == "Init" || name == "Table" || strings.HasPrefix(name, "Mutate") {
-			continue
-		}
-
-		total += readField(value, name)
+	for _, reader := range readersOf(value.Type()) {
+		total += reader.read(value)
 	}
 
 	// The two messages carried as bytes inside a snapshot.
@@ -261,46 +302,38 @@ func readEverything(message any) int {
 	return total
 }
 
-// readField calls one reader with every argument it accepts.
-func readField(value reflect.Value, name string) int {
-	method := value.MethodByName(name)
-	signature := method.Type()
+// read reads the field of a message, every element of it for a vector, and returns how
+// many bytes it gave out.
+func (r fieldReader) read(message reflect.Value) int {
+	if r.length < 0 {
+		return r.readOne(message)
+	}
 
-	switch {
-	case signature.NumIn() == 0:
-		if data, ok := method.Call(nil)[0].Interface().([]byte); ok {
+	count, total := int(message.Method(r.length).Call(nil)[0].Int()), 0
+	for i := range count {
+		total += r.readOne(message, reflect.ValueOf(i))
+	}
+
+	return total
+}
+
+// readOne calls the reader once, with the index of the element for a vector.
+func (r fieldReader) readOne(message reflect.Value, index ...reflect.Value) int {
+	if r.nested == nil {
+		if data, ok := message.Method(r.method).Call(index)[0].Interface().([]byte); ok {
 			return len(data)
 		}
 
 		return 8
+	}
 
-	case signature.NumIn() == 1 && signature.In(0).Kind() == reflect.Pointer:
-		if nested := method.Call([]reflect.Value{reflect.New(signature.In(0).Elem())})[0]; !nested.IsNil() {
-			return readEverything(nested.Interface())
-		}
-
+	table := reflect.New(r.nested)
+	found := message.Method(r.method).Call(append([]reflect.Value{table}, index...))[0]
+	if found.IsZero() {
 		return 0
-
-	case value.MethodByName(name + "Bytes").IsValid():
-		return 0 // the same bytes, one at a time
 	}
 
-	count, total := int(value.MethodByName(name + "Length").Call(nil)[0].Int()), 0
-	for i := 0; i < count; i++ {
-		if signature.NumIn() == 1 {
-			method.Call([]reflect.Value{reflect.ValueOf(i)})
-			total += 8
-
-			continue
-		}
-
-		nested := reflect.New(signature.In(0).Elem())
-		if method.Call([]reflect.Value{nested, reflect.ValueOf(i)})[0].Bool() {
-			total += readEverything(nested.Interface())
-		}
-	}
-
-	return total
+	return readEverything(table.Interface())
 }
 
 // TestVerify_AcceptsHonestMessages checks honest messages pass, whichever library
