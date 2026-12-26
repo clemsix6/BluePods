@@ -1,21 +1,19 @@
 package sync
 
 import (
-	"bytes"
-	"sort"
-
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
 	"BluePods/internal/state"
-	"BluePods/internal/storage"
 )
 
 // Fingerprint is the convergence digest of globally replicated state plus the
-// locally evaluable supply terms. It deliberately excludes holder-scoped data
-// (standard object content, the attestation signature store), the current
-// round, and the per-epoch liveness counters, so it is stable across idle
-// rounds and identical on every converged node.
+// locally evaluable supply terms. The CHECKSUM deliberately excludes
+// holder-scoped data (standard object content, the attestation signature
+// store), the current round, and the per-epoch liveness counters, so it is
+// stable across idle rounds and identical on every converged node. What a node
+// stores locally is reported beside it, in Objects and CoinsHeld, because no
+// checksum shared by holders and non-holders can cover it.
 type Fingerprint struct {
 	Round        uint64   // Round is the last committed round at the cut (informational, NOT hashed)
 	Checksum     [32]byte // Checksum is BLAKE3 over the canonical global state below
@@ -24,13 +22,9 @@ type Fingerprint struct {
 	TotalBonded  uint64   // TotalBonded is the sum of effective stake over the active set
 	Deposits     uint64   // Deposits is the sum of locked storage deposits from the tracker
 	FeesInFlight uint64   // FeesInFlight is the epoch's accumulated, undistributed consumed fees
-}
 
-// singletonEntry holds a singleton (replication == 0) object's ID and full
-// serialized bytes, collected for fingerprint hashing.
-type singletonEntry struct {
-	id   [32]byte
-	data []byte
+	CoinsHeld uint64         // CoinsHeld is the sum of the balances actually stored in coin objects (NOT hashed)
+	Objects   []StoredObject // Objects describes every tracked object whose body is in local storage, sorted by ID (NOT hashed)
 }
 
 // ComputeFingerprint captures one consistent cut of the dag and state, and
@@ -44,7 +38,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	defer cut.DBSnapshot.Close()
 
 	domains := st.ExportDomainsFrom(cut.DBSnapshot)
-	singletons := collectSingletons(cut.DBSnapshot, cut.TrackerEntries)
+	singletons, objects := collectTrackedObjects(cut.DBSnapshot, cut.TrackerEntries)
 
 	hasher := blake3.New()
 	deposits := hashTrackerEntries(hasher, cut.TrackerEntries)
@@ -66,44 +60,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 		TotalBonded:  totalBonded,
 		Deposits:     deposits,
 		FeesInFlight: cut.EpochFees,
+		CoinsHeld:    sumCoinBalances(singletons),
+		Objects:      objects,
 	}
-}
-
-// collectSingletons reads the full bytes of every singleton (replication == 0)
-// object from the cut's storage snapshot, sorted by ID. Tracker entries decide
-// which IDs are singletons; the snapshot is scanned once, skipping consensus
-// keys, to recover their stored bytes.
-func collectSingletons(snap *storage.Snapshot, entries []consensus.ObjectTrackerEntry) []singletonEntry {
-	singletonIDs := make(map[[32]byte]bool, len(entries))
-	for _, e := range entries {
-		if e.Replication == 0 {
-			singletonIDs[e.ID] = true
-		}
-	}
-
-	var out []singletonEntry
-
-	_ = snap.Iterate(func(key, value []byte) error {
-		if len(key) != objectKeySize || isConsensusKey(key) {
-			return nil
-		}
-
-		var id [32]byte
-		copy(id[:], key)
-
-		if !singletonIDs[id] {
-			return nil
-		}
-
-		data := make([]byte, len(value))
-		copy(data, value)
-
-		out = append(out, singletonEntry{id: id, data: data})
-
-		return nil
-	})
-
-	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].id[:], out[j].id[:]) < 0 })
-
-	return out
 }

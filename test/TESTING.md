@@ -5,9 +5,9 @@ A scenario is an ordinary Go test in `test/scenarios/`, driving one or more
 real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
-every scenario ends with an automatic check of the three cardinal
-invariants (convergence, zero rollback, supply conservation) before the
-cluster tears down.
+every scenario ends with an automatic check of the cardinal invariants
+(convergence, zero rollback, held objects, supply conservation, frozen
+validator sets, liveness) before the cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
 mechanisms; this document covers the scenario corpus only.
@@ -211,13 +211,21 @@ started without `--test-hooks` (the harness always passes it).
 ### Invariants
 
 `NewCluster` registers `Cluster.CheckInvariants` in `t.Cleanup`, ordered so
-it runs before the nodes stop, over the still-alive set: schema drift (an
-unparsable JSON line), convergence (all alive nodes reach the same committed
-round and the same state fingerprint, polled with a bounded wait for
-laggards), zero rollback (anchor rounds strictly increase within a process
-segment; a round committed twice never carries two different anchors), and
-supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
-== total_supply` on every node's fingerprint).
+it runs before the nodes stop, over the still-alive set. Every check runs even
+when an earlier one failed, and every violation is reported.
+
+| Check | What it proves |
+|---|---|
+| schema drift | every JSON line a node printed parses |
+| zero rollback | a round is decided once and for all: decided rounds strictly increase within a process segment, and any round decided by two nodes, dead or alive, carries the same decision, whether that is an anchor or a skip, over the same number of vertices |
+| convergence | all alive nodes reach the same committed round and the same state fingerprint, polled with a bounded wait for laggards |
+| held objects | every object body a node holds carries the version and the owner its own tracker says, and two holders of one version hold the same bytes |
+| supply | `coins_total + total_bonded + deposits + fees_in_flight == total_supply`, and `coins_total` equals the balances really stored in coin objects |
+| frozen validator sets | every node froze the same validator set for the same epoch |
+| liveness | every alive node commits an anchor past the round teardown found it at, as long as more than two thirds of the cluster's nodes are alive |
+
+The vertex count has one tolerance: the first round a node decides after a
+restart is not compared on it, because the crash can have cut that batch short.
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
 in a state the checker would reject on purpose (for example, one that ends
@@ -237,6 +245,7 @@ what to do when the checker is right to fail.
 | `(*Cluster) Partition(a, b []int)` / `Heal()` | Network partitioning |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
+| `(*Cluster) CheckRollback(t)` | The zero-rollback check alone, to prove it at a precise moment of a scenario |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |
 | `(*Node) WaitEvent(ctx, name, preds...) (Event, error)` | Block until a matching event lands |
 | `(*Journal) Events(name, preds...) []Event` | Read a node's journal (`n.Journal()`) without blocking |
