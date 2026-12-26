@@ -49,6 +49,7 @@ type Tx struct {
 	Position            Position         // Position is where it was decided
 	Learned             []consensus.Hash // Learned are the holders that gave the outcome, empty when this node knows it by itself
 	Doubt               Doubt            // Doubt says why the outcome is not known
+	askedAt             int64            // askedAt is when the holders were last asked, in Unix milliseconds, 0 when never
 }
 
 // size returns the memory counted for a transaction.
@@ -142,13 +143,19 @@ func prepare(r *consensus.DecidedRound) ([]*Tx, int) {
 }
 
 // newTx returns the record of a decided transaction. It copies what the transaction points
-// to: an extract of a message must not hold the whole message in memory.
+// to: an extract of a message must not hold the whole message in memory. An outcome only
+// holders know, with no holder to ask, is said to have too few answers from the start.
 func newTx(decided consensus.DecidedTx, position Position) *Tx {
 	decided.Function = strings.Clone(decided.Function)
 	decided.Operations = slices.Clip(slices.Clone(decided.Operations))
 	decided.Args = slices.Clip(slices.Clone(decided.Args))
 
-	return &Tx{DecidedTx: decided, Position: position}
+	tx := &Tx{DecidedTx: decided, Position: position}
+	if tx.awaitsHolders() && tx.AskReplication == 0 {
+		tx.Doubt = DoubtTooFew
+	}
+
+	return tx
 }
 
 // fileTransactions files the transactions a round decided.

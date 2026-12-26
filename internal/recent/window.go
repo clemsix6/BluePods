@@ -21,13 +21,14 @@ const (
 
 // Config holds the bounds of a window.
 type Config struct {
-	Rounds int // Rounds is the number of rounds held at most
-	Bytes  int // Bytes is the memory the rounds and transactions may take
+	Rounds      int // Rounds is the number of rounds held at most
+	Bytes       int // Bytes is the memory the rounds and transactions may take
+	Submissions int // Submissions is the number of undecided transactions held at most
 }
 
 // Defaults returns the bounds a node runs with.
 func Defaults() Config {
-	return Config{Rounds: defaultRounds, Bytes: defaultBytes}
+	return Config{Rounds: defaultRounds, Bytes: defaultBytes, Submissions: defaultSubmissions}
 }
 
 // Window holds the recent rounds and transactions in bounded memory.
@@ -53,6 +54,7 @@ type Window struct {
 	signers map[consensus.Hash]*presence // signers counts the rounds each producer signed
 	holders map[uint64]*epochHolders     // holders keeps the validator set of each epoch held
 	pulse   pulse                        // pulse measures the pace of the network
+	pending submissions                  // pending holds the transactions received here and not decided
 }
 
 // New returns an empty window.
@@ -65,6 +67,7 @@ func New(cfg Config) *Window {
 		signers: make(map[consensus.Hash]*presence),
 		holders: make(map[uint64]*epochHolders),
 		pulse:   newPulse(),
+		pending: newSubmissions(cfg.Submissions),
 	}
 }
 
@@ -122,6 +125,7 @@ func (w *Window) Decide(r *consensus.DecidedRound) {
 
 	w.fileRound(r, set)
 	w.fileTransactions(r.Round, txs, txBytes)
+	w.settle(r)
 
 	var finals []int32
 	if r.Committed {
