@@ -101,7 +101,7 @@ func nextTime(previous, median, step uint64) uint64          // the median, kept
 
 ### Task 1.3: Every decided round has a time
 
-**Files:** Modify `internal/consensus/network_time.go`, `dag.go` (fields, options), `commit.go` (`commitAnchorBatch`), `epoch_accumulators.go`, `build.go`, `round_crash_fixture_test.go`, `types/vertex.fbs` (the comment of `timestamp`) and its generated files. Create `internal/consensus/round_time_test.go`.
+**Files:** Modify `internal/consensus/network_time.go`, `dag.go` (fields, options), `commit.go` (`commitAnchorBatch`), `epoch_accumulators.go`, `build.go`, `round_crash_fixture_test.go`, `clock_isolation_test.go` (its comment says that nothing reads the clock), `types/vertex.fbs` (the comment of `timestamp`) and its generated files. Create `internal/consensus/round_time_test.go`.
 
 **Interfaces consumed:** `medianClock`, `nextTime`; `HoldersForEpoch(commitEpochForRound(round))`; the capped weight per member that the commit rule uses (`stake.go`).
 
@@ -118,15 +118,16 @@ func (d *DAG) parentClocks(round uint64, anchor Hash) (clocks []weighedClock, ok
 - `ok` is false when a parent or that committee is missing. The round is then not applied: `commitAnchorBatch` returns false, as for a missing ancestor, and the same recovery runs. An admissible anchor never gets there for its committee.
 - **The time is set once the batch is known to be complete, and before its first transaction is applied.** A skipped round, an anchor without a parent and parents that weigh nothing leave it where it was. The epoch change of `advanceCommitCursor` comes after, so it reads the time of its round.
 - **Kept under `m:time`,** 8 bytes, big-endian, as one more pair of `accumulatorKVs`: every write of the cursor includes them, at adoption, at a boundary and between. `restoreAccumulators` reads it back, since it also runs in the first epoch, where nothing else is restored.
+- **The clock the anchor signed goes beside it, under `m:anchorClock`,** same form, zero when the round is skipped. Nothing reads it here: a node that joins through a cut of the provable state (#58) will not have the body of that one parent.
 - `WithNetworkTime` puts the birth date only where no time was restored.
 - `buildVertex` signs `d.wallClock()`. The pace of production goes on reading `time.Now`: a shifted clock must not change it.
 
-- [ ] **Test** `TestParentClocks`: a producer with two vertices in the round, in both orders of the list; a link that names another producer than its vertex; a producer outside the committee; unequal stakes, one above the cap; a missing parent.
+- [ ] **Test** `TestParentClocks`: a producer with two vertices in the round, in both orders of the list; a link that names another producer than its vertex; a producer outside the committee; unequal stakes, one above the cap; a missing parent. The first round after an epoch boundary, where members and stakes changed and where the live set differs from both committees: the weights are those of the round below.
 - [ ] **Test** `TestTimeOfARound`, reading `NetworkTime` after each round: an anchor of round 0, a skipped round and a median below the previous time leave it. A median far ahead moves it by the step. Two clocks out of four a year ahead at the very first rounds move it by the step too.
 - [ ] **Test** `TestBatchHasOneTime`: an executor that reads `NetworkTime` when it is called. All the transactions of a batch see the time of the anchor's round, whatever the round of their vertex.
 - [ ] **Test** `TestNetworkBornInTheFuture`: the clocks are two hours before the birth date. The time stays on it, then follows the clocks once they pass it.
 - [ ] **Test** `TestClockSetBack`: the clock of one node goes back three hours between two vertices. The node goes on producing, and no round has a time below the previous one.
-- [ ] **Test** `TestRoundIsWrittenWholeOrNotAtAll`: its history now signs clocks and has a birth date, so a node killed at any write has the cursor and the time of the same round. A restarted node gives the same `NetworkTime`, in the first epoch and after it.
+- [ ] **Test** `TestRoundIsWrittenWholeOrNotAtAll`: its history now signs clocks and has a birth date, so a node killed at any write has the cursor, the time and the anchor's clock of the same round. A restarted node gives the same `NetworkTime`, in the first epoch and after it. The anchor's clock is the one its vertex signed, then zero after a skipped round.
 - [ ] **Run** `go test ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every decided round has a time`
 
@@ -143,9 +144,9 @@ func hashEpochCounters(h *blake3.Hasher, currentEpoch, issuanceRateMicro, networ
 
 - The time goes in the regime blob, right after the epoch number, so it is read in the same hold as the cursor. `CheckRegimeState` encodes again what it read, so it refuses the former shape without another line.
 - The format number of the snapshot goes up by one from the one in `main`. If #83 replaced it with a fingerprint, that one is regenerated.
-- The convergence fingerprint covers the time: every scenario that compares nodes then compares their times.
+- The convergence fingerprint covers the time: every scenario that compares nodes then compares their times. It is no longer the same from one idle round to the next, and the comment of `Fingerprint` says so. The harness already compares it at equal rounds.
 
-- [ ] **Test** `TestJoinerTakesTheTime`: a node joins at round F over a directory that holds an older time. It has the time of its source. The next anchor cites the anchor of F, and both nodes give that round and the ten that follow the same time.
+- [ ] **Test** `TestJoinerTakesTheTime`: a node joins at round F over a directory that holds an older time. It has the time of its source. The next anchor cites the anchor of F, and both nodes give that round and the ten that follow the same time, across an epoch boundary that changes the stakes.
 - [ ] **Test** `TestFingerprintCoversTheTime`: two nodes that differ by the time alone have two checksums. The truncated blobs that the existing test refuses now include one cut inside the time.
 - [ ] **Run** `go test ./internal/consensus ./internal/sync -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `A joining node receives the time of the network`
@@ -160,7 +161,7 @@ func hashEpochCounters(h *blake3.Hasher, currentEpoch, issuanceRateMicro, networ
 - [ ] **Test** `TestEveryPathHoldsTheSameSettings` reads `timeStep` too, from a file where it is not the default.
 - [ ] **Test** `TestSameTimeOnEveryNode`: seven nodes, clocks a few hundred milliseconds apart, random delays, one node away and back, five seeds. Every round has one time on all the nodes that decided it.
 - [ ] **Test** `TestFalseClocksInALiveNetwork`: two nodes out of seven a year ahead, then a year behind: the time follows the honest clocks. Three out of seven: it moves by no more than the step a round, and rounds go on being decided.
-- [ ] **Test** `TestFounderAlone`: the time of a network of one validator follows its clock. The clock jumps by an hour: the time moves by the step.
+- [ ] **Test** `TestOneClockThatWeighsMost`: a network of one validator, then four of which one holds 97 % of the stake. The time follows that clock. It jumps by an hour: the time moves by the step.
 - [ ] **Whitepaper:** section 5, what a producer's timestamp is for, and the time of a round with its median, its step and the birth date; the list of what the network file holds; section 12, the table of what false clocks can do and what the step leaves them.
 - [ ] **Run** `go build ./... && go vet ./...`, then the unit suite, scenarios excluded, `-race -timeout 15m`. Then `TestScenarioJoining`, `TestScenarioColdRestart` and `TestScenarioEpochs`, once each, after the commit.
 - [ ] **Commit:** `The network agrees on the time of each round`
@@ -192,7 +193,7 @@ NetworkTime uint64                                           // last field of St
 
 **Files:** Create `internal/consensus/clock_watch.go`, its test. Modify `internal/consensus/commit.go` (`commitNextRound`), the file of the `node.*` events, `internal/events/catalog.go`, `test/TESTING.md`.
 
-**Interfaces consumed:** `parentClocks`, `NetworkTime`, `d.wallClock`; `highestPendingRound`, `store.highestRound`, `deepGapRangeThreshold`.
+**Interfaces consumed:** `parentClocks`, `NetworkTime`, `d.wallClock`; the producers of a stored round, the vertices that wait for their parents, the capped weights, `deepGapRangeThreshold`.
 
 **Interfaces produced:**
 
@@ -204,12 +205,12 @@ func ClockDrifted(round uint64, gapMs int64, agreeingMille uint64, drifted bool)
 
 - The gap is the time of the round minus this node's clock: positive when the network is ahead. `agreeing_mille` is the share of the counted weight whose clocks are within `clockAlertGap` of this node's. Only an alert needs that share, so the parents are read again for it alone, not at every round.
 - The alert opens when the gap passes `clockAlertGap` either way, and closes when it is back under half of it. One event each, with `drifted` true, then false.
-- **A node that is catching up compares nothing:** the round must be within `deepGapRangeThreshold` of the highest round stored or waiting for its parents.
+- **A node that is catching up compares nothing.** It is catching up when producers that hold more than a third of the weight have a vertex more than `deepGapRangeThreshold` rounds above the one it just decided, stored or waiting for its parents. One validator can send a vertex of any round, so the highest round seen proves nothing.
 - It reads and tells. It changes neither the production of vertices nor any vote.
 
 - [ ] **Test** `TestClockAlert`: ahead, then behind; the share when the whole network is late after a stop, and when this node alone is wrong; the closing.
 - [ ] **Test** `TestClockAlertOpensOnce`: a gap that goes from 59 to 61 seconds and back twenty times gives one event. A network born two hours in the future gives one too.
-- [ ] **Test** `TestNoAlertWhileCatchingUp`: a node that decides two hundred old rounds at once says nothing, then compares again once it follows.
+- [ ] **Test** `TestNoAlertWhileCatchingUp`: a node that decides two hundred old rounds at once says nothing, then compares again once it follows. One validator that chains its own vertices two hundred rounds above silences nobody.
 - [ ] **Test** `TestDriftedNodeGoesOnSigning`: ten minutes ahead, it produces as many vertices as the others.
 - [ ] **Run** `go test ./internal/consensus ./internal/events -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `A node alerts when its clock and the network's part`
@@ -247,21 +248,21 @@ func (c *Cluster) ShiftClock(i int, by time.Duration)        // package harness;
 
 ---
 
-## Batch 3: the dates of singletons, and what a pod sees (`review`, complex: `model: opus`)
+## Batch 3: the dates of singletons, and what a pod sees (complex: `model: opus`)
 
-A schema, the hash of an object and the SDK change here, and the content hash plan builds on all three.
+It is the whole of its delivery, so its final review reads the same commits as a review of the batch would.
 
 ### Task 3.1: An object has two dates
 
-**Files:** Modify `types/object.fbs`, `types/podio.fbs`, the Go and Rust files `types/generate.sh` writes, `internal/attest/hash.go`, `internal/validation/shapes.go` if it exists.
+**Files:** Modify `types/object.fbs`, `types/podio.fbs`, the Go and Rust files `types/generate.sh` writes, `internal/attest/hash.go`, `internal/consensus/identity_coverage_test.go`, `identity_fixture_test.go`, `internal/validation/shapes.go` if it exists.
 
 **Interfaces produced:** `created_at:uint64` and `updated_at:uint64`, last fields of `Object`; `time:uint64`, last field of `PodExecuteInput`. All in milliseconds.
 
 - Their comments in the schema say that the protocol alone writes them, and that the body of a replicated object leaves them at zero.
 - `ComputeObjectHash` covers both, after the kind.
 
-- [ ] **Test:** `TestComputeObjectHash_CoversEveryField` fails on the new schema until the hash covers the two fields.
-- [ ] **Run** `go test ./internal/attest ./internal/types ./internal/validation -race -timeout 5m` and `cargo check --target wasm32-unknown-unknown --manifest-path pods/pod-sdk/Cargo.toml`, FAIL, implement, PASS.
+- [ ] **Test:** `TestComputeObjectHash_CoversEveryField` fails on the new schema until the hash covers the two fields. `TestVertexIdentity_MutationMatrixMatchesSchema` fails until each has its mutation, on a fixture where neither is zero: FlatBuffers leaves a zero out, so it cannot be changed in place.
+- [ ] **Run** `go test ./internal/attest ./internal/types ./internal/validation ./internal/consensus -race -timeout 9m` and `cargo check --target wasm32-unknown-unknown --manifest-path pods/pod-sdk/Cargo.toml`, FAIL, implement, PASS.
 - [ ] **Commit:** `An object has two dates`. Body: `[&]` breaking, the object, its hash and the input of a pod.
 
 ### Task 3.2: A call dates the singletons it may modify
@@ -286,7 +287,7 @@ func (s *State) ensureMutableVersions(tx *types.Transaction, roundTime uint64, s
 
 ### Task 3.3: The protocol dates what it writes itself (complex)
 
-**Files:** Modify `internal/consensus/coins.go`, `delegation.go`, `commit.go`, `epoch.go`, `ops.go`, `internal/types/reparent.go`, `internal/state/state.go` (`ReparentObject`), `cmd/node/aggregation.go`, `internal/genesis/state.go`, and their tests.
+**Files:** Modify `internal/consensus/coins.go`, `delegation.go`, `commit.go`, `epoch.go`, `ops.go`, `dag.go` (`SetOnObjectReparented`), `internal/types/reparent.go`, `internal/state/state.go` (`ReparentObject`), `cmd/node/aggregation.go`, `internal/genesis/state.go`, and their tests.
 
 **Interfaces produced:**
 
@@ -303,7 +304,7 @@ func Reparent(data []byte, parent [32]byte, parentKind byte, version, movedAt ui
 - A starting coin has the birth date twice.
 - A debit or a credit still leaves the version alone.
 
-- [ ] **Test** `TestProtocolDates`, one line per write, each at a time of its own: fee, refund, reward of a validator, bond, unbond, delegation, reward of a delegator, undelegation, transfer, attachment under another object. The creation date never moves. The object that gains or loses a child keeps both its dates.
+- [ ] **Test** `TestProtocolDates`, one line per write, each at a time of its own: fee, refund, reward of a validator, what is left of a pool, bond, unbond, stake returned to a validator that leaves, delegation, reward of a delegator, undelegation, transfer, attachment under another object. The creation date never moves. The object that gains or loses a child keeps both its dates.
 - [ ] **Test** `TestPositionKeepsItsCreationDate`: three delegations and a reward keep it. A position emptied, then opened again, has a new one.
 - [ ] **Test** `TestBoundaryDatesItsRewards`: coins and positions take the time of the round that closed the epoch, whether it committed or was skipped.
 - [ ] **Test** `TestStartingCoinsAreBornWithTheNetwork`.
@@ -322,7 +323,7 @@ pub created_at: u64, pub updated_at: u64                     // ObjectMeta: the 
 ```
 
 - `build_object` leaves the dates out: the node ignores them. The documentation of `now` says what the time is worth: right to within a few seconds, late after a stop of the network, and never a source of randomness. The one of `ObjectMeta` says that a replicated object gives zeros.
-- `wait.rs` is the example of the SDK as much as a test: `touch(wait_ms)` refuses an object changed less than `wait_ms` ago, and otherwise writes in it the time and the two dates it was given. `make release` of the system pod also builds it, instrumented the same way, to `pods/pod-system/build/wait.wasm`: one command still prepares a worktree, and the directory that CI hands from job to job stays the same.
+- `wait.rs` is the example of the SDK as much as a test: `touch(wait_ms)` refuses an object changed less than `wait_ms` ago, and otherwise writes in it the time and the two dates it was given. `make release` of the system pod also builds it, instrumented the same way, to `pods/pod-system/build/wait.wasm`: one command still prepares a worktree. CI uploads `pod.wasm` alone today: both workflows upload the two files, which keeps the directory that the other jobs download.
 
 - [ ] **Test** `TestWaitingPeriod`, through `State.Execute`: refused one millisecond before the end of the wait, accepted at the end, and an attempt refused meanwhile did not extend it. The three numbers in the content are the time of the call and the dates before it. A missing file fails the test, it does not skip it.
 - [ ] **Run** `cd pods/pod-system && make release`, then `go test ./internal/state ./internal/podvm -race -timeout 9m` and `cargo test --manifest-path wasm-gas/Cargo.toml --test system_pod -- --ignored`, FAIL, implement, PASS.
@@ -345,8 +346,8 @@ pub created_at: u64, pub updated_at: u64                     // ObjectMeta: the 
 
 ## What other plans do with this one
 
-- **Content hash (#95):** its Tasks 5 and 12 write the dates of a replicated object in the tracking entry and give them to pods, as section 5 says. It then removes the sentence of the SDK about zeros. One thing is asked of it: a node that answers a client with a replicated object fills the two fields from its own entry, so that the client library and the command line show them.
-- **Provable state (#58):** it reads `m:time` and puts it in the root. The clock signed by the anchor of the round goes in its record, under `m:anchorClock`, 8 bytes in milliseconds, zero when the round is skipped. That work writes it, in the same write as `m:time`, and gives it to `parentClocks` when a parent has no body (its Task 21). Until then every parent of an anchor has its body, so nothing would read it.
+- **Content hash (#95):** its Tasks 5 and 12 write the dates of a replicated object in the tracking entry and give them to pods, as section 5 says. Its Task 9 fills the two fields from the entry when a node gives a replicated object to a client, so that the client library and the command line show them, and its Task 12 removes the sentence of the SDK about zeros.
+- **Provable state (#58):** it reads `m:time` and puts it in the root. `m:anchorClock` goes in its record, and its Task 21 gives it to `parentClocks` for the one parent that has no body, the anchor of the cut. Its test there: the first round after a cut, with an anchor that cites the anchor of the cut. If that plan is in `main` first, this one lists the name in the record.
 - **Name leases, issuance, the limit on validator changes, the return of a stake and sanctions** read `NetworkTime()`, each in its own plan.
 
 ## Coverage of the spec
