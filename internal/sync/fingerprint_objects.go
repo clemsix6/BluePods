@@ -8,6 +8,7 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
 )
@@ -46,21 +47,17 @@ func collectTrackedObjects(snap *storage.Snapshot, entries []consensus.ObjectTra
 	var singletons []singletonEntry
 	var objects []StoredObject
 
-	_ = snap.Iterate(func(key, value []byte) error {
-		if len(key) != objectKeySize || isConsensusKey(key) {
-			return nil
-		}
-
-		entry, ok := tracked[[32]byte(key)]
+	_ = state.IterateObjects(snap, func(id [32]byte, value []byte) error {
+		entry, ok := tracked[id]
 		if !ok {
 			return nil
 		}
 
-		data := append([]byte(nil), value...)
+		data := bytes.Clone(value)
 		objects = append(objects, describeStored(entry, data))
 
 		if entry.Replication == 0 {
-			singletons = append(singletons, singletonEntry{id: entry.ID, data: data})
+			singletons = append(singletons, singletonEntry{id: id, data: data})
 		}
 
 		return nil

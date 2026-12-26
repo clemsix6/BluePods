@@ -31,7 +31,7 @@ func persistCommittedState(t *testing.T, db *storage.Storage, round uint64) {
 	set := NewValidatorSet(nil)
 	set.AddWithStake(pk, "10.0.0.1:9000", [48]byte{0x01}, 1000, 0, false)
 
-	s := &store{db: db}
+	s := newStore(db)
 	s.saveCommitCursorBatch(round, []storage.KeyValue{{Key: liveValidatorsKey, Value: encodeLiveValidators(set)}})
 }
 

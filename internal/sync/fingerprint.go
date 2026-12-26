@@ -4,7 +4,9 @@ import (
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/logger"
 	"BluePods/internal/state"
+	"BluePods/internal/storage"
 )
 
 // Fingerprint is the convergence digest of globally replicated state plus the
@@ -48,6 +50,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 	hashEpochCounters(hasher, cut.CurrentEpoch, cut.IssuanceRateMicro)
 	hashSingletons(hasher, singletons)
 	hashSupplyTerms(hasher, cut.TotalSupply, cut.CoinsTotal, cut.EpochFees)
+	hashCommittedTxs(hasher, cut.DBSnapshot)
 
 	var checksum [32]byte
 	hasher.Sum(checksum[:0])
@@ -63,4 +66,15 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 		CoinsHeld:    sumCoinBalances(singletons),
 		Objects:      objects,
 	}
+}
+
+// hashCommittedTxs folds in the transactions the node remembers having processed:
+// two nodes that differ here agree today and fork on the next replay.
+func hashCommittedTxs(hasher *blake3.Hasher, snap *storage.Snapshot) {
+	hashes, err := consensus.CommittedTxs(snap)
+	if err != nil {
+		logger.Error("fingerprint: read committed transactions", "error", err)
+	}
+
+	_, _ = hasher.Write(hashes)
 }
