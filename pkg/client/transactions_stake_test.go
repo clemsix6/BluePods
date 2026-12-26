@@ -18,7 +18,7 @@ func TestBondTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 
 	const amount = 5000
 
-	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3))
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "bond", encodeStakeArgs(amount), nil, coinID, 3))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 

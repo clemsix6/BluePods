@@ -24,6 +24,8 @@ func (n *fakeNode) answer(request []byte) ([]byte, error) {
 	}
 
 	switch tag {
+	case network.MsgTagStatus:
+		return network.EncodeStatusResp(&network.StatusResponse{}), nil
 	case network.MsgTagGetValidators:
 		return n.answerValidators(), nil
 	case network.MsgTagGetObject:

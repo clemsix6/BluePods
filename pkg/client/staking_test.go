@@ -75,7 +75,7 @@ func TestUnbondTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 
 	const amount = 2500
 
-	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "unbond", encodeStakeArgs(amount), nil, coinID, 4))
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "unbond", encodeStakeArgs(amount), nil, coinID, 4))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -100,7 +100,7 @@ func TestDelegateTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 	validator[0] = 0x88
 	w := newGasTestWallet(coinID)
 
-	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "delegate", encodeDelegateArgs(validator, 3000), nil, coinID, 2))
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "delegate", encodeDelegateArgs(validator, 3000), nil, coinID, 2))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -127,7 +127,7 @@ func TestUndelegateTxUsesCoinAsMutableRefAndGas(t *testing.T) {
 	validator[0] = 0xAA
 	w := newGasTestWallet(coinID)
 
-	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "undelegate", encodeUndelegateArgs(validator), nil, coinID, 1))
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "undelegate", encodeUndelegateArgs(validator), nil, coinID, 1))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -165,7 +165,7 @@ func TestMergeTxOrdersDestinationFirstAndUsesItAsGas(t *testing.T) {
 		{ID: src2, Version: 4},
 	}
 
-	txBytes, _ := mustBuild(t)(buildSignedTx(keySigner{priv}, testPod(), "merge", nil, nil, mutableRefs, nil, dest[:], nil))
+	txBytes, _ := mustBuild(t)(buildSignedTx(keySigner{priv}, testTerms, testPod(), "merge", nil, nil, mutableRefs, nil, dest[:], nil))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 

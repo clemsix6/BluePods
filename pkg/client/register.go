@@ -15,7 +15,12 @@ import (
 // wallet can prove possession of, so a wallet whose signer keeps its secret cannot
 // register.
 func (w *Wallet) RegisterValidator(c *Client, quicAddr string, rewardCoin [32]byte) error {
-	txBytes, err := w.buildRegisterValidatorTx(c.systemPod, quicAddr, rewardCoin)
+	terms, err := c.newTerms()
+	if err != nil {
+		return err
+	}
+
+	txBytes, err := w.buildRegisterValidatorTx(terms, c.systemPod, quicAddr, rewardCoin)
 	if err != nil {
 		return fmt.Errorf("build register_validator tx:\n%w", err)
 	}
@@ -29,7 +34,7 @@ func (w *Wallet) RegisterValidator(c *Client, quicAddr string, rewardCoin [32]by
 
 // buildRegisterValidatorTx builds this wallet's signed register_validator
 // transaction, optionally designating a reward coin.
-func (w *Wallet) buildRegisterValidatorTx(pod [32]byte, quicAddr string, rewardCoin [32]byte) ([]byte, error) {
+func (w *Wallet) buildRegisterValidatorTx(terms genesis.Terms, pod [32]byte, quicAddr string, rewardCoin [32]byte) ([]byte, error) {
 	secret, err := w.secret()
 	if err != nil {
 		return nil, err
@@ -41,5 +46,5 @@ func (w *Wallet) buildRegisterValidatorTx(pod [32]byte, quicAddr string, rewardC
 	}
 
 	return genesis.BuildRegisterValidatorRawTx(secret, pod, quicAddr,
-		key.PublicKeyBytes(), key.ProveKeyPossession(w.Pubkey()), rewardCoin), nil
+		key.PublicKeyBytes(), key.ProveKeyPossession(w.Pubkey()), rewardCoin, terms), nil
 }

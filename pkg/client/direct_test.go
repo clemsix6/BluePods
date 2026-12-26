@@ -5,6 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"BluePods/internal/genesis"
+	"BluePods/internal/types"
 )
 
 // TestDirect_PaysWithoutAttestations checks a payment between coins leaves as the wallet
@@ -17,10 +20,15 @@ func TestDirect_PaysWithoutAttestations(t *testing.T) {
 		t.Fatalf("split: %v", err)
 	}
 
-	raw, _ := mustBuild(t)(w.buildCoinTx(testPod(), "split", encodeSplitArgs(250, signerRecipient), []uint16{0}, signerCoin, 3))
+	if len(node.submitted) != 1 {
+		t.Fatalf("submitted %d transactions, want one", len(node.submitted))
+	}
 
-	if len(node.submitted) != 1 || !bytes.Equal(node.submitted[0], raw) {
-		t.Errorf("submitted %x, want once %x", node.submitted, raw)
+	terms := genesis.ExtractTerms(types.GetRootAsTransaction(node.submitted[0], 0))
+	raw, _ := mustBuild(t)(w.buildCoinTx(terms, testPod(), "split", encodeSplitArgs(250, signerRecipient), []uint16{0}, signerCoin, 3))
+
+	if !bytes.Equal(node.submitted[0], raw) {
+		t.Errorf("submitted %x, want %x", node.submitted[0], raw)
 	}
 }
 

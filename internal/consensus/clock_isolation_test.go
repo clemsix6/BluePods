@@ -13,7 +13,7 @@ import (
 //   - Issuance: runThermostat takes no timestamp (only a distributable bool); it
 //     reads pre-mint supply and bonded stake, never a wall-clock. The call below
 //     is the compile-time proof of that signature.
-//   - Sponsored-tx expiry: sponsoredTxStillValid derives its verdict purely from
+//   - Expiry: lifetimeRefusal derives its verdict purely from
 //     valid_until (in epochs) versus commitEpochForRound, never from a timestamp.
 //
 // If a future change made either path read Vertex.timestamp, this test (and the
@@ -28,7 +28,7 @@ func TestMoneyNeverReadsTheVertexClock(t *testing.T) {
 	// parameter to pass. This call would not compile if a timestamp were required.
 	_ = dag.runThermostat(false)
 
-	// Sponsored-tx validity is epoch-derived only. At round 250 (commit epoch 2),
+	// A transaction's validity is epoch-derived only. At round 250 (commit epoch 2),
 	// the verdict depends solely on valid_until vs the commit epoch, with no clock
 	// input anywhere in the call.
 	_, senderKey, _ := ed25519.GenerateKey(nil)
@@ -43,12 +43,12 @@ func TestMoneyNeverReadsTheVertexClock(t *testing.T) {
 	}
 
 	expired := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 1)
-	if dag.sponsoredTxStillValid(expired, round) {
+	if dag.lifetimeRefusal(expired, round) == FailNone {
 		t.Error("expiry must follow epochs (valid_until 1 < commit epoch 2), not a clock")
 	}
 
 	live := sponsoredTestTx(t, senderKey, sponsorKey, gasCoin, 2)
-	if !dag.sponsoredTxStillValid(live, round) {
+	if dag.lifetimeRefusal(live, round) != FailNone {
 		t.Error("a tx valid through the commit epoch must hold regardless of any clock")
 	}
 }

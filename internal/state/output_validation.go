@@ -18,8 +18,8 @@ const (
 )
 
 // validateOutput enforces every pod-output invariant before any mutation is
-// applied: creation limits, the domain-registration rejection, the
-// creation-permission rule, what a pod may create and update, the conservation of
+// applied: creation limits, the domain-registration rejection, the size of every
+// content, the creation-permission rule, what a pod may create and update, the conservation of
 // coins, and the pod-output deletion carve-out. The first failing check reverts
 // the whole output (fees stay kept by the caller).
 func (s *State) validateOutput(output *types.PodExecuteOutput, tx *types.Transaction, txHash Hash, inputs []*types.Object) error {
@@ -28,6 +28,10 @@ func (s *State) validateOutput(output *types.PodExecuteOutput, tx *types.Transac
 	}
 
 	if err := validateDomainRegistrations(output); err != nil {
+		return err
+	}
+
+	if err := validateContentSizes(output); err != nil {
 		return err
 	}
 
@@ -51,9 +55,7 @@ func (s *State) validateOutput(output *types.PodExecuteOutput, tx *types.Transac
 }
 
 // validateCreationLimits rejects an output that creates more objects than the
-// transaction header permits. max_create_domains is deprecated and no longer
-// bounds anything here: validateDomainRegistrations rejects any registered
-// domain unconditionally, regardless of what the header declares.
+// transaction header permits.
 func validateCreationLimits(output *types.PodExecuteOutput, tx *types.Transaction) error {
 	if output.CreatedObjectsLength() > tx.CreatedObjectsReplicationLength() {
 		return fmt.Errorf("created %d objects, max allowed %d", output.CreatedObjectsLength(), tx.CreatedObjectsReplicationLength())
@@ -66,10 +68,7 @@ func validateCreationLimits(output *types.PodExecuteOutput, tx *types.Transactio
 // registered domain at all. The pod domain write path is retired: domain
 // registration is a declared operation now (internal/consensus), applied
 // deterministically at commit and visible to every node without execution, so
-// a pod output can no longer be the channel that binds a name. This is
-// unconditional — well-formedness, collision, and the max_create_domains
-// count no longer matter, since no count of pod-declared domains is ever
-// valid.
+// a pod output can no longer be the channel that binds a name.
 func validateDomainRegistrations(output *types.PodExecuteOutput) error {
 	if output.RegisteredDomainsLength() > 0 {
 		return fmt.Errorf("pod output declares %d registered domain(s): the pod domain write path is retired, use a declared domain operation", output.RegisteredDomainsLength())
@@ -176,10 +175,7 @@ func (s *State) domainReferencedParents(tx *types.Transaction) map[Hash]bool {
 // mirrors the commit-path global-execution guard at internal/consensus/commit.go
 // (the CreatedObjectsReplicationLength skip check) and must evolve alongside
 // it: a term added or removed there needs the matching term added or removed
-// here. max_create_domains used to widen this the same way — a pod-driven
-// domain registration also ran on every node — but that write path is
-// retired, and validateDomainRegistrations rejects any registered_domains
-// before this check ever runs, so max_create_domains no longer belongs here.
+// here.
 func validateOutputDeletions(output *types.PodExecuteOutput, tx *types.Transaction, inputs []*types.Object) error {
 	if output.DeletedObjectsLength() == 0 {
 		return nil

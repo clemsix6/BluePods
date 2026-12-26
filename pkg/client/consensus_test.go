@@ -38,8 +38,8 @@ func TestClientBudgetIsAccepted(t *testing.T) {
 	w := newGasTestWallet([32]byte{0x11})
 	params := consensus.DefaultFeeParams()
 
-	paid, _ := mustBuild(t)(w.buildCoinTx([32]byte{1}, "split", nil, []uint16{0}, [32]byte{0x11}, 3))
-	departure, _ := mustBuild(t)(buildSignedTx(w.signer, [32]byte{1}, "deregister_validator", nil, nil, nil, nil, nil, nil))
+	paid, _ := mustBuild(t)(w.buildCoinTx(testTerms, [32]byte{1}, "split", nil, []uint16{0}, [32]byte{0x11}, 3))
+	departure, _ := mustBuild(t)(buildSignedTx(w.signer, testTerms, [32]byte{1}, "deregister_validator", nil, nil, nil, nil, nil, nil))
 
 	for name, txBytes := range map[string][]byte{"split": paid, "departure": departure} {
 		if budget := types.GetRootAsTransaction(txBytes, 0).MaxGas(); budget < params.MinGas || budget > params.MaxGas {

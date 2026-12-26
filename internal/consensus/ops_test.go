@@ -537,6 +537,7 @@ func buildOpsATX(t *testing.T, sender Hash, funcName string, gasCoin *Hash, mutR
 		types.TransactionAddMutableRefs(builder, mutVec)
 	}
 	types.TransactionAddOperations(builder, opsVec)
+	types.TransactionAddValidUntil(builder, genesis.MaxTxLifetime) // lets a test commit it in a later epoch
 	if gasVec != 0 {
 		types.TransactionAddGasCoin(builder, gasVec)
 	}

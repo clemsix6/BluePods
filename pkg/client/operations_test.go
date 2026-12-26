@@ -31,7 +31,7 @@ func TestReparentOpTxTargetsObjectParent(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 7)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -67,7 +67,7 @@ func TestTransferObjectOpTxTargetsKeyRoot(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 2)
 	op := reparentOpFor(objectID, keyRootKind, recipient[:])
 
-	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -99,7 +99,7 @@ func TestCoinTransferOpTxUsesCoinAsGasAndTarget(t *testing.T) {
 	mutableRefs := buildMutableRef(coinID, 9)
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
 
-	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, coinID, op))
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, mutableRefs, coinID, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, coinID)
@@ -128,7 +128,7 @@ func TestDeleteObjectOpTxCarriesDeleteKind(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 3)
 	op := genesis.DeclaredOp{Kind: deleteOpKind, ObjectID: objectID[:]}
 
-	txBytes, _ := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, mutableRefs, gasCoin, op))
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -160,7 +160,7 @@ func TestOpsTxRoundTripsAuthenticity(t *testing.T) {
 	mutableRefs := buildMutableRef(objectID, 5)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, txHash := mustBuild(t)(w.buildOpsTx(mutableRefs, gasCoin, op))
+	txBytes, txHash := mustBuild(t)(w.buildOpsTx(testTerms, mutableRefs, gasCoin, op))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 	if !bytes.Equal(tx.HashBytes(), txHash[:]) {
@@ -311,7 +311,7 @@ func verifyOpsTxRoundTrip(t *testing.T, txBytes []byte, senderPub ed25519.Public
 	var pod [32]byte
 	copy(pod[:], tx.PodBytes())
 
-	sponsor := genesis.Sponsorship{FeePayer: tx.FeePayerBytes(), ValidUntil: tx.ValidUntil()}
+	sponsor := genesis.ExtractTerms(tx)
 
 	body := genesis.BuildUnsignedTxBytesSponsored(
 		tx.SenderBytes(), pod, string(tx.FunctionName()), tx.ArgsBytes(), nil,

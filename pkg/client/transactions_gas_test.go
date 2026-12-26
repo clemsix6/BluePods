@@ -54,7 +54,7 @@ func TestSplitTxCarriesOperatedCoinAsGas(t *testing.T) {
 	w := newGasTestWallet(coinID)
 
 	var recipient [32]byte
-	txBytes, _ := mustBuild(t)(w.buildCoinTx(testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3))
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3))
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -69,7 +69,7 @@ func TestTransferTxCarriesOperatedCoinAsGas(t *testing.T) {
 
 	var recipient [32]byte
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
-	txBytes, _ := mustBuild(t)(w.buildOpsTx(buildMutableRef(coinID, 3), coinID, op))
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, buildMutableRef(coinID, 3), coinID, op))
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -84,7 +84,7 @@ func TestCreateObjectTxUsesSuppliedGasCoin(t *testing.T) {
 	gasCoin[0] = 0x33
 
 	args := encodeCreateObjectArgs(w.Pubkey(), 5, []byte("meta"))
-	txBytes, _ := mustBuild(t)(w.buildObjectTx(testPod(), "create_object", args, []uint16{5}, nil, gasCoin))
+	txBytes, _ := mustBuild(t)(w.buildObjectTx(testTerms, testPod(), "create_object", args, []uint16{5}, nil, gasCoin))
 
 	assertGasCoinTx(t, txBytes, gasCoin)
 }

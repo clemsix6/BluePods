@@ -18,7 +18,7 @@ func TestValidateOutput_CreateUnderDeletedObjectReverts(t *testing.T) {
 	s.SetParentValidator(func(byte, [32]byte, [32]byte, *types.Transaction) bool { return true })
 
 	body := genesis.BuildUnsignedTxBytesSponsored(sender[:], rulesPod, "f", nil, []uint16{0}, 0, nil,
-		refsTo(doomed), nil, genesis.Sponsorship{}, concatIDs([]Hash{doomed, unreferenced}), nil)
+		refsTo(doomed), nil, genesis.Terms{}, concatIDs([]Hash{doomed, unreferenced}), nil)
 	tx := types.GetRootAsTransaction(body, 0)
 
 	for parent, want := range map[Hash]bool{doomed: false, kept: true, unreferenced: true} {

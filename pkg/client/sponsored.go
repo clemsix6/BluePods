@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/ed25519"
 	"fmt"
+	"math/rand/v2"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
@@ -31,6 +32,7 @@ type SignedSponsoredOp struct {
 	Sender     ed25519.PublicKey // Sender is the sender's public key.
 	GasCoin    [32]byte          // GasCoin is the sponsor's coin that pays gas.
 	ValidUntil uint64            // ValidUntil is the last epoch the tx may commit.
+	Nonce      uint64            // Nonce is the number the sender drew to make the tx unique.
 	SenderSig  []byte            // SenderSig is the sender's signature over the body hash.
 }
 
@@ -40,9 +42,9 @@ type SignedSponsoredOp struct {
 // the sender signs. The result is handed to the sponsor for co-signing. It fails
 // when the wallet's signer refuses.
 func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin [32]byte, validUntil uint64) (SignedSponsoredOp, error) {
-	body := sponsoredBody(w.pubKey, op, sponsorPubkey, gasCoin, validUntil)
+	terms := genesis.Terms{FeePayer: sponsorPubkey[:], ValidUntil: validUntil, Nonce: rand.Uint64()}
 
-	_, sig, err := signTx(w.signer, w.pubKey, body)
+	_, sig, err := signTx(w.signer, w.pubKey, sponsoredBody(w.pubKey, op, gasCoin, terms))
 	if err != nil {
 		return SignedSponsoredOp{}, fmt.Errorf("sign sponsored op:\n%w", err)
 	}
@@ -52,6 +54,7 @@ func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin
 		Sender:     w.pubKey,
 		GasCoin:    gasCoin,
 		ValidUntil: validUntil,
+		Nonce:      terms.Nonce,
 		SenderSig:  sig,
 	}, nil
 }
@@ -63,20 +66,18 @@ func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin
 // (the same canonical body hash both parties signed), so a caller can wait on
 // tx.committed without recomputing it independently.
 func (w *Wallet) SubmitSponsored(c *Client, signed SignedSponsoredOp) ([32]byte, error) {
-	sponsorPubkey := w.Pubkey()
-	body := sponsoredBody(signed.Sender, signed.Op, sponsorPubkey, signed.GasCoin, signed.ValidUntil)
+	terms := genesis.Terms{FeePayer: w.pubKey, ValidUntil: signed.ValidUntil, Nonce: signed.Nonce}
+	body := sponsoredBody(signed.Sender, signed.Op, signed.GasCoin, terms)
 
 	hash, sponsorSig, err := signTx(w.signer, w.pubKey, body)
 	if err != nil {
 		return [32]byte{}, fmt.Errorf("sign sponsored tx:\n%w", err)
 	}
 
-	sponsor := genesis.Sponsorship{FeePayer: w.pubKey, ValidUntil: signed.ValidUntil}
-
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(
 		builder, signed.Sender, signed.Op.Pod, signed.Op.FuncName, signed.Op.Args, signed.Op.CreatedReps,
-		clientMaxGas, signed.GasCoin[:], hash, signed.SenderSig, signed.Op.MutableRefs, signed.Op.ReadRefs, sponsor, sponsorSig, nil, signed.Op.Operations,
+		clientMaxGas, signed.GasCoin[:], hash, signed.SenderSig, signed.Op.MutableRefs, signed.Op.ReadRefs, terms, sponsorSig, nil, signed.Op.Operations,
 	)
 	builder.Finish(txOff)
 
@@ -90,10 +91,8 @@ func (w *Wallet) SubmitSponsored(c *Client, signed SignedSponsoredOp) ([32]byte,
 // sponsoredBody builds the canonical unsigned body shared by the sender and the
 // sponsor. It is the single construction both parties hash, so their signatures
 // always cover identical bytes.
-func sponsoredBody(sender ed25519.PublicKey, op SponsoredOp, sponsorPubkey [32]byte, gasCoin [32]byte, validUntil uint64) []byte {
-	sponsor := genesis.Sponsorship{FeePayer: sponsorPubkey[:], ValidUntil: validUntil}
-
+func sponsoredBody(sender ed25519.PublicKey, op SponsoredOp, gasCoin [32]byte, terms genesis.Terms) []byte {
 	return genesis.BuildUnsignedTxBytesSponsored(
-		sender, op.Pod, op.FuncName, op.Args, op.CreatedReps, clientMaxGas, gasCoin[:], op.MutableRefs, op.ReadRefs, sponsor, nil, op.Operations,
+		sender, op.Pod, op.FuncName, op.Args, op.CreatedReps, clientMaxGas, gasCoin[:], op.MutableRefs, op.ReadRefs, terms, nil, op.Operations,
 	)
 }

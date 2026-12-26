@@ -27,7 +27,7 @@ func TestRegisterValidatorTxCarriesRewardCoinAndNoGas(t *testing.T) {
 	var rewardCoin [32]byte
 	rewardCoin[0] = 0x55
 
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", rewardCoin)
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", rewardCoin)
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestRegisterValidatorTxWithoutRewardCoin(t *testing.T) {
 	}
 	w := NewWalletFromKey(priv)
 
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", [32]byte{})
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", [32]byte{})
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestRegisterValidatorTxProvesBLSKeyPossession(t *testing.T) {
 	w := newRegisteringTestWallet(t)
 	blsPubkey := walletBLSKey(t, w)
 
-	txBytes, err := w.buildRegisterValidatorTx(testPod(), "127.0.0.1:9000", [32]byte{})
+	txBytes, err := w.buildRegisterValidatorTx(testTerms, testPod(), "127.0.0.1:9000", [32]byte{})
 	if err != nil {
 		t.Fatalf("build register_validator tx: %v", err)
 	}

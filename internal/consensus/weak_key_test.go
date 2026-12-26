@@ -34,7 +34,7 @@ func (r *commitRig) secretless(t *testing.T, spec rigTx, sender, sponsor Hash, s
 
 	const maxGas, attempts = 1000, 500
 	for expiry := uint64(1); expiry <= attempts; expiry++ {
-		terms := genesis.Sponsorship{FeePayer: sponsor[:], ValidUntil: expiry}
+		terms := genesis.Terms{FeePayer: sponsor[:], ValidUntil: expiry}
 		body := genesis.BuildUnsignedTxBytesSponsored(sender[:], pod, spec.fn, spec.args, spec.reps, maxGas,
 			spec.gasCoin, spec.mutable, nil, terms, nil, spec.ops)
 		hash := Hash(blake3.Sum256(body))

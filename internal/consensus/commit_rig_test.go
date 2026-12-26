@@ -100,18 +100,28 @@ func (r *commitRig) store(data []byte) {
 func (r *commitRig) commit(t *testing.T, atx []byte) CommittedTx {
 	t.Helper()
 
+	verdict, ok := r.commitAt(1, atx)
+	if !ok {
+		t.Fatal("the transaction produced no verdict")
+	}
+
+	return verdict
+}
+
+// commitAt is commit at a given round. A transaction skipped as already processed
+// produces no verdict.
+func (r *commitRig) commitAt(round uint64, atx []byte) (CommittedTx, bool) {
 	r.dag.commitMu.Lock()
-	split := r.dag.executeTx(types.GetRootAsAttestedTransaction(atx, 0), 1, Hash{}, nil, Hash{})
+	split := r.dag.executeTx(types.GetRootAsAttestedTransaction(atx, 0), round, Hash{}, nil, Hash{})
 	r.dag.commitMu.Unlock()
 
 	r.pooled += split.Epoch
 
 	select {
 	case verdict := <-r.dag.Committed():
-		return verdict
+		return verdict, true
 	default:
-		t.Fatal("the transaction produced no verdict")
-		return CommittedTx{}
+		return CommittedTx{}, false
 	}
 }
 
@@ -152,6 +162,7 @@ type rigTx struct {
 	deleted []byte                  // deleted is the declared deletion set
 	ops     []genesis.DeclaredOp    // ops are the declared operations
 	objects [][]byte                // objects are the attested copies carried beside the transaction
+	terms   genesis.Terms           // terms are the last epoch and the nonce, zero for the genesis epoch
 	proofs  []rigProof              // proofs accompany the copies, nil for the genuine proof of each one
 }
 
@@ -232,7 +243,7 @@ func (r *commitRig) sign(spec rigTx) []byte {
 	}
 
 	body := genesis.BuildUnsignedTxBytesSponsored(sender, pod, spec.fn, spec.args, spec.reps, maxGas,
-		spec.gasCoin, spec.mutable, spec.read, genesis.Sponsorship{}, spec.deleted, spec.ops)
+		spec.gasCoin, spec.mutable, spec.read, spec.terms, spec.deleted, spec.ops)
 	hash := blake3.Sum256(body)
 
 	mutable := spec.mutable
@@ -242,7 +253,7 @@ func (r *commitRig) sign(spec rigTx) []byte {
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(builder, sender, pod, spec.fn, spec.args, spec.reps, maxGas,
-		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), mutable, spec.read, genesis.Sponsorship{}, nil, spec.deleted, spec.ops)
+		spec.gasCoin, hash, ed25519.Sign(spec.key, hash[:]), mutable, spec.read, spec.terms, nil, spec.deleted, spec.ops)
 
 	proofs := spec.proofs
 	if proofs == nil {

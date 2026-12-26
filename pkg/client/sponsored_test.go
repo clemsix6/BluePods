@@ -73,17 +73,16 @@ func TestSponsoredTxAssembly(t *testing.T) {
 // assembleSponsored mirrors SubmitSponsored's tx assembly without a live node, so
 // the wire artifact can be inspected in a unit test.
 func assembleSponsored(sponsor *Wallet, signed SignedSponsoredOp) []byte {
-	sponsorPubkey := sponsor.Pubkey()
-	body := sponsoredBody(signed.Sender, signed.Op, sponsorPubkey, signed.GasCoin, signed.ValidUntil)
+	terms := genesis.Terms{FeePayer: sponsor.pubKey, ValidUntil: signed.ValidUntil, Nonce: signed.Nonce}
+	body := sponsoredBody(signed.Sender, signed.Op, signed.GasCoin, terms)
 	hash := blake3.Sum256(body)
 
-	s := genesis.Sponsorship{FeePayer: sponsor.pubKey, ValidUntil: signed.ValidUntil}
 	sponsorSig, _ := sponsor.signer.Sign(body, hash[:])
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(
 		builder, signed.Sender, signed.Op.Pod, signed.Op.FuncName, signed.Op.Args, signed.Op.CreatedReps,
-		clientMaxGas, signed.GasCoin[:], hash, signed.SenderSig, signed.Op.MutableRefs, signed.Op.ReadRefs, s, sponsorSig, nil, signed.Op.Operations,
+		clientMaxGas, signed.GasCoin[:], hash, signed.SenderSig, signed.Op.MutableRefs, signed.Op.ReadRefs, terms, sponsorSig, nil, signed.Op.Operations,
 	)
 	builder.Finish(txOff)
 

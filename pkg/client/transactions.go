@@ -49,17 +49,14 @@ func (w *Wallet) Split(c *Client, coinID [32]byte, amount uint64, recipient [32]
 	}
 
 	args := encodeSplitArgs(amount, recipient)
-	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "split", args, []uint16{0}, coinID, coin.Version)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildCoinTx(terms, c.systemPod, "split", args, []uint16{0}, coinID, coin.Version)
+	})
 	if err != nil {
-		return [32]byte{}, [32]byte{}, fmt.Errorf("sign split tx:\n%w", err)
-	}
-	newCoinID := computeNewObjectID(txHash)
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, [32]byte{}, fmt.Errorf("submit split tx:\n%w", err)
 	}
 
-	return newCoinID, txHash, nil
+	return computeNewObjectID(txHash), txHash, nil
 }
 
 // Transfer transfers a coin to a new owner. A coin is a singleton object, so a
@@ -75,12 +72,10 @@ func (w *Wallet) Transfer(c *Client, coinID [32]byte, recipient [32]byte) ([32]b
 	mutableRefs := buildMutableRef(coinID, coin.Version)
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
 
-	txBytes, txHash, err := w.buildOpsTx(mutableRefs, coinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, mutableRefs, coinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign transfer tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit transfer tx:\n%w", err)
 	}
 
@@ -94,17 +89,14 @@ func (w *Wallet) Transfer(c *Client, coinID [32]byte, recipient [32]byte) ([32]b
 func (w *Wallet) CreateObject(c *Client, replication uint16, metadata []byte, gasCoinID [32]byte) ([32]byte, [32]byte, error) {
 	args := encodeCreateObjectArgs(w.Pubkey(), replication, metadata)
 
-	txBytes, txHash, err := w.buildObjectTx(c.systemPod, "create_object", args, []uint16{replication}, nil, gasCoinID)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildObjectTx(terms, c.systemPod, "create_object", args, []uint16{replication}, nil, gasCoinID)
+	})
 	if err != nil {
-		return [32]byte{}, [32]byte{}, fmt.Errorf("sign create_object tx:\n%w", err)
-	}
-	objectID := computeNewObjectID(txHash)
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, [32]byte{}, fmt.Errorf("submit create_object tx:\n%w", err)
 	}
 
-	return objectID, txHash, nil
+	return computeNewObjectID(txHash), txHash, nil
 }
 
 // TransferObject transfers an object to a new owner via the protocol's declared
@@ -121,12 +113,10 @@ func (w *Wallet) TransferObject(c *Client, objectID [32]byte, recipient [32]byte
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := reparentOpFor(objectID, keyRootKind, recipient[:])
 
-	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, mutableRefs, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign transfer_object tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit transfer_object tx:\n%w", err)
 	}
 
@@ -148,12 +138,10 @@ func (w *Wallet) Reparent(c *Client, objectID [32]byte, newParent [32]byte, gasC
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := reparentOpFor(objectID, objectParentKind, newParent[:])
 
-	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, mutableRefs, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign reparent tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit reparent tx:\n%w", err)
 	}
 
@@ -175,12 +163,10 @@ func (w *Wallet) DeleteObject(c *Client, objectID [32]byte, gasCoinID [32]byte) 
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 	op := genesis.DeclaredOp{Kind: deleteOpKind, ObjectID: objectID[:]}
 
-	txBytes, txHash, err := w.buildOpsTx(mutableRefs, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, mutableRefs, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign delete tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit delete tx:\n%w", err)
 	}
 
@@ -202,12 +188,10 @@ func (w *Wallet) SetObject(c *Client, objectID [32]byte, content []byte, gasCoin
 	args := encodeSetObjectArgs(objectID, content)
 	mutableRefs := buildMutableRef(objectID, obj.Version)
 
-	txBytes, txHash, err := w.buildObjectTx(c.systemPod, "set_object", args, nil, mutableRefs, gasCoinID)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildObjectTx(terms, c.systemPod, "set_object", args, nil, mutableRefs, gasCoinID)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign set_object tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit set_object tx:\n%w", err)
 	}
 
@@ -217,17 +201,17 @@ func (w *Wallet) SetObject(c *Client, objectID [32]byte, content []byte, gasCoin
 // buildCoinTx builds a signed coin operation that pays its own gas from the
 // operated coin. The coin is referenced as a mutable ref (at coinVersion) and as
 // the gas coin, so the same singleton funds the fee. Returns the tx bytes and hash.
-func (w *Wallet) buildCoinTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, coinID [32]byte, coinVersion uint64) ([]byte, [32]byte, error) {
+func (w *Wallet) buildCoinTx(terms genesis.Terms, pod [32]byte, funcName string, args []byte, createdReps []uint16, coinID [32]byte, coinVersion uint64) ([]byte, [32]byte, error) {
 	mutableRefs := buildMutableRef(coinID, coinVersion)
 
-	return buildSignedTx(w.signer, pod, funcName, args, createdReps, mutableRefs, nil, coinID[:], nil)
+	return buildSignedTx(w.signer, terms, pod, funcName, args, createdReps, mutableRefs, nil, coinID[:], nil)
 }
 
 // buildObjectTx builds a signed object operation that pays gas from a separately
 // owned singleton coin supplied by the caller. The object refs (if any) are
 // passed through unchanged. Returns the tx bytes and hash.
-func (w *Wallet) buildObjectTx(pod [32]byte, funcName string, args []byte, createdReps []uint16, mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte) ([]byte, [32]byte, error) {
-	return buildSignedTx(w.signer, pod, funcName, args, createdReps, mutableRefs, nil, gasCoinID[:], nil)
+func (w *Wallet) buildObjectTx(terms genesis.Terms, pod [32]byte, funcName string, args []byte, createdReps []uint16, mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte) ([]byte, [32]byte, error) {
+	return buildSignedTx(w.signer, terms, pod, funcName, args, createdReps, mutableRefs, nil, gasCoinID[:], nil)
 }
 
 // buildOpsTx builds a signed transaction carrying one or more protocol-declared
@@ -235,19 +219,17 @@ func (w *Wallet) buildObjectTx(pod [32]byte, funcName string, args []byte, creat
 // empty, so the operations alone decide the outcome at commit. Gas is paid from
 // gasCoinID, following the same convention as buildCoinTx/buildObjectTx.
 // Returns the tx bytes and hash.
-func (w *Wallet) buildOpsTx(mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte, ops ...genesis.DeclaredOp) ([]byte, [32]byte, error) {
-	return buildSignedTx(w.signer, [32]byte{}, "", nil, nil, mutableRefs, nil, gasCoinID[:], ops)
+func (w *Wallet) buildOpsTx(terms genesis.Terms, mutableRefs []genesis.ObjectRefData, gasCoinID [32]byte, ops ...genesis.DeclaredOp) ([]byte, [32]byte, error) {
+	return buildSignedTx(w.signer, terms, [32]byte{}, "", nil, nil, mutableRefs, nil, gasCoinID[:], ops)
 }
 
 // DeregisterValidator sends a deregister_validator transaction.
 // The validator is removed from the active set at the next epoch boundary.
 func (w *Wallet) DeregisterValidator(c *Client) error {
-	txBytes, _, err := buildSignedTx(w.signer, c.systemPod, "deregister_validator", nil, nil, nil, nil, nil, nil)
+	_, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return buildSignedTx(w.signer, terms, c.systemPod, "deregister_validator", nil, nil, nil, nil, nil, nil)
+	})
 	if err != nil {
-		return fmt.Errorf("sign deregister_validator tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return fmt.Errorf("submit deregister_validator tx:\n%w", err)
 	}
 
@@ -258,12 +240,10 @@ func (w *Wallet) DeregisterValidator(c *Client) error {
 // wallet's validator identity. The coin is both the staked coin (first
 // mutable_ref) and the gas coin. Returns the tx hash.
 func (w *Wallet) Bond(c *Client, coinID [32]byte, coinVersion uint64, amount uint64) ([32]byte, error) {
-	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "bond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildCoinTx(terms, c.systemPod, "bond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign bond tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit bond tx:\n%w", err)
 	}
 
@@ -336,6 +316,7 @@ func encodeCreateObjectArgs(owner [32]byte, replication uint16, metadata []byte)
 // Returns the serialized Transaction bytes and the transaction hash.
 func buildSignedTx(
 	signer Signer,
+	terms genesis.Terms,
 	pod [32]byte,
 	funcName string,
 	args []byte,
@@ -348,7 +329,7 @@ func buildSignedTx(
 	sender := signer.PublicKey()
 
 	unsigned := genesis.BuildUnsignedTxBytesSponsored(
-		sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, mutableRefs, readRefs, genesis.Sponsorship{}, nil, ops,
+		sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, mutableRefs, readRefs, terms, nil, ops,
 	)
 
 	hash, sig, err := signTx(signer, sender, unsigned)
@@ -358,7 +339,7 @@ func buildSignedTx(
 
 	builder := flatbuffers.NewBuilder(1024)
 	builder.Finish(genesis.BuildTxTableSponsored(
-		builder, sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, hash, sig, mutableRefs, readRefs, genesis.Sponsorship{}, nil, nil, ops,
+		builder, sender, pod, funcName, args, createdObjectsReplication, clientMaxGas, gasCoin, hash, sig, mutableRefs, readRefs, terms, nil, nil, ops,
 	))
 
 	return builder.FinishedBytes(), hash, nil

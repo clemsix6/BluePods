@@ -48,12 +48,10 @@ func (w *Wallet) DomainRegister(c *Client, name string, objectID [32]byte, termE
 		TermEpochs: termEpochs,
 	}
 
-	txBytes, txHash, err := w.buildOpsTx(nil, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, nil, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign domain_register tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit domain_register tx:\n%w", err)
 	}
 
@@ -73,12 +71,10 @@ func (w *Wallet) DomainRenew(c *Client, name string, termEpochs uint32, gasCoinI
 		TermEpochs: termEpochs,
 	}
 
-	txBytes, txHash, err := w.buildOpsTx(nil, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, nil, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign domain_renew tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit domain_renew tx:\n%w", err)
 	}
 
@@ -97,12 +93,10 @@ func (w *Wallet) DomainTransfer(c *Client, name string, newOwner [32]byte, gasCo
 		Target: newOwner[:],
 	}
 
-	txBytes, txHash, err := w.buildOpsTx(nil, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, nil, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign domain_transfer tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit domain_transfer tx:\n%w", err)
 	}
 
@@ -119,12 +113,10 @@ func (w *Wallet) DomainTransfer(c *Client, name string, newOwner [32]byte, gasCo
 func (w *Wallet) DomainUpdate(c *Client, name string, objectID [32]byte, gasCoinID [32]byte) ([32]byte, error) {
 	op := domainUpdateOpFor(name, objectID)
 
-	txBytes, txHash, err := w.buildOpsTx(nil, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, nil, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign domain_update tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit domain_update tx:\n%w", err)
 	}
 
@@ -139,12 +131,10 @@ func (w *Wallet) DomainUpdate(c *Client, name string, objectID [32]byte, gasCoin
 func (w *Wallet) DomainDelete(c *Client, name string, gasCoinID [32]byte) ([32]byte, error) {
 	op := domainDeleteOpFor(name)
 
-	txBytes, txHash, err := w.buildOpsTx(nil, gasCoinID, op)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildOpsTx(terms, nil, gasCoinID, op)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign domain_delete tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit domain_delete tx:\n%w", err)
 	}
 

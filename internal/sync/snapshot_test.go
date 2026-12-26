@@ -2,8 +2,10 @@ package sync
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -598,10 +600,13 @@ func TestChecksumVerification_Corrupted(t *testing.T) {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 
-	// Corrupt the data (flip a byte in the middle)
-	corrupted := make([]byte, len(data))
-	copy(corrupted, data)
-	corrupted[len(corrupted)/2] ^= 0xFF
+	// Corrupt the content of the object, which only the checksum can tell
+	corrupted := bytes.Clone(data)
+	var carried types.SnapshotObject
+	if !types.GetRootAsSnapshot(corrupted, 0).Objects(&carried, 0) {
+		t.Fatal("the snapshot carries no object")
+	}
+	carried.DataBytes()[len(carried.DataBytes())/2] ^= 0xFF
 
 	// Apply should fail with corrupted data
 	db2, cleanup2 := createTestStorage(t)
@@ -1103,13 +1108,74 @@ func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
 		db, cleanup := createTestStorage(t)
 
 		valid := objectEntry{id: bytes.Repeat([]byte{0x02}, 32), data: []byte{0x01}}
-		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
+		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, 0, 0, 0, nil, nil)
 
 		if _, err := ApplySnapshot(db, data); err == nil {
 			t.Errorf("ApplySnapshot accepted an object with ID %q", id)
 		}
 		if keys := storedKeys(t, db); len(keys) != 0 {
 			t.Errorf("a refused snapshot wrote %q", keys)
+		}
+
+		cleanup()
+	}
+}
+
+// TestSnapshot_CommittedTxsRoundtrip hands a new node the transactions already
+// processed: it must remember exactly those, whatever their hashes look like.
+func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
+	source, cleanupSource := createTestStorage(t)
+	defer cleanupSource()
+
+	var entries []byte
+	for i, hash := range lookalikeIDs() {
+		entries = append(binary.BigEndian.AppendUint64(entries, uint64(i)), hash[:]...)
+	}
+
+	records, err := consensus.CommittedTxRecords(entries)
+	if err != nil {
+		t.Fatalf("build records: %v", err)
+	}
+	if err := source.SetBatch(records); err != nil {
+		t.Fatalf("record transactions: %v", err)
+	}
+
+	data, err := CreateSnapshot(source, 5, nil, nil, nil, nil, 0, 0, 0, nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	target, cleanupTarget := createTestStorage(t)
+	defer cleanupTarget()
+	if _, err := ApplySnapshot(target, data); err != nil {
+		t.Fatalf("ApplySnapshot: %v", err)
+	}
+
+	if got, want := storedKeys(t, target), storedKeys(t, source); !slices.Equal(got, want) {
+		t.Errorf("the new node remembers %q, want %q", got, want)
+	}
+}
+
+// TestSnapshot_CommittedTxsAreCovered alters the list of processed transactions in a
+// finished snapshot, and builds one that is not made of whole hashes. Both must be
+// refused with nothing written.
+func TestSnapshot_CommittedTxsAreCovered(t *testing.T) {
+	hashes := bytes.Repeat([]byte{0xAB}, 64)
+
+	altered := buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes)
+	types.GetRootAsSnapshot(altered, 0).CommittedTxsBytes()[40] ^= 1
+
+	for name, data := range map[string][]byte{
+		"altered":     altered,
+		"cut in half": buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes[:48]),
+	} {
+		db, cleanup := createTestStorage(t)
+
+		if _, err := ApplySnapshot(db, data); err == nil {
+			t.Errorf("%s: snapshot accepted", name)
+		}
+		if keys := storedKeys(t, db); len(keys) != 0 {
+			t.Errorf("%s: a refused snapshot wrote %q", name, keys)
 		}
 
 		cleanup()

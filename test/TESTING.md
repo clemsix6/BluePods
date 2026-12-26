@@ -5,8 +5,8 @@ A scenario is an ordinary Go test in `test/scenarios/`, driving one or more
 real node processes through `test/harness/`, a small Go library with no
 mocks: real `exec.Cmd` processes, real QUIC, real timers. Scenarios read a
 node's structured event stream instead of grepping logs or sleeping, and
-every scenario ends with an automatic check of the three cardinal
-invariants (convergence, zero rollback, supply conservation) before the
+every scenario ends with an automatic check of the cardinal invariants
+(convergence, zero rollback, same verdicts, supply conservation) before the
 cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
@@ -80,6 +80,7 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioRefusals` | 4 |
 | adversarial | `TestScenarioCrash` | 5 |
 | adversarial | `TestScenarioFullDisk` | 5 |
+| adversarial | `TestScenarioLostHolder` | 8 |
 | adversarial | `TestScenarioAnchorCrash` | 5 |
 | adversarial | `TestScenarioJoinLoad` | 5+1 |
 | adversarial | `TestScenarioPartition` | 5 |
@@ -256,8 +257,10 @@ it runs before the nodes stop, over the still-alive set: schema drift (an
 unparsable JSON line), convergence (all alive nodes reach the same committed
 round and the same state fingerprint, polled with a bounded wait for
 laggards), zero rollback (anchor rounds strictly increase within a process
-segment; a round committed twice never carries two different anchors), and
-supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
+segment; a round committed twice never carries two different anchors), same
+verdicts (every node decides each appearance of a transaction alike: accepted in
+the same vertex, refused elsewhere for the same reason; only a pod's own failure
+may differ, since only holders run it), and supply conservation (`coins_total + total_bonded + deposits + fees_in_flight
 == total_supply` on every node's fingerprint).
 
 Pass `harness.WithoutInvariants()` only for a scenario that deliberately ends
@@ -367,7 +370,7 @@ must be called out in the commit that does it.
 `tx.committed`'s `reason` attribute is always present: an empty string on
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
-`duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
+`duplicate`, `expired`, `valid_until_too_far`, `execution_error`, `declared_ops`,
 `delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
 `bls_pop_invalid`, `stake_rejected`.
 
@@ -375,6 +378,14 @@ success, and one of a fixed set when `success` is false: `version_conflict`,
 `undelegate` the protocol refused, for want of funds or of a known validator for
 instance. Moving stake is all such a transaction does, so it fails whole: no
 stake event is emitted, no object version advances, and only the fee is taken.
+
+`expired` and `valid_until_too_far` are the verdicts on the transaction's last
+epoch, checked against the epoch of the committing round: already over, or further
+ahead than the network allows. Nothing is charged and the hash is not remembered.
+Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
+before that boundary and `expired` after it. `expired` is final. A transaction
+refused as `valid_until_too_far` can still commit, once its last epoch is near
+enough, so the two carry distinct failure reasons in a status query as well.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,

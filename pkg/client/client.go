@@ -6,10 +6,18 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"sync"
+	"time"
 
+	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/internal/types"
 )
+
+// epochFreshness is how long a client relies on the epoch a node gave it. A node serves
+// an address only so many requests, and asking before each transaction would use them up.
+// A lifetime spans several epochs, so signing with one that has just ended costs nothing.
+const epochFreshness = time.Second
 
 // submitter sends a signed transaction, with whatever it must carry.
 type submitter interface {
@@ -22,6 +30,10 @@ type Client struct {
 	systemPod [32]byte   // systemPod is the system pod ID
 	transport *Transport // transport asks the node
 	submitter submitter  // submitter sends the signed transactions
+
+	epochMu sync.Mutex // epochMu guards epoch and epochAt
+	epoch   uint64     // epoch is the last one the node announced
+	epochAt time.Time  // epochAt is when the node announced it, zero before the first time
 }
 
 // Wallet signs with a key and tracks owned coins.
@@ -264,6 +276,59 @@ func (c *Client) submit(rawTx []byte) error {
 	}
 
 	return nil
+}
+
+// submitSigned has a transaction signed under fresh terms, submits it, and returns
+// its hash. Nothing is sent when the signer refuses.
+func (c *Client) submitSigned(sign func(terms genesis.Terms) ([]byte, [32]byte, error)) ([32]byte, error) {
+	terms, err := c.newTerms()
+	if err != nil {
+		return [32]byte{}, err
+	}
+
+	rawTx, hash, err := sign(terms)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign:\n%w", err)
+	}
+
+	return hash, c.submit(rawTx)
+}
+
+// newTerms draws the terms of a transaction to sign now. The epoch its lifetime starts
+// from is the node's word, not a proof. A node that announces one far ahead obtains a
+// transaction the network refuses at first and accepts once that epoch comes near: a
+// refusal for a last epoch too far ahead does not mean the transaction is dead.
+func (c *Client) newTerms() (genesis.Terms, error) {
+	epoch, err := c.currentEpoch()
+	if err != nil {
+		return genesis.Terms{}, fmt.Errorf("read the current epoch:\n%w", err)
+	}
+
+	return genesis.NewTerms(epoch), nil
+}
+
+// currentEpoch returns the epoch the node announces, asking it again only once the last
+// answer is no longer fresh. The lock is never held while asking: callers that share a
+// client would otherwise wait for a silent node one after the other.
+func (c *Client) currentEpoch() (uint64, error) {
+	c.epochMu.Lock()
+	epoch, fresh := c.epoch, time.Since(c.epochAt) < epochFreshness
+	c.epochMu.Unlock()
+
+	if fresh {
+		return epoch, nil
+	}
+
+	status, err := c.Status()
+	if err != nil {
+		return 0, err
+	}
+
+	c.epochMu.Lock()
+	defer c.epochMu.Unlock()
+	c.epoch, c.epochAt = status.Epoch, time.Now()
+
+	return status.Epoch, nil
 }
 
 // RefreshCoin updates a coin's version and balance from the network.

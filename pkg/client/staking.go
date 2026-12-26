@@ -14,12 +14,10 @@ import (
 // both the credited coin (first mutable_ref) and the gas coin. Returns the tx
 // hash.
 func (w *Wallet) Unbond(c *Client, coinID [32]byte, coinVersion uint64, amount uint64) ([32]byte, error) {
-	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "unbond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildCoinTx(terms, c.systemPod, "unbond", encodeStakeArgs(amount), nil, coinID, coinVersion)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign unbond tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit unbond tx:\n%w", err)
 	}
 
@@ -32,12 +30,10 @@ func (w *Wallet) Unbond(c *Client, coinID [32]byte, coinVersion uint64, amount u
 // deterministic ID this returns alongside the tx hash.
 func (w *Wallet) Delegate(c *Client, coinID [32]byte, coinVersion uint64, validator [32]byte, amount uint64) ([32]byte, [32]byte, error) {
 	args := encodeDelegateArgs(validator, amount)
-	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "delegate", args, nil, coinID, coinVersion)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildCoinTx(terms, c.systemPod, "delegate", args, nil, coinID, coinVersion)
+	})
 	if err != nil {
-		return [32]byte{}, [32]byte{}, fmt.Errorf("sign delegate tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, [32]byte{}, fmt.Errorf("submit delegate tx:\n%w", err)
 	}
 
@@ -49,12 +45,10 @@ func (w *Wallet) Delegate(c *Client, coinID [32]byte, coinVersion uint64, valida
 // credited coin (first mutable_ref) and the gas coin. Returns the tx hash.
 func (w *Wallet) Undelegate(c *Client, coinID [32]byte, coinVersion uint64, validator [32]byte) ([32]byte, error) {
 	args := encodeUndelegateArgs(validator)
-	txBytes, txHash, err := w.buildCoinTx(c.systemPod, "undelegate", args, nil, coinID, coinVersion)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildCoinTx(terms, c.systemPod, "undelegate", args, nil, coinID, coinVersion)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign undelegate tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit undelegate tx:\n%w", err)
 	}
 
@@ -75,12 +69,10 @@ func (w *Wallet) Merge(c *Client, destCoinID [32]byte, destCoinVersion uint64, s
 		sourceRefs(sources)...,
 	)
 
-	txBytes, txHash, err := w.buildObjectTx(c.systemPod, "merge", nil, nil, mutableRefs, destCoinID)
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
+		return w.buildObjectTx(terms, c.systemPod, "merge", nil, nil, mutableRefs, destCoinID)
+	})
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("sign merge tx:\n%w", err)
-	}
-
-	if err := c.submit(txBytes); err != nil {
 		return [32]byte{}, fmt.Errorf("submit merge tx:\n%w", err)
 	}
 
