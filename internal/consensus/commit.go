@@ -411,9 +411,9 @@ func (d *DAG) knownProducersAt(hashes []Hash) map[Hash]bool {
 // deterministic (round-then-hash) order, then marks each committed so no later batch
 // revisits it. commitRound is the deciding round, passed unchanged to the proof gate
 // and processTransactions so epoch and proof selection match the prior per-round
-// path. Before applying, verifyRoundProofs verifies the batch's BLS quorum proofs in
-// one parallel pass whose per-ATX verdicts feed the sequential apply in the identical
-// order, so the set of accepted ATXs is unchanged.
+// path. Before applying, verifyRoundProofs checks the BLS quorum proofs of the batch in
+// one parallel pass, copies once, and the sequential apply reads its verdicts. A
+// transaction is accepted exactly when checking it alone, at its turn, would accept it.
 func (d *DAG) applyBatch(commitRound uint64, batch []Hash) {
 	verdicts := d.verifyRoundProofs(commitRound, batch)
 	credited := make(map[uint64]map[Hash]bool)
@@ -495,18 +495,29 @@ func (d *DAG) totalEpochFees() uint64 {
 	return total
 }
 
-// proofVerdicts holds the verdict on the proofs of each attested transaction of a round,
-// filed under its content. Every producer that receives a transaction includes it, and
-// checking its proofs is most of what it costs: copies share one verdict, and anything
-// different in the wrapper makes another one.
-type proofVerdicts map[Hash]error
+// proofCheck is what checking the proofs of an attested transaction gave.
+type proofCheck struct {
+	err error // err is why the proofs are refused, nil when they are valid
+}
 
-// attestedTxContent identifies an attested transaction by all it carries.
+// txPlace is where a transaction sits in a batch.
+type txPlace struct {
+	vertex Hash // vertex is the hash of the vertex that carries it
+	index  int  // index is its position in that vertex
+}
+
+// proofVerdicts holds the checks of a batch by place. Every producer that receives a
+// transaction includes it, and checking its proofs is most of what it costs: copies share
+// one check, and anything different in the wrapper makes another one.
+type proofVerdicts map[txPlace]*proofCheck
+
+// attestedTxContent identifies an attested transaction by all it carries. It costs a copy
+// of the whole transaction, so a batch computes it once for each place.
 func attestedTxContent(atx *types.AttestedTransaction) Hash {
 	return blake3.Sum256(serializeAttestedTx(atx))
 }
 
-// verifyRoundProofs checks the proofs of a round in one parallel pass and returns the
+// verifyRoundProofs checks the proofs of a batch in one parallel pass and returns the
 // verdicts the apply loop reads. It returns none when no batch verifier is set, and
 // executeTx then checks each transaction on its own.
 func (d *DAG) verifyRoundProofs(round uint64, hashes []Hash) proofVerdicts {
@@ -514,23 +525,24 @@ func (d *DAG) verifyRoundProofs(round uint64, hashes []Hash) proofVerdicts {
 		return nil
 	}
 
-	atxs, contents := d.collectRoundProofs(hashes)
+	verdicts, atxs, checks := d.collectRoundProofs(hashes)
 	if len(atxs) == 0 {
 		return nil
 	}
 
-	verdicts := make(proofVerdicts, len(atxs))
 	for i, err := range d.verifyATXProofsBatch(atxs, round) {
-		verdicts[contents[i]] = err
+		checks[i].err = err
 	}
 
 	return verdicts
 }
 
-// collectRoundProofs returns the attested transactions of a round whose proofs have to be
-// checked, copies left out, each with its content.
-func (d *DAG) collectRoundProofs(hashes []Hash) (atxs []*types.AttestedTransaction, contents []Hash) {
-	seen := make(map[Hash]bool)
+// collectRoundProofs returns the attested transactions of a batch whose proofs have to be
+// checked, copies left out, each with the check to fill in. The verdicts lead every place
+// to its check, copies included.
+func (d *DAG) collectRoundProofs(hashes []Hash) (verdicts proofVerdicts, atxs []*types.AttestedTransaction, checks []*proofCheck) {
+	verdicts = make(proofVerdicts)
+	byContent := make(map[Hash]*proofCheck)
 
 	for _, h := range hashes {
 		v := d.store.get(h)
@@ -545,16 +557,18 @@ func (d *DAG) collectRoundProofs(hashes []Hash) (atxs []*types.AttestedTransacti
 			}
 
 			content := attestedTxContent(atx)
-			if seen[content] {
-				continue
+			check, copied := byContent[content]
+			if !copied {
+				check = new(proofCheck)
+				byContent[content] = check
+				atxs, checks = append(atxs, atx), append(checks, check)
 			}
 
-			seen[content] = true
-			atxs, contents = append(atxs, atx), append(contents, content)
+			verdicts[txPlace{vertex: h, index: i}] = check
 		}
 	}
 
-	return atxs, contents
+	return verdicts, atxs, checks
 }
 
 // reachesProofCheck reports whether executeTx can get as far as the proofs of atx. It
@@ -584,7 +598,7 @@ func (d *DAG) processTransactions(v *types.Vertex, h Hash, commitRound uint64, v
 			continue
 		}
 
-		txFees := d.executeTx(&atx, commitRound, producer, verdicts, h)
+		txFees := d.executeTx(&atx, commitRound, producer, verdicts[txPlace{vertex: h, index: i}], h)
 		vertexFees.Total += txFees.Total
 		vertexFees.Burned += txFees.Burned
 		vertexFees.Epoch += txFees.Epoch
@@ -597,13 +611,12 @@ func (d *DAG) processTransactions(v *types.Vertex, h Hash, commitRound uint64, v
 // Returns the fee split for this transaction (zero for a transaction rejected
 // before fees are deducted — a nil, unverifiable, or shape-rejected one).
 //
-// verdicts carries the round's parallel proof-verification result; it is nil
-// only when executeTx is driven outside the round commit loop (such as direct
-// unit tests), in which case proofs are verified inline.
+// proofs is what the batch's parallel pass found about the proofs of atx. It is nil when
+// that pass did not check them, and they are then checked here.
 //
 // vertexHash is the hash of the vertex that carried atx, threaded through by
 // processTransactions so every tx.committed event names its carrying vertex.
-func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, producer Hash, verdicts proofVerdicts, vertexHash Hash) FeeSplit {
+func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, producer Hash, proofs *proofCheck, vertexHash Hash) FeeSplit {
 	tx := atx.Transaction(nil)
 	if tx == nil {
 		logger.Warn("tx is nil, skipping")
@@ -677,7 +690,7 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 	// with fresh proofs. Marking that hash on a proof failure would block the
 	// legitimate recollect-after-grace resubmission, so a proof failure returns
 	// without recording the hash.
-	if err := d.proofVerdict(atx, commitRound, verdicts); err != nil {
+	if err := d.proofVerdict(atx, commitRound, proofs); err != nil {
 		logger.Warn("ATX proof verification failed", "func", funcName, "error", err)
 		d.emitTransaction(tx, false, FailAuth)
 		events.TxCommitted(txHash, vertexHash, commitRound, false, "proof_failed")
@@ -1102,17 +1115,15 @@ func txGasCoinID(tx *types.Transaction) (Hash, bool) {
 }
 
 // proofVerdict returns the verdict on the proofs of an attested transaction, checking
-// them here when the round's parallel pass did not. One without proofs is accepted:
+// them here when the batch's parallel pass did not. One without proofs is accepted:
 // whether it needed any is for checkAttachedObjects to say.
-func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, verdicts proofVerdicts) error {
+func (d *DAG) proofVerdict(atx *types.AttestedTransaction, commitRound uint64, check *proofCheck) error {
 	if atx.ProofsLength() == 0 {
 		return nil
 	}
 
-	if len(verdicts) > 0 {
-		if err, checked := verdicts[attestedTxContent(atx)]; checked {
-			return err
-		}
+	if check != nil {
+		return check.err
 	}
 
 	if d.verifyATXProofs != nil {

@@ -2,6 +2,8 @@ package consensus
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"testing"
 
 	"BluePods/internal/types"
@@ -43,6 +45,20 @@ func newCopiesFixture(t *testing.T) *copiesFixture {
 	}
 
 	return f
+}
+
+// checkEpochToo makes the node refuse proofs collected in another epoch than the first, as
+// the verifier of a running node does.
+func (f *copiesFixture) checkEpochToo() {
+	f.rig.dag.SetATXProofBatchVerifier(func(atxs []*types.AttestedTransaction, round uint64) []error {
+		errs := make([]error, len(atxs))
+		for i, atx := range atxs {
+			if errs[i] = verifyRigProofs(atx, round); atx.AttestationEpoch() != 0 {
+				errs[i] = errors.New("proofs of another epoch")
+			}
+		}
+		return errs
+	})
 }
 
 // commit applies one batch in which each transaction arrives in a vertex of its own, and
@@ -119,6 +135,87 @@ func TestCopies_AForgedWrapperJudgesOnlyItself(t *testing.T) {
 	}
 	if f.proofs != 2 {
 		t.Errorf("proofs checked %d times, want once for each of the two wrappers", f.proofs)
+	}
+}
+
+// TestCopies_AnyChangeToTheWrapperIsAnotherContent commits a genuine transaction beside a
+// copy that differs by one field of its wrapper. If a field did not count when copies are
+// recognized, one would get the verdict of the other: anyone could then have a genuine
+// transaction refused, or a forged proof accepted.
+func TestCopies_AnyChangeToTheWrapperIsAnotherContent(t *testing.T) {
+	changes := map[string]func(*copiesFixture, *rigTx){
+		"signature of a proof": func(f *copiesFixture, tx *rigTx) {
+			tx.proofs = []rigProof{{id: f.target, signed: f.unproven}}
+		},
+		"object of a proof": func(f *copiesFixture, tx *rigTx) {
+			tx.proofs = []rigProof{{id: f.other, signed: f.body}}
+		},
+		"attestation epoch": func(_ *copiesFixture, tx *rigTx) { tx.epoch++ },
+		"attached content": func(f *copiesFixture, tx *rigTx) {
+			tx.objects, tx.proofs = [][]byte{f.unproven}, genuineProofs(f.body)
+		},
+		"attached deposit": func(f *copiesFixture, tx *rigTx) {
+			richer := types.GetRootAsObject(f.body, 0).UnPack()
+			richer.Fees++
+			tx.objects, tx.proofs = [][]byte{richer.Encode()}, genuineProofs(f.body)
+		},
+	}
+
+	for name, change := range changes {
+		for _, forgedFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, forged first %v", name, forgedFirst), func(t *testing.T) {
+				f := newCopiesFixture(t)
+				f.checkEpochToo()
+
+				tx := f.write
+				change(f, &tx)
+				forged, good := f.rig.sign(tx), f.rig.sign(f.write)
+
+				if !forgedFirst {
+					if verdicts := f.commit(good, forged); len(verdicts) != 1 || !verdicts[0].Success {
+						t.Errorf("want one success, got %+v", verdicts)
+					}
+					return
+				}
+
+				verdicts := f.commit(forged, good)
+				if len(verdicts) != 2 || verdicts[0].Reason != FailAuth || !verdicts[1].Success {
+					t.Errorf("want a refusal then a success, got %+v", verdicts)
+				}
+			})
+		}
+	}
+}
+
+// TestCopies_ProofsTheParallelPassMissed runs a batch with verdicts that lack the one of a
+// transaction. Its proofs are then checked at its turn, never taken as valid.
+func TestCopies_ProofsTheParallelPassMissed(t *testing.T) {
+	f := newCopiesFixture(t)
+	onTheSpot := 0
+	f.rig.dag.SetATXProofVerifier(func(atx *types.AttestedTransaction, round uint64) error {
+		onTheSpot++
+		return verifyRigProofs(atx, round)
+	})
+	good := f.rig.sign(f.write)
+	tx := f.write
+	tx.proofs = []rigProof{{id: f.target, signed: f.unproven}}
+	forged := f.rig.sign(tx)
+
+	if err := f.rig.dag.proofVerdict(types.GetRootAsAttestedTransaction(forged, 0), 1, nil); err == nil {
+		t.Error("a forged proof that nobody checked was accepted")
+	}
+	if err := f.rig.dag.proofVerdict(types.GetRootAsAttestedTransaction(good, 0), 1, nil); err != nil {
+		t.Errorf("a genuine proof was refused: %v", err)
+	}
+	if onTheSpot != 2 {
+		t.Fatalf("%d checks at their turn, want one for each transaction", onTheSpot)
+	}
+
+	if verdicts := f.commit(good, good); len(verdicts) != 1 || !verdicts[0].Success {
+		t.Errorf("want one success, got %+v", verdicts)
+	}
+	if onTheSpot != 2 {
+		t.Error("proofs the parallel pass had checked were checked again")
 	}
 }
 
