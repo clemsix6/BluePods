@@ -120,7 +120,7 @@ func (s *Storage) SetBatchSync(pairs []KeyValue) error {
 // order. An empty prefix visits everything. If fn returns an error, iteration
 // stops and the error is returned.
 func (s *Storage) IteratePrefix(prefix []byte, fn func(key, value []byte) error) error {
-	return iterate(s.db, prefix, fn)
+	return iterate(s.db, prefix, prefixUpperBound(prefix), fn)
 }
 
 // Snapshot is a consistent read-only view of the database at the instant it was
@@ -141,7 +141,7 @@ func (s *Storage) Snapshot() *Snapshot {
 // prefix, in key order. If fn returns an error, iteration stops and the error is
 // returned.
 func (s *Snapshot) IteratePrefix(prefix []byte, fn func(key, value []byte) error) error {
-	return iterate(s.snap, prefix, fn)
+	return iterate(s.snap, prefix, prefixUpperBound(prefix), fn)
 }
 
 // Close releases the snapshot's pinned resources.
@@ -181,10 +181,10 @@ func addTo(batch *pebble.Batch, pairs []KeyValue) {
 	}
 }
 
-// iterate calls fn for each pair of r whose key carries prefix, in key order. It
-// stops at the first error fn returns, and returns it.
-func iterate(r pebble.Reader, prefix []byte, fn func(key, value []byte) error) error {
-	iter, err := r.NewIter(&pebble.IterOptions{LowerBound: prefix, UpperBound: prefixUpperBound(prefix)})
+// iterate calls fn for each pair of r between two keys, lower included and upper
+// excluded, in key order. It stops at the first error fn returns, and returns it.
+func iterate(r pebble.Reader, lower, upper []byte, fn func(key, value []byte) error) error {
+	iter, err := r.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
 	stopOnFailure("iteration", err)
 
 	for iter.First(); iter.Valid(); iter.Next() {

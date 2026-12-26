@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/vfs"
 )
@@ -315,6 +316,60 @@ func TestLedgerIterationStopsOnCallbackError(t *testing.T) {
 	})
 	if !errors.Is(err, enough) || visited != 1 {
 		t.Errorf("got error %v after %d keys, want %v after 1", err, visited, enough)
+	}
+}
+
+// TestLedgerScanLeavesRoomForWrites checks that a scan longer than a chunk visits
+// every pair in order, wherever it is stored, while the round keeps writing. A
+// scan that held the ledger would block the first of those writes for good.
+func TestLedgerScanLeavesRoomForWrites(t *testing.T) {
+	s, err := open("scan", vfs.NewMem())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	const pairs = 2*scanChunk + 1
+	key := func(i int) string { return fmt.Sprintf("k%06d", i) }
+
+	l := s.Ledger()
+	l.Begin()
+	defer l.Commit()
+	for i := range pairs {
+		write := l.Set
+		if i%2 == 0 {
+			write = s.Set
+		}
+		_ = write([]byte(key(i)), []byte("v"))
+	}
+
+	visited := 0
+	err = l.IteratePrefix([]byte("k"), func(got, _ []byte) error {
+		if string(got) != key(visited) {
+			return fmt.Errorf("pair %d is %q, want %q", visited, got, key(visited))
+		}
+		visited++
+
+		return writeWithin(l, []byte("other"), 5*time.Second)
+	})
+	if err != nil || visited != pairs {
+		t.Errorf("visited %d pairs out of %d: %v", visited, pairs, err)
+	}
+}
+
+// writeWithin writes key through the ledger, and gives up after a delay.
+func writeWithin(l *Ledger, key []byte, delay time.Duration) error {
+	written := make(chan struct{})
+	go func() {
+		_ = l.Set(key, []byte("v"))
+		close(written)
+	}()
+
+	select {
+	case <-written:
+		return nil
+	case <-time.After(delay):
+		return errors.New("the scan holds the ledger")
 	}
 }
 

@@ -38,6 +38,7 @@ func TestRoundIsWrittenWholeOrNotAtAll(t *testing.T) {
 	complete, final := runUninterrupted(t, w, dir)
 	writes := readLog(t, dir)
 	t.Logf("%d writes over %d committed rounds", len(writes), len(complete)-1)
+	w.requireWholeLog(t, writes, len(complete)-1)
 
 	for i := range writes {
 		t.Run(fmt.Sprintf("write_%04d", i+1), func(t *testing.T) {
@@ -56,6 +57,21 @@ func TestRoundIsWrittenWholeOrNotAtAll(t *testing.T) {
 				t.Errorf("killed after writing %s: differs from a node that never stopped: %s", writes[i].keys, diff)
 			}
 		})
+	}
+}
+
+// requireWholeLog checks that no write escaped the reading of the log, which would
+// shrink the test without failing it: every vertex received and every round
+// committed is a write of its own.
+func (w *crashWorld) requireWholeLog(t *testing.T, writes []logWrite, committed int) {
+	t.Helper()
+
+	least := committed
+	for _, layer := range w.rounds {
+		least += len(layer)
+	}
+	if len(writes) < least {
+		t.Fatalf("read %d writes from the log, want at least %d", len(writes), least)
 	}
 }
 
