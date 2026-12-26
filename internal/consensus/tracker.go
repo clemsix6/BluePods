@@ -1,7 +1,7 @@
 package consensus
 
 import (
-	"encoding/binary"
+	"fmt"
 
 	"BluePods/internal/logger"
 	"BluePods/internal/storage"
@@ -24,21 +24,9 @@ const (
 	objectParentKind byte = 1
 )
 
-// ObjectTrackerEntry represents an object with its version, replication,
-// fees, parent reference, and child count.
-type ObjectTrackerEntry struct {
-	ID          Hash   // ID is the 32-byte object identifier
-	Version     uint64 // Version is the current version number
-	Replication uint16 // Replication is the number of holders for this object
-	Fees        uint64 // Fees is the storage deposit set at creation
-	ParentKind  byte   // ParentKind is keyRootKind (Parent is an Ed25519 key) or objectParentKind (Parent is another tracked object's ID)
-	Parent      Hash   // Parent is the parent reference: a key under KeyRoot, an object ID under ObjectParent
-	ChildCount  uint32 // ChildCount is the number of ObjectParent children currently tracked under this object
-}
-
-// objectTracker tracks object versions, replication, fees, and parent/child-count
-// bookkeeping from committed transactions. Persisted to Pebble with "t:"
-// prefix. Replaces the in-memory versionTracker.
+// objectTracker keeps the tracking entry of every object, from committed
+// transactions. It reads and writes whole entries, so changing one field cannot lose
+// another. Persisted to Pebble with "t:" prefix.
 type objectTracker struct {
 	db *storage.Ledger // db is the ledger entries are stored in
 }
@@ -107,12 +95,10 @@ func (ot *objectTracker) checkRefList(tx *types.Transaction, mutable bool) bool 
 }
 
 // advanceVersions moves each mutable object one past the version the transaction
-// declares, preserving its existing parent reference. The caller has already
-// matched the declared versions against the tracker (checkVersions). Counting
-// from the declared version, as the state layer does for the stored body, keeps
-// the two in step even when a transaction names the same object twice. An
-// object's parent changes only through setParent, never as a side effect of a
-// version bump.
+// declares, and changes nothing else. The caller has already matched the declared
+// versions against the tracker (checkVersions). Counting from the declared version, as
+// the state layer does for the stored body, keeps the two in step even when a
+// transaction names the same object twice.
 func (ot *objectTracker) advanceVersions(tx *types.Transaction) {
 	var ref types.ObjectRef
 
@@ -133,116 +119,109 @@ func (ot *objectTracker) advanceVersions(tx *types.Transaction) {
 		var objectID Hash
 		copy(objectID[:], idBytes)
 
-		replication := ot.getReplication(objectID)
-		fees := ot.getFees(objectID)
-		kind, parent, _ := ot.getParent(objectID)
-		ot.trackObject(objectID, ref.Version()+1, replication, fees, kind, parent)
+		ot.update(objectID, func(t *tracked) { t.version = ref.Version() + 1 })
 	}
 }
 
-// getVersion returns the current version of an object.
-// Returns 0 if the object is not tracked (matches Go zero-value behavior).
+// get returns an object's tracking entry, and whether the object is tracked at all.
+// An entry that does not decode means a damaged directory, on which no node may keep
+// computing: it stops the node.
+func (ot *objectTracker) get(objectID Hash) (tracked, bool) {
+	value, err := ot.db.Get(ot.makeKey(objectID))
+	if err != nil || value == nil {
+		return tracked{}, false
+	}
+
+	return ot.decode(objectID, value), true
+}
+
+// decode reads the stored entry of an object, and stops the node when it is damaged.
+func (ot *objectTracker) decode(objectID Hash, value []byte) tracked {
+	entry, err := decodeTracked(value)
+	if err != nil {
+		storage.StopOnDamage(fmt.Errorf("object %x:\n%w", objectID, err))
+	}
+
+	return entry
+}
+
+// put stores an object's whole tracking entry.
+func (ot *objectTracker) put(objectID Hash, entry tracked) {
+	_ = ot.db.Set(ot.makeKey(objectID), entry.encode())
+}
+
+// update applies change to an object's tracking entry, blank when the object was not
+// tracked, then moves the child counts if its parent is another one.
+func (ot *objectTracker) update(objectID Hash, change func(t *tracked)) {
+	old, existed := ot.get(objectID)
+
+	entry := old
+	change(&entry)
+	ot.put(objectID, entry)
+
+	ot.rebindChildCount(existed, old.parentKind, old.parent, entry.parentKind, entry.parent)
+}
+
+// getVersion returns the current version of an object, 0 if it is not tracked.
 func (ot *objectTracker) getVersion(objectID Hash) uint64 {
-	value, err := ot.db.Get(ot.makeKey(objectID))
-	if err != nil || value == nil {
-		return 0
-	}
+	entry, _ := ot.get(objectID)
 
-	if len(value) < 8 {
-		return 0
-	}
-
-	return binary.LittleEndian.Uint64(value[:8])
+	return entry.version
 }
 
-// getReplication returns the replication factor of an object.
-// Returns 0 if the object is not tracked.
+// getReplication returns the replication factor of an object, 0 if it is not tracked.
 func (ot *objectTracker) getReplication(objectID Hash) uint16 {
-	value, err := ot.db.Get(ot.makeKey(objectID))
-	if err != nil || value == nil || len(value) < 10 {
-		return 0
-	}
+	entry, _ := ot.get(objectID)
 
-	return binary.LittleEndian.Uint16(value[8:10])
+	return entry.replication
 }
 
-// getFees returns the storage deposit of an object.
-// Returns 0 if the object is not tracked.
+// getFees returns the storage deposit of an object, 0 if it is not tracked.
 func (ot *objectTracker) getFees(objectID Hash) uint64 {
-	value, err := ot.db.Get(ot.makeKey(objectID))
-	if err != nil || value == nil || len(value) < 18 {
-		return 0
-	}
+	entry, _ := ot.get(objectID)
 
-	return binary.LittleEndian.Uint64(value[10:18])
+	return entry.fees
 }
 
-// getParent returns the stored parent kind and bytes for objectID, and
-// whether the object is tracked at all. A value written before this field
-// existed (18 bytes: version + replication + fees only) decodes as KeyRoot
-// with a zero parent — such objects are effectively frozen under the
-// unspendable zero key. That is acceptable only pre-mainnet, where a network
-// carrying such entries is recreated from genesis rather than migrated
-// forward.
+// getParent returns the parent kind and bytes of an object, and whether the object is
+// tracked at all.
 func (ot *objectTracker) getParent(objectID Hash) (kind byte, parent Hash, ok bool) {
-	value, err := ot.db.Get(ot.makeKey(objectID))
-	if err != nil || value == nil {
-		return keyRootKind, Hash{}, false
-	}
+	entry, ok := ot.get(objectID)
 
-	if len(value) < 55 {
-		return keyRootKind, Hash{}, true
-	}
-
-	kind = value[18]
-	copy(parent[:], value[19:51])
-
-	return kind, parent, true
+	return entry.parentKind, entry.parent, ok
 }
 
-// childCount returns the number of ObjectParent children currently tracked
-// under parentID. An entry written before this field existed (18-byte legacy
-// value) carries no child bookkeeping and reports zero.
+// childCount returns the number of ObjectParent children currently tracked under
+// parentID.
 func (ot *objectTracker) childCount(parentID Hash) uint32 {
-	value, err := ot.db.Get(ot.makeKey(parentID))
-	if err != nil || value == nil || len(value) < 55 {
-		return 0
+	entry, _ := ot.get(parentID)
+
+	return entry.childCount
+}
+
+// setParent changes an object's parent reference, and the child counts with it.
+func (ot *objectTracker) setParent(objectID Hash, kind byte, parent Hash) {
+	ot.update(objectID, func(t *tracked) { t.parentKind, t.parent = kind, parent })
+}
+
+// setContentHash changes the content hash of a tracked replicated object. A singleton
+// has none here: its body, which every node holds, gives it.
+func (ot *objectTracker) setContentHash(objectID, hash Hash) {
+	entry, existed := ot.get(objectID)
+	if !existed || entry.replication == 0 {
+		return
 	}
 
-	return binary.LittleEndian.Uint32(value[51:55])
+	entry.contentHash = hash
+	ot.put(objectID, entry)
 }
 
-// trackObject stores or updates an object's version, replication, fees, and
-// parent reference, then rebinds child-count bookkeeping on the old and new
-// parent (see rebindChildCount). Re-tracking an object whose parent kind and
-// bytes are unchanged — a version bump, for example — leaves child counts
-// untouched.
-func (ot *objectTracker) trackObject(objectID Hash, version uint64, replication uint16, fees uint64, parentKind byte, parent Hash) {
-	oldKind, oldParent, existed := ot.getParent(objectID)
-	selfChildren := ot.childCount(objectID)
-
-	key := ot.makeKey(objectID)
-	value := ot.encodeValue(version, replication, fees, parentKind, parent, selfChildren)
-	_ = ot.db.Set(key, value)
-
-	ot.rebindChildCount(existed, oldKind, oldParent, parentKind, parent)
-}
-
-// setParent updates objectID's parent reference in place, preserving its
-// version, replication, fees, and own child count, then rebinds child-count
-// bookkeeping on the old and new parent.
-func (ot *objectTracker) setParent(objectID Hash, kind byte, parent Hash) {
-	version := ot.getVersion(objectID)
-	replication := ot.getReplication(objectID)
-	fees := ot.getFees(objectID)
-	selfChildren := ot.childCount(objectID)
-	oldKind, oldParent, existed := ot.getParent(objectID)
-
-	key := ot.makeKey(objectID)
-	value := ot.encodeValue(version, replication, fees, kind, parent, selfChildren)
-	_ = ot.db.Set(key, value)
-
-	ot.rebindChildCount(existed, oldKind, oldParent, kind, parent)
+// forgetContentHashes zeroes the content hash of every replicated object a
+// transaction names as mutable.
+func (ot *objectTracker) forgetContentHashes(tx *types.Transaction) {
+	for id := range mutableRefIDSet(tx) {
+		ot.setContentHash(id, Hash{})
+	}
 }
 
 // rebindChildCount adjusts the old and new parent's child counts when an
@@ -266,23 +245,19 @@ func (ot *objectTracker) rebindChildCount(existed bool, oldKind byte, oldParent 
 // adjustChildCount changes parentID's own child-count field by delta. KeyRoot
 // parents are keys, not tracked objects — their children are enumerated
 // later from the index, not counted here — so they receive no bookkeeping.
-// An ObjectParent parent absent from the tracker (or written before the
-// child-count field existed) is left untouched.
+// An ObjectParent parent absent from the tracker is left untouched.
 func (ot *objectTracker) adjustChildCount(kind byte, parentID Hash, delta int32) {
 	if kind != objectParentKind {
 		return
 	}
 
-	key := ot.makeKey(parentID)
-	value, err := ot.db.Get(key)
-	if err != nil || value == nil || len(value) < 55 {
+	parent, found := ot.get(parentID)
+	if !found {
 		return
 	}
 
-	count := uint32(int64(binary.LittleEndian.Uint32(value[51:55])) + int64(delta))
-	binary.LittleEndian.PutUint32(value[51:55], count)
-
-	_ = ot.db.Set(key, value)
+	parent.childCount = uint32(int64(parent.childCount) + int64(delta))
+	ot.put(parentID, parent)
 }
 
 // deleteObject removes an object from the tracker, decrementing its
@@ -314,38 +289,17 @@ func (ot *objectTracker) Export() []ObjectTrackerEntry {
 // fn returns, and returns it.
 func (ot *objectTracker) each(fn func(entry ObjectTrackerEntry) error) error {
 	return ot.db.IteratePrefix(trackerKeyPrefix, func(key, value []byte) error {
-		if len(key) != len(trackerKeyPrefix)+32 || len(value) < 10 {
+		if len(key) != len(trackerKeyPrefix)+32 {
 			return nil
 		}
 
-		var id Hash
-		copy(id[:], key[len(trackerKeyPrefix):])
+		id := Hash(key[len(trackerKeyPrefix):])
 
-		entry := ObjectTrackerEntry{
-			ID:          id,
-			Version:     binary.LittleEndian.Uint64(value[:8]),
-			Replication: binary.LittleEndian.Uint16(value[8:10]),
-		}
-
-		// Read fees from extended value (18 bytes: version:8 + replication:2 + fees:8)
-		if len(value) >= 18 {
-			entry.Fees = binary.LittleEndian.Uint64(value[10:18])
-		}
-
-		// A pre-migration 18-byte value carries no parent/child-count fields;
-		// it decodes as KeyRoot with a zero parent, per getParent's docstring.
-		if len(value) >= 55 {
-			entry.ParentKind = value[18]
-			copy(entry.Parent[:], value[19:51])
-			entry.ChildCount = binary.LittleEndian.Uint32(value[51:55])
-		}
-
-		return fn(entry)
+		return fn(newObjectTrackerEntry(id, ot.decode(id, value)))
 	})
 }
 
-// Import loads tracker entries from snapshot data, writing each entry's
-// fields — including its parent reference and child count — verbatim. The
+// Import loads tracker entries from snapshot data, writing each one verbatim. The
 // source tracker already computed a consistent child count for every entry,
 // so Import does not recompute bookkeeping from the imported parent edges.
 func (ot *objectTracker) Import(entries []ObjectTrackerEntry) {
@@ -354,7 +308,7 @@ func (ot *objectTracker) Import(entries []ObjectTrackerEntry) {
 	for i, entry := range entries {
 		pairs[i] = storage.KeyValue{
 			Key:   ot.makeKey(entry.ID),
-			Value: ot.encodeValue(entry.Version, entry.Replication, entry.Fees, entry.ParentKind, entry.Parent, entry.ChildCount),
+			Value: entry.tracked().encode(),
 		}
 	}
 
@@ -367,18 +321,4 @@ func (ot *objectTracker) makeKey(objectID Hash) []byte {
 	copy(key, trackerKeyPrefix)
 	copy(key[len(trackerKeyPrefix):], objectID[:])
 	return key
-}
-
-// encodeValue encodes version (8 bytes LE) + replication (2 bytes LE) + fees
-// (8 bytes LE) + parent kind (1 byte) + parent (32 bytes) + child count
-// (4 bytes LE) = 55 bytes.
-func (ot *objectTracker) encodeValue(version uint64, replication uint16, fees uint64, parentKind byte, parent Hash, childCount uint32) []byte {
-	value := make([]byte, 55)
-	binary.LittleEndian.PutUint64(value[:8], version)
-	binary.LittleEndian.PutUint16(value[8:10], replication)
-	binary.LittleEndian.PutUint64(value[10:18], fees)
-	value[18] = parentKind
-	copy(value[19:51], parent[:])
-	binary.LittleEndian.PutUint32(value[51:55], childCount)
-	return value
 }

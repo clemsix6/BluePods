@@ -54,6 +54,11 @@ table ObjectVersion {
     // child_count is the number of ObjectParent children currently tracked
     // under this object.
     child_count:uint32;
+
+    // replicated_fields is the end of the tracking entry of a replicated object, as
+    // internal/consensus/tracked.go encodes it: content hash, dates and draw. Absent
+    // for a singleton.
+    replicated_fields:[ubyte];
 }
 
 // SnapshotDomain maps a domain name to a leaf in the snapshot: the object it

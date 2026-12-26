@@ -44,7 +44,7 @@ func TestPodCallDeletion_StandsOnlyIfThePodSucceeds(t *testing.T) {
 		for _, id := range []Hash{kept, source, gas} {
 			rig.fund(id, owner, funded)
 		}
-		rig.dag.TrackObject(source, 1, 0, deposit, keyRootKind, owner)
+		rig.dag.TrackObject(source, 1, 0, deposit, keyRootKind, owner, [32]byte{})
 		rig.st.SetTotalSupply(3*funded + deposit)
 
 		return rig
@@ -110,7 +110,7 @@ func TestPodCallDeletion_NeedsEveryNode(t *testing.T) {
 	for _, holds := range []bool{true, false} {
 		rig := newCommitRig(t, holds)
 		rig.fund(gas, owner, 500_000)
-		rig.dag.TrackObject(target, 1, 3, deposit, keyRootKind, owner)
+		rig.dag.TrackObject(target, 1, 3, deposit, keyRootKind, owner, [32]byte{})
 		if holds {
 			rig.st.SetObject(body)
 		}

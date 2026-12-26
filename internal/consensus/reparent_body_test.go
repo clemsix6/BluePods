@@ -122,7 +122,7 @@ func TestTransfer_StaleCopyIsNotPassedOffAsCurrent(t *testing.T) {
 				return obj.Encode()
 			}
 			rig.st.SetObject(copyAt(c.held))
-			rig.dag.TrackObject(object, tracked, 10, 0, keyRootKind, owner)
+			rig.dag.TrackObject(object, tracked, 10, 0, keyRootKind, owner, [32]byte{})
 
 			move := func(to Hash) genesis.DeclaredOp {
 				return genesis.DeclaredOp{Kind: reparentOp, ObjectID: object[:], TargetKind: keyRootKind, Target: to[:]}

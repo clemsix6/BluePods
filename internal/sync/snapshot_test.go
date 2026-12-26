@@ -800,7 +800,10 @@ func TestSnapshotReplicationPreserved(t *testing.T) {
 	snapshot := types.GetRootAsSnapshot(data, 0)
 
 	// Extract tracker entries and verify replication preserved
-	entries := ExtractTrackerEntries(snapshot)
+	entries, err := ExtractTrackerEntries(snapshot)
+	if err != nil {
+		t.Fatalf("ExtractTrackerEntries: %v", err)
+	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 tracker entry, got %d", len(entries))
 	}
@@ -846,7 +849,10 @@ func TestSnapshot_ParentAndChildCountRoundtrip(t *testing.T) {
 	}
 
 	snapshot := types.GetRootAsSnapshot(data, 0)
-	entries := ExtractTrackerEntries(snapshot)
+	entries, err := ExtractTrackerEntries(snapshot)
+	if err != nil {
+		t.Fatalf("ExtractTrackerEntries: %v", err)
+	}
 	if len(entries) != 2 {
 		t.Fatalf("extracted %d tracker entries, want 2", len(entries))
 	}

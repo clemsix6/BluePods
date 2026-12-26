@@ -20,7 +20,7 @@ const (
 	// snapshotVersion is the snapshot format version. It changes with every change of
 	// the fields a snapshot carries, so one in another format is rejected outright
 	// rather than decoded against this one.
-	snapshotVersion = 20
+	snapshotVersion = 21
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32
@@ -140,6 +140,11 @@ func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators 
 		idOffset := builder.CreateByteVector(entry.ID[:])
 		parentOffset := builder.CreateByteVector(entry.Parent[:])
 
+		var replicatedOffset flatbuffers.UOffsetT
+		if entry.Replication > 0 {
+			replicatedOffset = builder.CreateByteVector(entry.ReplicatedFields())
+		}
+
 		types.ObjectVersionStart(builder)
 		types.ObjectVersionAddId(builder, idOffset)
 		types.ObjectVersionAddVersion(builder, entry.Version)
@@ -148,6 +153,9 @@ func buildSnapshot(lastCommittedRound uint64, objects []objectEntry, validators 
 		types.ObjectVersionAddParentKind(builder, entry.ParentKind)
 		types.ObjectVersionAddParent(builder, parentOffset)
 		types.ObjectVersionAddChildCount(builder, entry.ChildCount)
+		if entry.Replication > 0 {
+			types.ObjectVersionAddReplicatedFields(builder, replicatedOffset)
+		}
 		versionOffsets[i] = types.ObjectVersionEnd(builder)
 	}
 
@@ -368,6 +376,7 @@ func computeChecksumWithInfo(version uint32, round uint64, objects []objectEntry
 		hasher.Write(entry.Parent[:])
 		binary.BigEndian.PutUint32(buf[:4], entry.ChildCount)
 		hasher.Write(buf[:4])
+		hasher.Write(entry.ReplicatedFields())
 	}
 
 	// Write domain entries (already sorted)
@@ -540,7 +549,10 @@ func verifyChecksum(data []byte, snapshot *types.Snapshot) error {
 	validators := ExtractValidators(snapshot)
 
 	// Extract tracker entries
-	trackerEntries := ExtractTrackerEntries(snapshot)
+	trackerEntries, err := ExtractTrackerEntries(snapshot)
+	if err != nil {
+		return fmt.Errorf("extract tracking entries:\n%w", err)
+	}
 
 	// Extract domain entries
 	domainEntries := ExtractDomains(snapshot)
@@ -614,43 +626,51 @@ func ExtractVertices(snapshot *types.Snapshot) []consensus.VertexEntry {
 	return entries
 }
 
-// decodeHash32 decodes a 32-byte slice into a consensus.Hash.
-// If the slice is not exactly 32 bytes, it returns a zero hash.
-func decodeHash32(b []byte) consensus.Hash {
-	var h consensus.Hash
-	if len(b) == 32 {
-		copy(h[:], b)
-	}
-	return h
-}
-
-// ExtractTrackerEntries extracts object tracker entries from a snapshot.
-func ExtractTrackerEntries(snapshot *types.Snapshot) []consensus.ObjectTrackerEntry {
+// ExtractTrackerEntries extracts object tracker entries from a snapshot. A field of any
+// length but its own refuses them all.
+func ExtractTrackerEntries(snapshot *types.Snapshot) ([]consensus.ObjectTrackerEntry, error) {
 	length := snapshot.ObjectVersionsLength()
 	if length == 0 {
-		return nil
+		return nil, nil
 	}
 
 	entries := make([]consensus.ObjectTrackerEntry, length)
 	var v types.ObjectVersion
 
-	for i := 0; i < length; i++ {
+	for i := range entries {
 		if !snapshot.ObjectVersions(&v, i) {
-			continue
+			return nil, fmt.Errorf("read tracking entry %d", i)
 		}
 
-		entries[i] = consensus.ObjectTrackerEntry{
-			ID:          decodeHash32(v.IdBytes()),
-			Version:     v.Version(),
-			Replication: v.Replication(),
-			Fees:        v.Fees(),
-			ParentKind:  v.ParentKind(),
-			Parent:      decodeHash32(v.ParentBytes()),
-			ChildCount:  v.ChildCount(),
+		entry, err := extractTrackerEntry(&v)
+		if err != nil {
+			return nil, fmt.Errorf("tracking entry %d:\n%w", i, err)
 		}
+
+		entries[i] = entry
 	}
 
-	return entries
+	return entries, nil
+}
+
+// extractTrackerEntry reads one tracking entry of a snapshot.
+func extractTrackerEntry(v *types.ObjectVersion) (consensus.ObjectTrackerEntry, error) {
+	id, parent := v.IdBytes(), v.ParentBytes()
+	if len(id) != objectIDSize || len(parent) != objectIDSize {
+		return consensus.ObjectTrackerEntry{}, fmt.Errorf("ID of %d bytes and parent of %d, want %d", len(id), len(parent), objectIDSize)
+	}
+
+	entry := consensus.ObjectTrackerEntry{
+		ID:          consensus.Hash(id),
+		Version:     v.Version(),
+		Replication: v.Replication(),
+		Fees:        v.Fees(),
+		ParentKind:  v.ParentKind(),
+		Parent:      consensus.Hash(parent),
+		ChildCount:  v.ChildCount(),
+	}
+
+	return entry, entry.SetReplicatedFields(v.ReplicatedFieldsBytes())
 }
 
 // ExtractDomains extracts domain entries from a snapshot.

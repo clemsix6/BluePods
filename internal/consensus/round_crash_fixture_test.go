@@ -257,7 +257,7 @@ func (p *crashPod) Execute(atxBytes []byte) error {
 
 	p.node.st.SetObject(writeCoinBalance(data, balance-amount))
 	p.node.st.SetObject(buildTestCoinObject(created, amount, owner, 0))
-	p.node.dag.TrackObject(created, 0, 0, deposit, keyRootKind, owner)
+	p.node.dag.TrackObject(created, 0, 0, deposit, keyRootKind, owner, [32]byte{})
 
 	return nil
 }
@@ -342,18 +342,18 @@ func (w *crashWorld) liveValidators(db *storage.Storage) *ValidatorSet {
 func (n *crashNode) seedLedger() {
 	for id, owner := range n.world.coins {
 		n.st.SetObject(buildTestCoinObject(id, crashCoin, owner.pubKey, 0))
-		n.dag.TrackObject(id, 0, 0, 0, keyRootKind, owner.pubKey)
+		n.dag.TrackObject(id, 0, 0, 0, keyRootKind, owner.pubKey, [32]byte{})
 	}
 
 	const deposit = 1_025
 	objects := []string{"a", "b", "c"}
 	for _, name := range objects {
 		n.st.SetObject(buildTestCoinObject(crashObject(name), 0, n.world.alice.pubKey, 0))
-		n.dag.TrackObject(crashObject(name), 0, 0, deposit, keyRootKind, n.world.alice.pubKey)
+		n.dag.TrackObject(crashObject(name), 0, 0, deposit, keyRootKind, n.world.alice.pubKey, [32]byte{})
 	}
 
 	n.st.SetObject(n.world.sharedBody())
-	n.dag.TrackObject(crashObject("shared"), 0, 3, 0, keyRootKind, n.world.alice.pubKey)
+	n.dag.TrackObject(crashObject("shared"), 0, 3, 0, keyRootKind, n.world.alice.pubKey, trackedContentHash(n.world.sharedBody()))
 
 	coins := uint64(len(n.world.coins)) * crashCoin
 	n.st.SetCoinsTotal(coins)

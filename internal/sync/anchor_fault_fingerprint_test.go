@@ -27,7 +27,7 @@ func TestComputeFingerprint_AnchorFaultEvidenceExcluded(t *testing.T) {
 
 	var tracked [32]byte
 	tracked[0] = 0x07
-	dag.TrackObject(tracked, 1, 5, 0, 0, [32]byte{})
+	dag.TrackObject(tracked, 1, 5, 0, 0, [32]byte{}, [32]byte{})
 
 	before := ComputeFingerprint(dag, st)
 

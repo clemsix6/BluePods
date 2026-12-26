@@ -45,11 +45,10 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 	// for objects it holds at their current version.
 	n.attHandler = aggregation.NewHandler(n.state, n.blsKey, n.storage, isHolder)
 
-	// Wire object creation callback to tracker, threading the created object's
-	// declared parent through to the tracker's child-count bookkeeping.
-	n.state.SetOnObjectCreated(func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) {
-		n.dag.TrackObject(id, version, replication, fees, parentKind, parent)
-	})
+	// Wire object creations and content changes to the tracker, which every node keeps
+	// for every object, whether or not it holds the body.
+	n.state.SetOnObjectCreated(n.dag.TrackObject)
+	n.state.SetOnContentChanged(n.dag.SetContentHash)
 
 	// Reverse direction: when a declared deletion settles in the commit loop,
 	// the holder drops the object's stored body (a node that never held it

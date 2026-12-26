@@ -309,8 +309,8 @@ func buildProvedFixture(t *testing.T) provedFixture {
 	// Two more edges under the founder's key, plus one object nested under the
 	// first: the enumeration leg gets a set of three, the ancestry leg a walk
 	// of two hops.
-	n.dag.TrackObject(f.top, 1, 0, 0, index.KeyRootKind, owner)
-	n.dag.TrackObject(f.nested, 1, 0, 0, index.ObjectParentKind, f.top)
+	n.dag.TrackObject(f.top, 1, 0, 0, index.KeyRootKind, owner, [32]byte{})
+	n.dag.TrackObject(f.nested, 1, 0, 0, index.ObjectParentKind, f.top, [32]byte{})
 
 	// Exactly what the commit path's writeDomainLeaf does: the registry and the
 	// authenticated tree, in lockstep.
@@ -585,7 +585,7 @@ func TestProvedIndexQueries_AnswerTheLastRoundWhileTheNextIsWritten(t *testing.T
 	top[0] = 0xC3
 
 	before := queryProved(t, n, "none.bp", owner, top)
-	n.dag.TrackObject(top, 1, 0, 0, index.KeyRootKind, owner)
+	n.dag.TrackObject(top, 1, 0, 0, index.KeyRootKind, owner, [32]byte{})
 	during := queryProved(t, n, "none.bp", owner, top)
 
 	frontier, root := n.idxManager.CommittedFrontier()

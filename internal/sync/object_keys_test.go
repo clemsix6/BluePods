@@ -69,7 +69,7 @@ func TestFingerprintCoversObjectsWhateverTheirID(t *testing.T) {
 	dag, st := newFingerprintTestPair(t)
 	for _, id := range lookalikeIDs() {
 		st.SetObject(buildTestObject(id, 0, []byte("same everywhere")))
-		dag.TrackObject(id, 0, 0, 0, 0, [32]byte{})
+		dag.TrackObject(id, 0, 0, 0, 0, [32]byte{}, [32]byte{})
 	}
 
 	before := ComputeFingerprint(dag, st).Checksum

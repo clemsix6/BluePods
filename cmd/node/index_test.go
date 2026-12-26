@@ -39,7 +39,7 @@ func TestInitIndex_RestartRebuildMatchesNeverRestarted(t *testing.T) {
 	owner := deriveOwner(privKey)
 	var extra consensus.Hash
 	extra[0] = 0xAB
-	n1.dag.TrackObject(extra, 1, 0, 0, 0, owner)
+	n1.dag.TrackObject(extra, 1, 0, 0, 0, owner, [32]byte{})
 
 	wantRoot := n1.idxManager.Root()
 	if wantRoot == ([32]byte{}) {
@@ -112,7 +112,7 @@ func TestInitIndex_BootSeedDoesNotStealCursorRound(t *testing.T) {
 	// between the boot backfill and the cursor round's own frontier record.
 	var extra consensus.Hash
 	extra[0] = 0xEE
-	n2.dag.TrackObject(extra, 1, 0, 0, 0, deriveOwner(privKey))
+	n2.dag.TrackObject(extra, 1, 0, 0, 0, deriveOwner(privKey), [32]byte{})
 
 	// The commit loop decides the cursor round: commitNextRound ends with
 	// setIndexFrontier(round), which is exactly this call.
@@ -199,7 +199,7 @@ func syncSnapshotFromLiveNode(t *testing.T) syncSource {
 	// joiner to rebuild.
 	var extra consensus.Hash
 	extra[0] = 0xAB
-	live.dag.TrackObject(extra, 1, 0, 0, 0, deriveOwner(privKey))
+	live.dag.TrackObject(extra, 1, 0, 0, 0, deriveOwner(privKey), [32]byte{})
 
 	for _, d := range syncDomains {
 		// Exactly what the commit path's writeDomainLeaf does for every

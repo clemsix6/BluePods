@@ -7,9 +7,30 @@ import (
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/zeebo/blake3"
 
 	"BluePods/internal/types"
 )
+
+// TestContentHash_CoversKindAndContent checks the hash changes with the kind and with the
+// content, and covers one byte of kind followed by the content, as other clients read it.
+func TestContentHash_CoversKindAndContent(t *testing.T) {
+	content := []byte("content")
+	want := blake3.Sum256(append([]byte{byte(types.ObjectKindCoin)}, content...))
+
+	if got := ContentHash(types.ObjectKindCoin, content); got != want {
+		t.Errorf("got %x, want %x", got, want)
+	}
+	if ContentHash(types.ObjectKindObject, content) == want {
+		t.Error("the kind is left out")
+	}
+	if ContentHash(types.ObjectKindCoin, []byte("Content")) == want {
+		t.Error("the content is left out")
+	}
+	if string(content) != "content" {
+		t.Error("the content was written over")
+	}
+}
 
 // hashedObject holds one value per field of the Object schema.
 type hashedObject struct {

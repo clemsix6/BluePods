@@ -834,6 +834,13 @@ func (d *DAG) executeTx(atx *types.AttestedTransaction, commitRound uint64, prod
 
 	everyone := d.runByEveryone(tx)
 
+	// The nodes that do not run an entrusted call cannot tell a failure from a change,
+	// so no node keeps claiming to know what the objects it modifies hold.
+	d.entrusted = !everyone
+	if d.entrusted {
+		d.tracker.forgetContentHashes(tx)
+	}
+
 	// Execution sharding: a call that not every node runs is left to the holders of
 	// the objects it modifies.
 	if !d.shouldExecute(tx) {

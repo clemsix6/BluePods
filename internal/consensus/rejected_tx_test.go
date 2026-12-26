@@ -13,7 +13,7 @@ import (
 
 // parentedBy hangs a child under id, so id cannot be deleted.
 func (r *commitRig) parentedBy(id Hash) {
-	r.dag.TrackObject(Hash{0xCC}, 0, 0, 0, objectParentKind, id)
+	r.dag.TrackObject(Hash{0xCC}, 0, 0, 0, objectParentKind, id, [32]byte{})
 }
 
 // requireInStep fails unless the version clients read in the stored object is the
@@ -166,7 +166,7 @@ func TestFailedExecution_HolderAndNonHolderAgree(t *testing.T) {
 	holder, other := newCommitRig(t, true), newCommitRig(t, false)
 	for _, rig := range []*commitRig{holder, other} {
 		rig.fund(gas, owner, 500_000)
-		rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner)
+		rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner, [32]byte{})
 	}
 	holder.st.SetObject(replicatedBody(target, owner, 1, content))
 
@@ -229,7 +229,7 @@ func TestOwnershipVerdict_NestedObjectRefused(t *testing.T) {
 	rig.fund(gas, owner, 500_000)
 	rig.fund(parent, owner, 500_000)
 	rig.st.SetObject(buildTestCoinObject(nested, 500_000, parent, 0))
-	rig.dag.TrackObject(nested, 1, 0, 0, objectParentKind, parent)
+	rig.dag.TrackObject(nested, 1, 0, 0, objectParentKind, parent, [32]byte{})
 
 	verdict := rig.commit(t, rig.sign(rigTx{key: key, fn: "split", args: splitArgs(1, owner), reps: []uint16{0},
 		gasCoin: gas[:], mutable: refAt(nested, 1)}))

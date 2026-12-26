@@ -70,7 +70,7 @@ func TestSnapshotReplacesARefusedJoin(t *testing.T) {
 	refused.SetTotalSupply(500)
 	refused.SetDomainLeaf("alpha", kept, delegator, 3)
 	dag := consensus.New(joined, consensus.NewValidatorSet(nil), nil, consensus.Hash{}, 0, ed25519.NewKeyFromSeed(make([]byte, 32)), nil, consensus.WithListenerMode())
-	dag.TrackObject(withdrawn, 1, 0, 0, 0, delegator)
+	dag.TrackObject(withdrawn, 1, 0, 0, 0, delegator, [32]byte{})
 	dag.Close()
 
 	apply(t, joined, second)

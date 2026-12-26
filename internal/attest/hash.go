@@ -32,3 +32,10 @@ func ComputeObjectHash(obj *types.Object) [32]byte {
 
 	return blake3.Sum256(msg)
 }
+
+// ContentHash returns what every node keeps of the body of a replicated object: the
+// hash of its kind and content. Neither a transfer nor a change of parent alters it, so
+// a node that holds no body can still tell whether one is genuine.
+func ContentHash(kind types.ObjectKind, content []byte) [32]byte {
+	return blake3.Sum256(append([]byte{byte(kind)}, content...))
+}

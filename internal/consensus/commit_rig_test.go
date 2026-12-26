@@ -64,6 +64,7 @@ func newCommitRig(t *testing.T, holds bool) *commitRig {
 	dag.SetIsHolder(isHolder)
 	st.SetIsHolder(isHolder)
 	st.SetOnObjectCreated(dag.TrackObject)
+	st.SetOnContentChanged(dag.SetContentHash)
 	st.SetParentValidator(func(kind byte, parent, sender [32]byte, _ *types.Transaction) bool {
 		return dag.ControlsParent(kind, parent, sender)
 	})
@@ -92,7 +93,18 @@ func (r *commitRig) store(data []byte) {
 	obj := types.GetRootAsObject(data, 0)
 
 	r.st.SetObject(data)
-	r.dag.TrackObject(Hash(obj.IdBytes()), obj.Version(), obj.Replication(), obj.Fees(), obj.ParentKind(), Hash(obj.OwnerBytes()))
+	r.dag.TrackObject(Hash(obj.IdBytes()), obj.Version(), obj.Replication(), obj.Fees(), obj.ParentKind(), Hash(obj.OwnerBytes()), trackedContentHash(data))
+}
+
+// trackedContentHash returns the content hash the creation of a stored object leaves
+// in its tracking entry: none for a singleton.
+func trackedContentHash(data []byte) Hash {
+	obj := types.GetRootAsObject(data, 0)
+	if obj.Replication() == 0 {
+		return Hash{}
+	}
+
+	return attest.ContentHash(obj.Kind(), obj.ContentBytes())
 }
 
 // commit runs one attested transaction through the commit path and returns its verdict.

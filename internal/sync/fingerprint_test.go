@@ -96,8 +96,8 @@ func TestComputeFingerprint_SingletonContentHashedStandardNot(t *testing.T) {
 	singletonID[0] = 0x01
 	standardID[0] = 0x02
 
-	dag.TrackObject(singletonID, 1, 0, 0, 0, [32]byte{})
-	dag.TrackObject(standardID, 1, 5, 0, 0, [32]byte{})
+	dag.TrackObject(singletonID, 1, 0, 0, 0, [32]byte{}, [32]byte{})
+	dag.TrackObject(standardID, 1, 5, 0, 0, [32]byte{}, [32]byte{})
 
 	st.SetObject(buildTestObjectWithReplication(singletonID, 1, []byte("v1"), 0))
 	st.SetObject(buildTestObjectWithReplication(standardID, 1, []byte("v1"), 5))
@@ -139,8 +139,8 @@ func TestComputeFingerprint_IdenticalTrackersSameFingerprint(t *testing.T) {
 	childID[0] = 0x02
 
 	for _, dag := range []*consensus.DAG{dagA, dagB} {
-		dag.TrackObject(parentID, 1, 5, 100, 0, [32]byte{})
-		dag.TrackObject(childID, 1, 5, 0, 1, parentID)
+		dag.TrackObject(parentID, 1, 5, 100, 0, [32]byte{}, [32]byte{})
+		dag.TrackObject(childID, 1, 5, 0, 1, parentID, [32]byte{})
 	}
 
 	fpA := ComputeFingerprint(dagA, stA)
@@ -167,10 +167,10 @@ func TestComputeFingerprint_ParentBitFlipChangesFingerprint(t *testing.T) {
 	parentB[31] ^= 0x01 // flip one bit in the last byte
 	childID[0] = 0x02
 
-	dag.TrackObject(childID, 1, 5, 0, 1, parentA)
+	dag.TrackObject(childID, 1, 5, 0, 1, parentA, [32]byte{})
 	before := ComputeFingerprint(dag, st)
 
-	dag.TrackObject(childID, 1, 5, 0, 1, parentB)
+	dag.TrackObject(childID, 1, 5, 0, 1, parentB, [32]byte{})
 	after := ComputeFingerprint(dag, st)
 
 	if before.Checksum == after.Checksum {

@@ -149,6 +149,10 @@ type DAG struct {
 	// Sharding: isHolder determines if this node stores/executes a given object.
 	isHolder func(objectID [32]byte, replication uint16) bool
 
+	// entrusted says that the call being committed runs on the holders of its objects
+	// alone. Set for each call before it executes, under commitMu.
+	entrusted bool
+
 	// onObjectDeleted fires when a declared-operation delete settles, so the
 	// holder of the object drops its stored body; a node that never held the
 	// object no-ops. It is the reverse-direction mirror of the state's
@@ -753,20 +757,30 @@ func (d *DAG) VertexRange(from, to uint64, limit int) [][]byte {
 	return d.store.rawRange(from, to, limit)
 }
 
-// TrackObject registers a created object in the tracker, threading through its
-// declared parent reference (kind + bytes, read from the object body's owner
-// and parent_kind fields) so the tracker's child-count bookkeeping stays
-// current from the moment the object is created.
+// TrackObject registers a created object in the tracker, with its declared parent
+// reference and, for a replicated object, the hash of its content.
 // Called by the state layer when a new object is created during execution.
-func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) {
-	var h, p Hash
-	copy(h[:], id[:])
-	copy(p[:], parent[:])
-	d.tracker.trackObject(h, version, replication, fees, parentKind, p)
+func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent, contentHash [32]byte) {
+	d.tracker.update(id, func(t *tracked) {
+		t.version, t.replication, t.fees = version, replication, fees
+		t.parentKind, t.parent = parentKind, parent
+		t.contentHash = contentHash
+	})
 
 	if d.indexer != nil {
-		d.indexer.ApplyEdge(h, parentKind, p)
+		d.indexer.ApplyEdge(id, parentKind, parent)
 	}
+}
+
+// SetContentHash records the content a pod gave a replicated object. Called by the
+// state layer during execution. It does nothing during a call that only the holders
+// run: they alone would write it, and leave another state than every other node.
+func (d *DAG) SetContentHash(id, hash [32]byte) {
+	if d.entrusted {
+		return
+	}
+
+	d.tracker.setContentHash(id, hash)
 }
 
 // ControlsParent reports whether sender is authorized to attach a newly created
@@ -893,7 +907,7 @@ func (d *DAG) SeedGenesisLedger(is genesis.InitialState) {
 	// commit path itself, so this lock is what keeps the genesis seed from
 	// being the one unsynchronized writer.
 	d.commitMu.Lock()
-	d.TrackObject(is.CoinID, coin.Version(), coin.Replication(), coin.Fees(), coin.ParentKind(), parent)
+	d.TrackObject(is.CoinID, coin.Version(), coin.Replication(), coin.Fees(), coin.ParentKind(), parent, Hash{})
 	d.commitMu.Unlock()
 }
 

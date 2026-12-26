@@ -27,6 +27,13 @@ func stopOnFailure(operation string, err error) {
 	os.Exit(1)
 }
 
+// StopOnDamage ends the process because the storage gave back bytes nobody wrote. It
+// is the same case as a failing disk: what the node holds is no longer the state, and
+// whatever it computes from it would be its own.
+func StopOnDamage(err error) {
+	stopOnFailure("read of a damaged entry", err)
+}
+
 // stopOnBackgroundFailures makes Pebble report the writes it does on its own,
 // outside any call: it would otherwise retry them silently until every write
 // blocks.

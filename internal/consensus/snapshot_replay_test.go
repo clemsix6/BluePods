@@ -65,6 +65,7 @@ func newReplayNode(t *testing.T, snapshot []byte) *replayNode {
 	params := consensus.DefaultFeeParams()
 	dag.SetFeeSystem(st, &params, func([32]byte, int) []consensus.Hash { return nil })
 	st.SetOnObjectCreated(dag.TrackObject)
+	st.SetOnContentChanged(dag.SetContentHash)
 	st.SetStorageFees(params.StorageFee, params.IndexEntryFee, params.StorageRefundBPS, 1)
 	st.SetValidatorCount(validators.Len)
 	st.SetInstructionsPerGas(params.InstructionsPerGas)
@@ -87,9 +88,12 @@ func applySnapshot(t *testing.T, db *storage.Storage, st *state.State, validator
 		validators.SetRewardCoin(v.Pubkey, v.RewardCoin)
 	}
 
+	entries, err := nodesync.ExtractTrackerEntries(snapshot)
+	requireNoErr(t, err)
+
 	return []consensus.Option{
 		consensus.WithLastCommittedRound(snapshot.LastCommittedRound()),
-		consensus.WithImportData(nodesync.ExtractVertices(snapshot), nodesync.ExtractTrackerEntries(snapshot)),
+		consensus.WithImportData(nodesync.ExtractVertices(snapshot), entries),
 		consensus.WithIssuanceRate(snapshot.IssuanceRateMicro()),
 		consensus.WithSyncedRegimeState(nodesync.ExtractRegimeState(snapshot)),
 	}
@@ -125,7 +129,7 @@ func (n *replayNode) fund(id, owner [32]byte, balance uint64) {
 	builder.Finish(types.ObjectEnd(builder))
 
 	n.st.SetObject(builder.FinishedBytes())
-	n.dag.TrackObject(id, 1, 0, 0, 0, owner)
+	n.dag.TrackObject(id, 1, 0, 0, 0, owner, [32]byte{})
 	n.st.SetTotalSupply(balance)
 	n.st.AddCoins(balance)
 }

@@ -12,11 +12,10 @@ import (
 )
 
 // hashTrackerEntries writes the tracker entries sorted by object ID (id,
-// version, replication, fees, parent kind, parent, child count) and returns
-// the sum of their fees: the running total of locked storage deposits. The
-// parent kind, parent reference, and child count are hashed so a divergence
-// in the object parent hierarchy — not just in version, replication, or fees
-// — surfaces in the convergence fingerprint.
+// version, replication, fees, parent kind, parent, child count, then what only a
+// replicated object has) and returns the sum of their fees: the running total of
+// locked storage deposits. Every field of an entry is hashed, so that a divergence
+// in any of them surfaces in the convergence fingerprint.
 func hashTrackerEntries(h *blake3.Hasher, entries []consensus.ObjectTrackerEntry) uint64 {
 	sorted := make([]consensus.ObjectTrackerEntry, len(entries))
 	copy(sorted, entries)
@@ -40,6 +39,7 @@ func hashTrackerEntries(h *blake3.Hasher, entries []consensus.ObjectTrackerEntry
 		h.Write(e.Parent[:])
 		binary.BigEndian.PutUint32(buf[:4], e.ChildCount)
 		h.Write(buf[:4])
+		h.Write(e.ReplicatedFields())
 		deposits += e.Fees
 	}
 

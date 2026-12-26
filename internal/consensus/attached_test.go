@@ -51,7 +51,7 @@ func (f attachedFixture) rig(t *testing.T, holds bool) *commitRig {
 
 	for _, body := range [][]byte{f.body, f.otherBody} {
 		obj := types.GetRootAsObject(body, 0)
-		rig.dag.TrackObject(Hash(obj.IdBytes()), obj.Version(), obj.Replication(), 0, keyRootKind, f.owner)
+		rig.dag.TrackObject(Hash(obj.IdBytes()), obj.Version(), obj.Replication(), 0, keyRootKind, f.owner, trackedContentHash(body))
 		if holds {
 			rig.st.SetObject(body)
 		}
@@ -180,7 +180,7 @@ func TestAttachedObjects_StaleReferenceStaysAVersionConflict(t *testing.T) {
 	f := newAttachedFixture(owner)
 
 	for name, move := range map[string]func(*commitRig){
-		"moved on": func(rig *commitRig) { rig.dag.TrackObject(f.target, 2, 3, 0, keyRootKind, owner) },
+		"moved on": func(rig *commitRig) { rig.dag.TrackObject(f.target, 2, 3, 0, keyRootKind, owner, [32]byte{}) },
 		"deleted":  func(rig *commitRig) { rig.dag.tracker.deleteObject(f.target) },
 	} {
 		t.Run(name, func(t *testing.T) {

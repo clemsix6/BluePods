@@ -190,11 +190,16 @@ func (n *Node) requestAndApplySnapshot(peer *network.Peer) (*snapshotResult, err
 		return nil, fmt.Errorf("init state:\n%w", err)
 	}
 
+	trackerEntries, err := sync.ExtractTrackerEntries(snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("extract tracking entries:\n%w", err)
+	}
+
 	result := &snapshotResult{
 		lastCommittedRound: snapshot.LastCommittedRound(),
 		validators:         sync.ExtractValidators(snapshot),
 		vertices:           sync.ExtractVertices(snapshot),
-		trackerEntries:     sync.ExtractTrackerEntries(snapshot),
+		trackerEntries:     trackerEntries,
 		domainEntries:      sync.ExtractDomains(snapshot),
 		issuanceRateMicro:  snapshot.IssuanceRateMicro(),
 		regimeState:        sync.ExtractRegimeState(snapshot),

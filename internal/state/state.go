@@ -8,6 +8,7 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
+	"BluePods/internal/attest"
 	"BluePods/internal/events"
 	"BluePods/internal/genesis"
 	"BluePods/internal/logger"
@@ -18,16 +19,17 @@ import (
 
 // State manages objects and transaction execution.
 type State struct {
-	db              *storage.Ledger                                                                                      // db is the ledger the state is stored in, retained for protocol-counter persistence
-	objects         *objectStore                                                                                         // objects is the object storage
-	domains         *domainStore                                                                                         // domains stores domain name → ObjectID mappings
-	pods            *podvm.Pool                                                                                          // pods is the WASM runtime pool
-	systemPod       Hash                                                                                                 // systemPod is the one pod whose output may create a coin (zero = none may)
-	isHolder        func(objectID [32]byte, replication uint16) bool                                                     // isHolder checks if this node stores an object
-	onObjectCreated func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte) // onObjectCreated is called when a new object is created
-	signObject      func(id [32]byte, obj *types.Object)                                                                 // signObject eagerly attests a held object as it was persisted
-	parentValidator func(kind byte, parent [32]byte, sender [32]byte, tx *types.Transaction) bool                        // parentValidator asks consensus whether sender controls a created object's declared object-parent
-	epochSource     func() uint64                                                                                        // epochSource reports the epoch domain leases are measured against (nil = epoch 0)
+	db               *storage.Ledger                                                                                                   // db is the ledger the state is stored in, retained for protocol-counter persistence
+	objects          *objectStore                                                                                                      // objects is the object storage
+	domains          *domainStore                                                                                                      // domains stores domain name → ObjectID mappings
+	pods             *podvm.Pool                                                                                                       // pods is the WASM runtime pool
+	systemPod        Hash                                                                                                              // systemPod is the one pod whose output may create a coin (zero = none may)
+	isHolder         func(objectID [32]byte, replication uint16) bool                                                                  // isHolder checks if this node stores an object
+	onObjectCreated  func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent, contentHash [32]byte) // onObjectCreated is called when a new object is created
+	onContentChanged func(id, hash [32]byte)                                                                                           // onContentChanged is called when a pod changed a replicated object
+	signObject       func(id [32]byte, obj *types.Object)                                                                              // signObject eagerly attests a held object as it was persisted
+	parentValidator  func(kind byte, parent [32]byte, sender [32]byte, tx *types.Transaction) bool                                     // parentValidator asks consensus whether sender controls a created object's declared object-parent
+	epochSource      func() uint64                                                                                                     // epochSource reports the epoch domain leases are measured against (nil = epoch 0)
 
 	// Fee system: storage deposits and refunds.
 	storageFee       uint64     // storageFee is the per-object storage fee (0 = disabled)
@@ -159,9 +161,17 @@ func (s *State) SetIsHolder(fn func(objectID [32]byte, replication uint16) bool)
 // Used by the consensus tracker to register created objects, threading
 // through the object's declared parent (kind + bytes, read from the object
 // body's owner and parent_kind fields) so the tracker can maintain
-// parent/child-count bookkeeping from the moment the object is created.
-func (s *State) SetOnObjectCreated(fn func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent [32]byte)) {
+// parent/child-count bookkeeping from the moment the object is created. The content
+// hash is zero for a singleton, whose body every node holds.
+func (s *State) SetOnObjectCreated(fn func(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent, contentHash [32]byte)) {
 	s.onObjectCreated = fn
+}
+
+// SetOnContentChanged sets a callback that fires when a pod changed the content of a
+// replicated object, with the hash of the content it gave. It fires on every node that
+// runs the pod, whether or not it holds the object.
+func (s *State) SetOnContentChanged(fn func(id, hash [32]byte)) {
+	s.onContentChanged = fn
 }
 
 // SetObjectSigner sets a callback that fires when a held, replicated object is
@@ -476,11 +486,26 @@ func (s *State) applyUpdatedObjects(output *types.PodExecuteOutput, txHash [32]b
 		data := next.Encode()
 		s.objects.set(id, data)
 
+		if next.Replication > 0 && s.onContentChanged != nil {
+			s.onContentChanged(id, attest.ContentHash(next.Kind, next.Content))
+		}
+
 		events.ObjectUpdated(id, txHash, next.Version)
 
 		// There is no holder filter on updates, so eagerlySign guards it explicitly.
 		s.eagerlySign(id, data)
 	}
+}
+
+// createdContentHash returns the content hash every node tracks for an object a pod
+// created, whether or not it holds the body. A singleton has none: its body, which
+// every node holds, gives it.
+func createdContentHash(obj *types.Object) Hash {
+	if obj.Replication() == 0 {
+		return Hash{}
+	}
+
+	return attest.ContentHash(obj.Kind(), obj.ContentBytes())
 }
 
 // eagerlySign invokes the object-signer callback for a held, replicated object.
@@ -535,7 +560,7 @@ func (s *State) applyCreatedObjects(output *types.PodExecuteOutput, txHash [32]b
 
 		// Notify tracker (all validators track all objects regardless of holding)
 		if s.onObjectCreated != nil {
-			s.onObjectCreated(id, obj.Version(), obj.Replication(), fees, obj.ParentKind(), owner)
+			s.onObjectCreated(id, obj.Version(), obj.Replication(), fees, obj.ParentKind(), owner, createdContentHash(&obj))
 		}
 
 		// state.object.created and fees.deposit.locked describe the tracker-level

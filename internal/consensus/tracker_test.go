@@ -483,41 +483,7 @@ func TestForgetCommitted_WholeEpoch(t *testing.T) {
 	}
 }
 
-// TestGetParent_Legacy18ByteValueDecodesAsFrozenKeyRoot verifies a
-// pre-migration 18-byte tracker value (version+replication+fees only, no
-// parent/child-count fields) decodes as KeyRoot with a zero parent and never
-// panics.
-func TestGetParent_Legacy18ByteValueDecodesAsFrozenKeyRoot(t *testing.T) {
-	db := newTrackerTestStorage(t)
-	ot := newObjectTracker(db)
-
-	objID := Hash{0x09}
-
-	legacy := make([]byte, 18)
-	binary.LittleEndian.PutUint64(legacy[:8], 3)
-	binary.LittleEndian.PutUint16(legacy[8:10], 5)
-	binary.LittleEndian.PutUint64(legacy[10:18], 100)
-	if err := db.Set(ot.makeKey(objID), legacy); err != nil {
-		t.Fatalf("seed legacy value: %v", err)
-	}
-
-	kind, parent, ok := ot.getParent(objID)
-	if !ok {
-		t.Fatal("expected object to be tracked")
-	}
-	if kind != keyRootKind {
-		t.Fatalf("expected KeyRoot kind, got %d", kind)
-	}
-	if parent != (Hash{}) {
-		t.Fatalf("expected zero parent, got %x", parent)
-	}
-
-	if c := ot.childCount(objID); c != 0 {
-		t.Fatalf("expected zero child count for legacy value, got %d", c)
-	}
-}
-
-// TestTrackObject_RoundtripNewLayout verifies the 55-byte layout round-trips
+// TestTrackObject_RoundtripNewLayout verifies the tracker round-trips
 // an ObjectParent kind and parent through trackObject/getParent.
 func TestTrackObject_RoundtripNewLayout(t *testing.T) {
 	db := newTrackerTestStorage(t)
@@ -703,4 +669,12 @@ func (ot *objectTracker) checkAndUpdate(tx *types.Transaction) bool {
 	ot.advanceVersions(tx)
 
 	return true
+}
+
+// trackObject registers an object the way its creation does, without a content hash.
+func (ot *objectTracker) trackObject(objectID Hash, version uint64, replication uint16, fees uint64, parentKind byte, parent Hash) {
+	ot.update(objectID, func(t *tracked) {
+		t.version, t.replication, t.fees = version, replication, fees
+		t.parentKind, t.parent = parentKind, parent
+	})
 }

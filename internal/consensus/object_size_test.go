@@ -31,7 +31,7 @@ func TestObjectSize_LimitHoldsThroughThePod(t *testing.T) {
 		t.Fatalf("stored content is %d bytes, want %d", got, types.MaxObjectContent)
 	}
 
-	rig.st.SetOnObjectCreated(func([32]byte, uint64, uint16, uint64, byte, [32]byte) {
+	rig.st.SetOnObjectCreated(func([32]byte, uint64, uint16, uint64, byte, [32]byte, [32]byte) {
 		t.Error("a refused creation stored an object")
 	})
 	if v := rig.commit(t, rig.sign(create(over))); v.Success || v.Reason != FailRevert {

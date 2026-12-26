@@ -292,7 +292,7 @@ func TestObjectScanner_EndsWithTheDAG(t *testing.T) {
 
 	const objects = 50
 	for i := range objects {
-		dag.TrackObject(Hash{byte(i + 1)}, 1, 10, 0, 0, [32]byte{})
+		dag.TrackObject(Hash{byte(i + 1)}, 1, 10, 0, 0, [32]byte{}, [32]byte{})
 	}
 
 	looked := 0

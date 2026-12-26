@@ -38,9 +38,9 @@ func (r *commitRig) created(t *testing.T, spec rigTx) Hash {
 	t.Helper()
 
 	var id Hash
-	r.st.SetOnObjectCreated(func(oid [32]byte, v uint64, rep uint16, fees uint64, kind byte, parent [32]byte) {
+	r.st.SetOnObjectCreated(func(oid [32]byte, v uint64, rep uint16, fees uint64, kind byte, parent, contentHash [32]byte) {
 		id = oid
-		r.dag.TrackObject(oid, v, rep, fees, kind, parent)
+		r.dag.TrackObject(oid, v, rep, fees, kind, parent, contentHash)
 	})
 
 	if v := r.commit(t, r.sign(spec)); !v.Success {
@@ -360,9 +360,9 @@ func TestFakeMoney_DepositMatchesWhatWasPaid(t *testing.T) {
 	rig.st.SetValidatorCount(rig.dag.validators.Len)
 
 	var id Hash
-	rig.st.SetOnObjectCreated(func(oid [32]byte, v uint64, rep uint16, fees uint64, kind byte, parent [32]byte) {
+	rig.st.SetOnObjectCreated(func(oid [32]byte, v uint64, rep uint16, fees uint64, kind byte, parent, contentHash [32]byte) {
 		id = oid
-		rig.dag.TrackObject(oid, v, rep, fees, kind, parent)
+		rig.dag.TrackObject(oid, v, rep, fees, kind, parent, contentHash)
 	})
 	before := rig.balance(gas)
 	split := rig.dag.executeTx(types.GetRootAsAttestedTransaction(rig.sign(rigTx{key: key, fn: "create_object",
@@ -489,7 +489,7 @@ func TestFakeMoney_StakeReturnsOnlyToACoin(t *testing.T) {
 
 					obj := types.ObjectT{Id: target[:], Version: 1, Owner: owner[:], Replication: 3, Kind: kind, Content: types.CoinContent(7)}
 					body := obj.Encode()
-					rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner)
+					rig.dag.TrackObject(target, 1, 3, 0, keyRootKind, owner, [32]byte{})
 					if holds {
 						rig.st.SetObject(body)
 					}
