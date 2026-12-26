@@ -211,9 +211,7 @@ func (n *Node) performSync(peer *network.Peer, asValidator bool) error {
 	// The mark is written strictly after the gate, so the directory a REFUSED
 	// join leaves behind — the source's snapshot, already applied here — stays
 	// foreign and faces the gate again on the next start.
-	if err := consensus.MarkStateAdopted(n.storage); err != nil {
-		return fmt.Errorf("mark state adopted:\n%w", err)
-	}
+	n.dag.AdoptState()
 
 	logger.Info("sync complete", "round", n.dag.Round())
 	events.SyncCompleted(n.dag.Round())
