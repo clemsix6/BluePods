@@ -588,9 +588,10 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 - Before the descent, `RebuildLeaves` computes every leaf from the data beside it. That is what lets a directory marked as diverged start again: from here on it takes this path instead of refusing to run.
 - Kept: the record of the last signed round, the evidence of faults, the bodies of replicated objects whose version matches their leaf, the node's own object signatures for those versions. Dropped with the adoption, in the same write: `v:`, `r:`, `vc/`, `vq/` and the round indexes.
+- The vertices this node signed above the cut are not dropped: the same write moves them to `aside/round/`, and they come back through the ordinary checks. The node never signs those rounds again, so if the others are waiting for one of them and never received it, nobody else can give it and the network would stay stopped for good.
 - The last signed round is the highest of its own record, its own stored vertices, and its own entries in the applied list.
 
-- [ ] **Test:** two balances altered on disk and one spent: the node stops, and its next start repairs both and downloads nothing but their two groups. A validator that lost its directory never signs a round the applied list shows it signed. A replicated body at an old version is not kept.
+- [ ] **Test:** two balances altered on disk and one spent: the node stops, and its next start repairs both and downloads nothing but their two groups. A validator that lost its directory never signs a round the applied list shows it signed. A replicated body at an old version is not kept. A vertex this node signed above the cut and nobody else received is served to the peers that ask for its round once the node is back, and one signed on a false state is refused like any other.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A returning node repairs what differs and keeps what is its own`
 
@@ -607,7 +608,7 @@ func (n *Node) returnThroughCut() error                      // closes the DAG, 
 
 - A start that finds `m:syncing` over an adopted state takes this path, diverged or not. Any other start resumes as today: a whole network that restarts must not wait for a cut.
 - Deciding that a running node fell too far behind, the age past which a committee is no longer believed, and the file an operator gives belong to the design of the erasing of rounds. It calls `returnThroughCut`, and puts its age and its file in front of `returnJudge` and `joinJudge`.
-- When no answer satisfies its judge because more than a third of that stake is gone, a node that must return stops with reason `committee_too_old` and says that the operator must give a recent committee.
+- When no answer satisfies its judge because more than a third of that stake is gone, a node that must return stops with reason `committee_gone` and says that the operator must give a recent committee.
 
 - [ ] **Test:** each branch above, with the marks and the messages. `returnThroughCut` on a node that decides nothing any more brings it back with the state root of the others, in the same process, and a node killed right after the mark ends the same way. A cluster where every node restarts goes on without any cut.
 - [ ] **Run**, FAIL, implement, PASS.

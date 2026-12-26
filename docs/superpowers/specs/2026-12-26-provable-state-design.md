@@ -198,7 +198,7 @@ Their leaves are proven like the others; their bodies never travel in the state.
 
 A node away for longer than vertices are kept follows the same steps over its own directory. Its judge is **the last committee it knew**, read before the first write. It returns alone after an absence of **seven days at most**. Beyond, it stops, and its operator gives it a recent committee.
 
-It keeps three local things: **the highest round it has signed**, the bodies of replicated objects whose version still matches their leaf, and its own object signatures. Old vertices, applied flags, quarantine marks and round indexes are dropped with the adoption.
+It keeps four local things: **the highest round it has signed**, the vertices it signed above the cut, the bodies of replicated objects whose version still matches their leaf, and its own object signatures. The vertices matter if the network is waiting for one the others never received: the node never signs that round again, so nobody else could give it. The other vertices, applied flags, quarantine marks and round indexes are dropped with the adoption.
 
 The rule on signing once per round is the one of the three-round commit (its section 3.7), kept whole: a record of its own that reaches the disk before the vertex leaves the node, the node's own stored vertices, and those of its key that others send back. The proven list of applied vertices adds one more witness: the node never signs at or below its own highest entry there. This helps a validator that lost its disk, without covering it entirely.
 
