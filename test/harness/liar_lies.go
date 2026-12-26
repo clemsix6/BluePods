@@ -2,6 +2,8 @@ package harness
 
 import (
 	"crypto/ed25519"
+	"errors"
+	"sync/atomic"
 	"time"
 
 	"BluePods/internal/network"
@@ -123,6 +125,28 @@ func (l *Liar) TellTwoStories() [2]Forged {
 		l.t.Fatalf("the honest nodes completed no round in %v: nothing to tell two stories of", graftTimeout)
 		return [2]Forged{}
 	}
+}
+
+// GoMute makes the Liar take every request from now on and answer none, until it leaves. It
+// goes on signing its vertices, so nothing else tells it from an honest validator. The
+// returned function counts what node index asked it so far: a node picks whom it asks, and may
+// never turn to the Liar.
+func (l *Liar) GoMute(index int) (asked func() int64) {
+	l.t.Helper()
+
+	var taken atomic.Int64
+	asker := l.peer(index).PublicKey()
+
+	l.net.OnRequest(func(from *network.Peer, _ []byte) ([]byte, error) {
+		if asker.Equal(from.PublicKey()) {
+			taken.Add(1)
+		}
+		<-l.done
+
+		return nil, errors.New("a mute validator never answers")
+	})
+
+	return taken.Load
 }
 
 // peer returns the connection to node index, failing the test when there is none.

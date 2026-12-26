@@ -11,7 +11,7 @@ const (
 	// laggingIndex is the node cut from the others until it lags.
 	laggingIndex = 4
 
-	// lag is how many rounds the lagging node misses.
+	// lag is how many rounds the lagging node misses, unless a step says otherwise.
 	lag = 30
 )
 
@@ -28,7 +28,7 @@ func TestScenarioLaggingNode(t *testing.T) {
 	requireTrusted(t, c, liar)
 
 	lie(t, c, liar, "nobody_in_its_way", func(t *testing.T) {
-		missed := cutUntilItLags(t, c, liar)
+		missed := cutUntilItLags(t, c, liar, lag)
 		c.Heal()
 		requireCommitted(t, c, missed)
 		requireHonestProgress(t, c)
@@ -41,7 +41,7 @@ func TestScenarioLaggingNode(t *testing.T) {
 			size  = 2 << 20 // size is the filler of each
 		)
 
-		missed := cutUntilItLags(t, c, liar)
+		missed := cutUntilItLags(t, c, liar, lag)
 		c.Heal()
 
 		var parents, children [count]harness.Forged
@@ -62,40 +62,40 @@ func TestScenarioLaggingNode(t *testing.T) {
 		}
 	})
 
-	// A third of the peers it can ask take its requests and never answer. Whom it asks is
-	// up to chance, so it lags again until it has asked one of them while catching up. What
-	// it asks while cut off does not count: nobody else can answer it then.
-	lie(t, c, liar, "a_third_of_its_peers_never_answer", func(t *testing.T) {
-		const attempts = 8
+	// A validator that votes like the others, but answers no request: nothing tells the
+	// lagging node to ask another. Whom it asks first is up to chance, so it lags again, for
+	// just long enough to ask for a range, until it has asked the mute one.
+	lie(t, c, liar, "a_validator_never_answers_it", func(t *testing.T) {
+		const (
+			attempts = 24 // attempts leaves one chance in a thousand never to ask it
+			shortLag = 15 // shortLag is more rounds than a node fetches one vertex at a time
+		)
 
-		asked := c.AddMutePeers(laggingIndex, (lyingScenarioSize-1)/2)
+		asked := liar.GoMute(laggingIndex)
 
 		for range attempts {
-			missed := cutUntilItLags(t, c, liar)
-			before := asked()
+			missed := cutUntilItLags(t, c, liar, shortLag)
 			c.Heal()
 			requireCommitted(t, c, missed)
-			unanswered := asked() - before
-			requireHonestProgress(t, c)
 
-			if unanswered > 0 {
-				t.Logf("%d requests were left unanswered while it caught up", unanswered)
+			if asked() > 0 {
+				requireHonestProgress(t, c)
 				return
 			}
 		}
 
-		t.Fatalf("the lagging node asked no mute peer while catching up, in %d attempts", attempts)
+		t.Fatalf("the lagging node never asked the mute validator, in %d attempts", attempts)
 	})
 
 	requireZeroRollback(t, c)
 }
 
-// cutUntilItLags cuts the lagging node from every other for lag rounds, and returns the
+// cutUntilItLags cuts the lagging node from every other for that many rounds, and returns the
 // last round it missed. It is still cut then.
 //
 // The liar is cut from it too: were it to name a vertex that only the lagging node can
 // serve, the others would wait for that vertex and build nothing to lag behind.
-func cutUntilItLags(t *testing.T, c *harness.Cluster, liar *harness.Liar) uint64 {
+func cutUntilItLags(t *testing.T, c *harness.Cluster, liar *harness.Liar, rounds uint64) uint64 {
 	t.Helper()
 
 	var others []int
@@ -106,7 +106,7 @@ func cutUntilItLags(t *testing.T, c *harness.Cluster, liar *harness.Liar) uint64
 	}
 
 	c.Partition([]int{laggingIndex}, others)
-	missed := liar.Round() + lag
+	missed := liar.Round() + rounds
 	waitRound(t, liar, missed)
 
 	return missed

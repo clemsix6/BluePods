@@ -254,8 +254,8 @@ for one they resisted. So must the impostor prove that it is heard: a lie can si
 it, and the ones after it would then come from a validator nobody hears. An attack on
 the history itself compares what each node committed with `requireSameCommits`.
 
-`Cluster.AddMutePeers` connects to one node strangers that take every request and never
-answer. It counts what they were asked, since a node may never turn to them.
+`Liar.GoMute` leaves a node that asks for something without an answer. It counts what one
+node asked, since that node may never turn to the impostor.
 
 ### Invariants
 
@@ -289,8 +289,8 @@ what to do when the checker is right to fail.
 | `(*Liar) Send(v...)` / `SendTo(i, v...)` | Deliver forged vertices to every honest node, or to node `i` alone |
 | `(*Liar) Skip(rounds)` / `SkipAfterEach(rounds)` | Stay silent for the next rounds, once or after each vertex, and never sign them |
 | `(*Liar) TellTwoStories() [2]Forged` | Sign two vertices for the next round, each told to half of the honest nodes |
+| `(*Liar) GoMute(i) (asked func() int64)` | Answer no request any more, and count what node `i` asked |
 | `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
-| `(*Cluster) AddMutePeers(i, count) (asked func() int64)` | Connect to node `i` strangers that never answer, and count what they were asked |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |
