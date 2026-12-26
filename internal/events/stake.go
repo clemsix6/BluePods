@@ -26,7 +26,7 @@ func StakeUndelegated(validator, position [32]byte, amount uint64) {
 }
 
 // StakeReleased marks a deregistered validator's self-stake principal returned to
-// its reward coin as the epoch boundary removes it from the active set.
+// its reward coin, once the last epoch it held a seat in is paid.
 func StakeReleased(validator, coin [32]byte, amount uint64) {
 	emit(EvStakeReleased, hexAttr("validator", validator), hexAttr("coin", coin), slog.Uint64("amount", amount))
 }

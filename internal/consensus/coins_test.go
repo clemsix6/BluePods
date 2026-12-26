@@ -7,8 +7,8 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
-	"BluePods/internal/state"
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // mockCoinStore is an in-memory CoinStore for tests.
@@ -70,23 +70,21 @@ func (m *mockCoinStore) DeleteObject(id [32]byte) {
 	delete(m.objects, id)
 }
 
-// DelegationsFor implements DelegationEnumerator over the in-memory objects so
-// consensus unit tests can exercise the enumeration path without a *state.State.
-func (m *mockCoinStore) DelegationsFor(validator [32]byte) []state.DelegationEntry {
-	var entries []state.DelegationEntry
+// Delegations implements DelegationEnumerator over the in-memory objects so consensus
+// unit tests can exercise the enumeration path without a *state.State.
+func (m *mockCoinStore) Delegations() map[Hash][]validators.Delegation {
+	groups := make(map[Hash][]validators.Delegation)
 	for _, data := range m.objects {
 		obj := types.GetRootAsObject(data, 0)
-		gotValidator, amount, ok := decodeDelegationContent(obj.ContentBytes())
-		if !ok || gotValidator != validator {
+		validator, amount, ok := decodeDelegationContent(obj.ContentBytes())
+		if !ok {
 			continue
 		}
 
-		var delegator [32]byte
-		copy(delegator[:], obj.OwnerBytes())
-		entries = append(entries, state.DelegationEntry{Delegator: delegator, Amount: amount})
+		groups[validator] = append(groups[validator], validators.Delegation{Delegator: Hash(obj.OwnerBytes()), Amount: amount})
 	}
 
-	return entries
+	return groups
 }
 
 // buildTestCoinObject creates a serialized Coin object with given properties.

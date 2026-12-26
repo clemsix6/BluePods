@@ -165,7 +165,7 @@ func (d *DAG) StrictRegime() (start uint64, latched bool) {
 // diverge across nodes is membership via an uncommitted self-add, which is excluded
 // because committedMembers holds committed registrations only. The caller holds commitMu.
 func (d *DAG) freezeGenesisHolders() *ValidatorSet {
-	frozen := NewValidatorSet(nil)
+	var members []*ValidatorInfo
 
 	// Iterate members in ascending pubkey order so the frozen set's All() order — and
 	// therefore its encoded blob bytes — is identical on every node, not Go map order.
@@ -185,10 +185,10 @@ func (d *DAG) freezeGenesisHolders() *ValidatorSet {
 			continue
 		}
 
-		frozen.AddWithStake(v.Pubkey, v.QUICAddr, v.BLSPubkey, v.SelfStake, v.DelegatedTotal, v.Jailed)
+		members = append(members, v)
 	}
 
-	return frozen
+	return d.freezeHolders(members)
 }
 
 // restoreCommittedMembers rebuilds the committed member set at boot so a node

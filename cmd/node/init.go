@@ -98,6 +98,9 @@ func (n *Node) initConsensus() error {
 		n.state,
 		opts...,
 	)
+	if err := n.dag.LoadError(); err != nil {
+		return fmt.Errorf("load consensus state:\n%w", err)
+	}
 	go n.processCommitted()
 
 	// Wire missing-ancestor recovery (bootstrap construction site). Every construction

@@ -2,11 +2,13 @@ package state
 
 import (
 	"encoding/binary"
+	"reflect"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // buildPositionObject builds a serialized delegation-position object: owner is
@@ -56,58 +58,42 @@ func buildPlainCoin(id, owner [32]byte, balance uint64) []byte {
 	return b.FinishedBytes()
 }
 
-// TestDelegationsFor returns only the positions targeting the queried validator.
-func TestDelegationsFor(t *testing.T) {
-	db := newTestStorage(t)
-	s := New(db, nil)
+// TestDelegations checks every position is listed under the validator it targets, in
+// key order, and nothing else is.
+func TestDelegations(t *testing.T) {
+	s := New(newTestStorage(t), nil)
+	first, second := validators.Hash{0xAA}, validators.Hash{0xBB}
 
-	v := [32]byte{0xAA}
-	otherVal := [32]byte{0xBB}
-	d1 := [32]byte{0x01}
-	d2 := [32]byte{0x02}
-	d3 := [32]byte{0x03}
+	s.SetObject(buildPositionObject([32]byte{0x12}, [32]byte{0x03}, first, 300))
+	s.SetObject(buildPositionObject([32]byte{0x10}, [32]byte{0x01}, first, 100))
+	s.SetObject(buildPositionObject([32]byte{0x11}, [32]byte{0x01}, second, 500))
+	s.SetObject(buildPlainCoin([32]byte{0x13}, [32]byte{0x01}, 9999))
 
-	// Two positions targeting v, one targeting another validator, plus a coin.
-	s.SetObject(buildPositionObject([32]byte{0x10}, d1, v, 100))
-	s.SetObject(buildPositionObject([32]byte{0x11}, d2, v, 300))
-	s.SetObject(buildPositionObject([32]byte{0x12}, d3, otherVal, 500))
-	s.SetObject(buildPlainCoin([32]byte{0x13}, d1, 9999))
-
-	entries := s.DelegationsFor(v)
-	if len(entries) != 2 {
-		t.Fatalf("DelegationsFor(v) returned %d entries, want 2", len(entries))
+	want := map[validators.Hash][]validators.Delegation{
+		first:  {{Delegator: validators.Hash{0x01}, Amount: 100}, {Delegator: validators.Hash{0x03}, Amount: 300}},
+		second: {{Delegator: validators.Hash{0x01}, Amount: 500}},
 	}
-
-	byOwner := map[[32]byte]uint64{}
-	for _, e := range entries {
-		byOwner[e.Delegator] = e.Amount
-	}
-	if byOwner[d1] != 100 || byOwner[d2] != 300 {
-		t.Fatalf("amounts = %v, want {d1:100, d2:300}", byOwner)
-	}
-	if _, ok := byOwner[d3]; ok {
-		t.Fatal("position targeting another validator must be excluded")
+	if got := s.Delegations(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("delegations = %v, want %v", got, want)
 	}
 }
 
-// TestDelegationsFor_Empty returns nil when no positions target the validator.
-func TestDelegationsFor_Empty(t *testing.T) {
-	db := newTestStorage(t)
-	s := New(db, nil)
-
+// TestDelegations_Empty checks a store without a position lists none.
+func TestDelegations_Empty(t *testing.T) {
+	s := New(newTestStorage(t), nil)
 	s.SetObject(buildPlainCoin([32]byte{0x20}, [32]byte{0x01}, 100))
 
-	if entries := s.DelegationsFor([32]byte{0xAA}); len(entries) != 0 {
-		t.Fatalf("DelegationsFor on no-positions store = %d, want 0", len(entries))
+	if got := s.Delegations(); len(got) != 0 {
+		t.Fatalf("delegations = %v, want none", got)
 	}
 }
 
-// TestDelegationsForWhateverTheObjectID stores positions whose IDs begin like
+// TestDelegations_WhateverTheObjectID stores positions whose IDs begin like
 // the storage keys of other data. An ID is a hash its creator can pick by
 // retrying, and a position left out would lose its share of the rewards.
-func TestDelegationsForWhateverTheObjectID(t *testing.T) {
+func TestDelegations_WhateverTheObjectID(t *testing.T) {
 	s := New(newTestStorage(t), nil)
-	validator := [32]byte{0xAA}
+	validator := validators.Hash{0xAA}
 
 	prefixes := []string{"v:", "r:", "m:", "t:", "d:", "c:", "o:", "vc/", "vq/", "fault/", "objsig:"}
 	for i, prefix := range prefixes {
@@ -116,7 +102,7 @@ func TestDelegationsForWhateverTheObjectID(t *testing.T) {
 		s.SetObject(buildPositionObject(id, [32]byte{byte(i + 1)}, validator, 10))
 	}
 
-	if entries := s.DelegationsFor(validator); len(entries) != len(prefixes) {
-		t.Errorf("found %d positions, want %d", len(entries), len(prefixes))
+	if positions := s.Delegations()[validator]; len(positions) != len(prefixes) {
+		t.Errorf("found %d positions, want %d", len(positions), len(prefixes))
 	}
 }
