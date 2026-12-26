@@ -47,7 +47,7 @@ func (t *SMT) Prove(key []byte) Proof {
 func provePath(root *node, keyHash [32]byte) ([][32]byte, []byte) {
 	var siblings [][32]byte // collected shallowest first, reversed to deepest first below
 	n, depth := root, 0
-	for n != nil && !n.isLeaf {
+	for n != nil && !n.isLeaf() {
 		if bit(keyHash, depth) == 0 {
 			siblings = append(siblings, nodeHash(n.right, depth+1))
 			n = n.left
@@ -64,10 +64,10 @@ func provePath(root *node, keyHash [32]byte) ([][32]byte, []byte) {
 // pathLeaf returns the other-leaf occupant bytes when the walk ended on a different
 // compressed leaf, and nil for an inclusion or an empty-subtree absence.
 func pathLeaf(n *node, keyHash [32]byte) []byte {
-	if n == nil || n.keyHash == keyHash {
+	if n == nil || n.entry.keyHash == keyHash {
 		return nil
 	}
-	return otherLeaf(n.keyHash, n.valueHash)
+	return otherLeaf(n.entry.keyHash, n.entry.valueHash)
 }
 
 // reverseHashes reverses siblings in place, turning the shallowest-first order the walk

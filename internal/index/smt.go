@@ -40,12 +40,13 @@ func computeDefaultHashes() [treeDepth + 1][32]byte {
 	return d
 }
 
-// entry is a single key/value pair, keyed by its position. It is the unit of the
-// entries map, which backs Get and feeds the differential oracle.
+// entry is a single key/value pair, keyed by its position. It never changes: writing a
+// key again puts another entry in its place.
 type entry struct {
-	keyHash   [32]byte // keyHash is blake3(key), the 256-bit position of the entry
-	valueHash [32]byte // valueHash is blake3(value), folded into the leaf hash
-	value     []byte   // value is the raw stored bytes, returned verbatim by Get
+	keyHash   [32]byte  // keyHash is blake3(key), the 256-bit position of the entry
+	valueHash [32]byte  // valueHash is folded into the leaf hash: blake3(value), except in a children subtree
+	value     []byte    // value is the raw stored bytes, returned verbatim by Get
+	children  *childSet // children is the set whose root is value, in the children top tree only
 }
 
 // SMT is an in-memory sparse Merkle tree over blake3 key positions with JMT-style path
@@ -54,48 +55,45 @@ type entry struct {
 // node's subtree hash, so a mutation dirties only its root-to-leaf path and Root rehashes
 // just those nodes. The result is bit-identical to the from-scratch functional recompute
 // in smt_oracle.go, which the differential test checks after every mutation. The tree is
-// derived state, rebuilt by the caller, and is not safe for concurrent use.
+// derived state, rebuilt by the caller, and has one writer at a time.
+//
+// A copy of the struct taken right after Root is a version: later writes to the original
+// leave it as it is, and any number of goroutines may read it. Without that call to Root,
+// reading a copy would hash nodes it shares with the original, and race with it. The zero
+// value is the empty tree.
 type SMT struct {
-	// entries maps a key position to its stored entry. It backs Get and the
-	// differential oracle; the materialized tree carries only the hashes.
-	entries map[[32]byte]entry
-
-	// root is the materialized tree's node at depth 0, nil for an empty tree.
-	root *node
+	root *node // root is the materialized tree's node at depth 0, nil for an empty tree
 }
 
 // New returns an empty SMT whose root is defaultHashes[0].
 func New() *SMT {
-	return &SMT{entries: make(map[[32]byte]entry)}
+	return &SMT{}
 }
 
 // Insert adds or overwrites the entry for key with value.
 func (t *SMT) Insert(key, value []byte) {
-	kh := blake3.Sum256(key)
-	vh := blake3.Sum256(value)
-	t.entries[kh] = entry{
-		keyHash:   kh,
-		valueHash: vh,
+	t.insert(&entry{
+		keyHash:   blake3.Sum256(key),
+		valueHash: blake3.Sum256(value),
 		value:     append([]byte(nil), value...),
-	}
-	t.root = insertNode(t.root, 0, kh, vh)
+	})
+}
+
+// insert puts e at its position, in place of any entry already there.
+func (t *SMT) insert(e *entry) {
+	t.root = insertNode(t.root, 0, newLeaf(e))
 }
 
 // Delete removes the entry for key; deleting an absent key is a no-op, leaving the
 // materialized tree and its cached hashes untouched.
 func (t *SMT) Delete(key []byte) {
-	kh := blake3.Sum256(key)
-	if _, ok := t.entries[kh]; !ok {
-		return
-	}
-	delete(t.entries, kh)
-	t.root = deleteNode(t.root, 0, kh)
+	t.root = deleteNode(t.root, 0, blake3.Sum256(key))
 }
 
 // Get returns a copy of the value stored for key and whether it is present.
 func (t *SMT) Get(key []byte) ([]byte, bool) {
-	e, ok := t.entries[blake3.Sum256(key)]
-	if !ok {
+	e := findEntry(t.root, blake3.Sum256(key))
+	if e == nil {
 		return nil, false
 	}
 	return append([]byte(nil), e.value...), true

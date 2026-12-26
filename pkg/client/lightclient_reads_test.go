@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -77,8 +78,8 @@ func TestLightClient_WaitForFrontierReturnsOnTheCoveringBundle(t *testing.T) {
 }
 
 // TestLightClient_UnanchoredAnswerIsRetriedNotTrusted verifies the spec §5
-// live unproven read is reported as such: between a tree mutation and the
-// commit that records it, no bundle for that root can exist, and the answer
+// live unproven read is reported as such: on a node that has rebuilt its trees
+// and recorded no round since, no bundle for that root can exist, and the answer
 // must come back as unverifiable rather than as an answer.
 func TestLightClient_UnanchoredAnswerIsRetriedNotTrusted(t *testing.T) {
 	committee := newCommittee(t, 4, 100)
@@ -86,12 +87,11 @@ func TestLightClient_UnanchoredAnswerIsRetriedNotTrusted(t *testing.T) {
 
 	lc := &LightClient{src: f, checkpoint: f.checkpointOf(committee)}
 
-	// A mutation with no SetFrontier behind it: the trees are now ahead of
-	// every committed round.
-	f.mgr.ApplyDomain("late.config", [32]byte{0x22}, f.owner, 100)
+	// A rebuild with no SetFrontier behind it: the trees match no committed round.
+	f.mgr.BuildFromState(nil, []index.DomainLeaf{{Name: "late.config", ObjectID: [32]byte{0x22}, Owner: f.owner, ExpiryEpoch: 100}}, nil)
 
-	if _, _, err := lc.ResolveDomain("late.config"); err == nil {
-		t.Fatal("an answer taken against uncommitted tree state was accepted")
+	if _, _, err := lc.ResolveDomain("late.config"); !errors.Is(err, ErrUnanchored) {
+		t.Fatalf("an answer that matches no committed round gave %v, want ErrUnanchored", err)
 	}
 }
 

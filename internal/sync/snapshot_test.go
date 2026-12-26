@@ -1107,7 +1107,7 @@ func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
 		db, cleanup := createTestStorage(t)
 
 		valid := objectEntry{id: bytes.Repeat([]byte{0x02}, 32), data: []byte{0x01}}
-		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil, nil)
+		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, 0, 0, 0, nil, nil)
 
 		if _, err := ApplySnapshot(db, data); err == nil {
 			t.Errorf("ApplySnapshot accepted an object with ID %q", id)
@@ -1155,12 +1155,12 @@ func TestSnapshot_CommittedTxsRoundtrip(t *testing.T) {
 func TestSnapshot_CommittedTxsAreCovered(t *testing.T) {
 	hashes := bytes.Repeat([]byte{0xAB}, 64)
 
-	altered := buildSnapshot(9, nil, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes)
+	altered := buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes)
 	types.GetRootAsSnapshot(altered, 0).CommittedTxsBytes()[40] ^= 1
 
 	for name, data := range map[string][]byte{
 		"altered":     altered,
-		"cut in half": buildSnapshot(9, nil, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes[:48]),
+		"cut in half": buildSnapshot(9, nil, nil, nil, nil, nil, 0, 0, 0, nil, hashes[:48]),
 	} {
 		db, cleanup := createTestStorage(t)
 

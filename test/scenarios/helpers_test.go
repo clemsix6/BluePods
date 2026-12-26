@@ -288,56 +288,18 @@ func waitProgress(ctx context.Context, t *testing.T, progress *atomic.Int64, min
 	}
 }
 
-// requireZeroRollback re-derives the harness's own zero-rollback invariant
-// directly from every node's journal (dead or alive, across every
-// process-run segment), independent of CheckInvariants' teardown chain.
-// Zero rollback is the property this adversarial corpus exists to stress, so
-// every scenario that kills, restarts, or partitions a node re-proves it
-// here, in-scenario, regardless of that chain's outcome.
+// requireZeroRollback proves, at this point of the scenario, that no two nodes
+// (dead or alive, across every process-run segment) ever decided one round
+// differently. Zero rollback is the property this adversarial corpus exists to
+// stress, so every scenario that kills, restarts, or partitions a node proves it
+// here as well as at teardown.
 func requireZeroRollback(t *testing.T, c *harness.Cluster) {
 	t.Helper()
 
-	anchorsByRound := make(map[uint64]string)
+	c.CheckRollback(t)
 
-	for _, n := range c.Nodes() {
-		if n == nil {
-			continue
-		}
-		requireNodeZeroRollback(t, n, anchorsByRound)
-	}
-}
-
-// requireNodeZeroRollback walks one node's consensus.anchor.committed
-// events: within each process-run segment, rounds must strictly increase (a
-// crash may legitimately re-decide the last pre-crash round after restart,
-// but must decide it IDENTICALLY); across every node and segment, a round
-// committed twice must carry the same anchor hash in anchorsByRound.
-func requireNodeZeroRollback(t *testing.T, n *harness.Node, anchorsByRound map[uint64]string) {
-	t.Helper()
-
-	lastRoundBySeg := make(map[int]uint64)
-	haveLastBySeg := make(map[int]bool)
-
-	for _, e := range n.Journal().Events("consensus.anchor.committed") {
-		round, ok := e.Attrs["round"].(float64)
-		if !ok {
-			t.Fatalf("node %d: anchor.committed without a numeric round: %v", n.Index, e.Attrs)
-		}
-		r := uint64(round)
-		anchor, _ := e.Attrs["anchor"].(string)
-
-		if haveLastBySeg[e.Seg] && r <= lastRoundBySeg[e.Seg] {
-			t.Fatalf("ZERO ROLLBACK VIOLATION: node %d segment %d: anchor round %d did not strictly increase past %d",
-				n.Index, e.Seg, r, lastRoundBySeg[e.Seg])
-		}
-		lastRoundBySeg[e.Seg] = r
-		haveLastBySeg[e.Seg] = true
-
-		if existing, ok := anchorsByRound[r]; ok && existing != anchor {
-			t.Fatalf("ZERO ROLLBACK VIOLATION: round %d committed with two different anchors, %s and %s (contradiction observed on node %d)",
-				r, existing, anchor, n.Index)
-		}
-		anchorsByRound[r] = anchor
+	if t.Failed() {
+		t.FailNow()
 	}
 }
 
