@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"BluePods/internal/events"
+	"BluePods/internal/types"
 )
 
 // captureEvents swaps the default slog logger for a JSON handler writing into a
@@ -158,7 +159,8 @@ func TestApplyUpdatedObjects_EmitsObjectUpdated(t *testing.T) {
 	txHash := Hash{0xDD}
 	output := buildPodOutputWithUpdated(objID, 3, []byte("new content"))
 
-	s.applyUpdatedObjects(output, txHash)
+	input := types.GetRootAsObject(buildTestObject(objID, 3, []byte("old content")), 0)
+	s.applyUpdatedObjects(output, txHash, []*types.Object{input})
 
 	recs := eventsNamed(t, buf, events.EvObjectUpdated)
 	if len(recs) != 1 {

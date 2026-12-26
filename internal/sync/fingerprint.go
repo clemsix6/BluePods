@@ -63,7 +63,7 @@ func ComputeFingerprint(dag *consensus.DAG, st *state.State) Fingerprint {
 		TotalBonded:  totalBonded,
 		Deposits:     deposits,
 		FeesInFlight: cut.EpochFees,
-		CoinsHeld:    sumCoinBalances(singletons),
+		CoinsHeld:    countCoins(cut.DBSnapshot),
 		Objects:      objects,
 	}
 }

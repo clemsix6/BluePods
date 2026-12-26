@@ -2,19 +2,17 @@ package sync
 
 import (
 	"bytes"
-	"encoding/binary"
+	"math"
 	"sort"
 
 	"github.com/zeebo/blake3"
 
 	"BluePods/internal/consensus"
+	"BluePods/internal/logger"
 	"BluePods/internal/state"
 	"BluePods/internal/storage"
 	"BluePods/internal/types"
 )
-
-// coinContentSize is the content length of a coin: one little-endian balance.
-const coinContentSize = 8
 
 // singletonEntry holds a singleton (replication == 0) object's ID and full
 // serialized bytes, collected for fingerprint hashing.
@@ -84,17 +82,14 @@ func describeStored(entry consensus.ObjectTrackerEntry, data []byte) StoredObjec
 	}
 }
 
-// sumCoinBalances adds up the balances stored in coin objects. A coin is
-// recognized by its content being exactly one balance, the only shape the
-// system pod gives a singleton of that size.
-func sumCoinBalances(singletons []singletonEntry) uint64 {
-	var total uint64
-
-	for _, s := range singletons {
-		content := types.GetRootAsObject(s.data, 0).ContentBytes()
-		if len(content) == coinContentSize {
-			total += binary.LittleEndian.Uint64(content)
-		}
+// countCoins adds up the balances of the coins stored at the cut. A balance that
+// cannot be read counts for more than any supply, so the check that compares this sum
+// fails instead of missing a coin.
+func countCoins(snap *storage.Snapshot) uint64 {
+	total, err := state.CountCoins(snap)
+	if err != nil {
+		logger.Error("fingerprint: count coins", "error", err)
+		return math.MaxUint64
 	}
 
 	return total

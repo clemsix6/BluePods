@@ -1,8 +1,9 @@
 package sync
 
 import (
-	"encoding/binary"
 	"testing"
+
+	"BluePods/internal/types"
 )
 
 // TestComputeFingerprint_ReportsStoredObjects verifies the fingerprint describes
@@ -44,20 +45,32 @@ func TestComputeFingerprint_ReportsStoredObjects(t *testing.T) {
 	}
 }
 
-// TestComputeFingerprint_SumsStoredCoins verifies CoinsHeld adds up what coin
-// bodies really hold, ignoring singletons that are not coins.
+// buildTestCoin serializes a coin holding balance.
+func buildTestCoin(id [32]byte, balance uint64) []byte {
+	coin := types.ObjectT{
+		Id:      id[:],
+		Owner:   make([]byte, 32),
+		Content: types.CoinContent(balance),
+		Kind:    types.ObjectKindCoin,
+	}
+
+	return coin.Encode()
+}
+
+// TestComputeFingerprint_SumsStoredCoins verifies CoinsHeld adds up what the coins
+// really hold, ignoring an object that only has the size of one.
 func TestComputeFingerprint_SumsStoredCoins(t *testing.T) {
 	dag, st := newFingerprintTestPair(t)
 
 	for i, balance := range []uint64{700, 41} {
 		id := [32]byte{byte(i + 1)}
 		dag.TrackObject(id, 1, 0, 0, 0, [32]byte{})
-		st.SetObject(buildTestObjectWithReplication(id, 1, binary.LittleEndian.AppendUint64(nil, balance), 0))
+		st.SetObject(buildTestCoin(id, balance))
 	}
 
-	other := [32]byte{0x09}
-	dag.TrackObject(other, 1, 0, 0, 0, [32]byte{})
-	st.SetObject(buildTestObjectWithReplication(other, 1, []byte("not a coin"), 0))
+	lookalike := [32]byte{0x09}
+	dag.TrackObject(lookalike, 1, 0, 0, 0, [32]byte{})
+	st.SetObject(buildTestObjectWithReplication(lookalike, 1, []byte("lookcoin"), 0))
 
 	if got := ComputeFingerprint(dag, st).CoinsHeld; got != 741 {
 		t.Fatalf("CoinsHeld = %d, want 741", got)

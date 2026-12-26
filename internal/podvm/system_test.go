@@ -1041,6 +1041,7 @@ func buildCoinObjectWithOwner(builder *flatbuffers.Builder, balance uint64, owne
 	types.ObjectAddVersion(builder, 1)
 	types.ObjectAddOwner(builder, objOwner)
 	types.ObjectAddContent(builder, objContent)
+	types.ObjectAddKind(builder, types.ObjectKindCoin)
 
 	return types.ObjectEnd(builder)
 }
