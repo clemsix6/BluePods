@@ -187,6 +187,7 @@ func requireCommitted(t *testing.T, c *harness.Cluster, round uint64) time.Durat
 	for _, n := range c.Alive() {
 		for committedRound(n) < round {
 			if time.Since(start) > lyingBudget {
+				c.Dump(t)
 				t.Fatalf("node %d committed up to round %d in %v, want %d", n.Index, committedRound(n), lyingBudget, round)
 			}
 			time.Sleep(eventPollInterval)
