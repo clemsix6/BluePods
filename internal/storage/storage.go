@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 )
 
 const (
@@ -30,7 +31,14 @@ type Storage struct {
 // New creates a new Storage instance at the given path.
 // It starts a background goroutine that syncs the WAL periodically.
 func New(path string) (*Storage, error) {
+	return open(path, vfs.Default)
+}
+
+// open creates a Storage over the given filesystem, so tests can run it on one
+// that simulates a power loss.
+func open(path string, fs vfs.FS) (*Storage, error) {
 	opts := &pebble.Options{
+		FS:                          fs,
 		Cache:                       pebble.NewCache(32 << 20), // 32 MB cache
 		MemTableSize:                16 << 20,                  // 16 MB memtable
 		MemTableStopWritesThreshold: 2,
@@ -84,7 +92,21 @@ func (s *Storage) Delete(key []byte) error {
 
 // SetBatch atomically stores multiple key-value pairs.
 // Either all pairs are written or none.
+// The write is buffered and synced periodically by the background goroutine.
 func (s *Storage) SetBatch(pairs []KeyValue) error {
+	return s.writeBatch(pairs, pebble.NoSync)
+}
+
+// SetBatchSync atomically stores multiple key-value pairs and returns only once
+// they are on disk, along with every write issued before them. It costs a disk
+// sync, so it is reserved for what must survive a crash before the node acts on
+// it, such as a signed message about to be broadcast.
+func (s *Storage) SetBatchSync(pairs []KeyValue) error {
+	return s.writeBatch(pairs, pebble.Sync)
+}
+
+// writeBatch commits pairs as one atomic batch under the given durability.
+func (s *Storage) writeBatch(pairs []KeyValue, opts *pebble.WriteOptions) error {
 	batch := s.db.NewBatch()
 	defer batch.Close()
 
@@ -94,7 +116,7 @@ func (s *Storage) SetBatch(pairs []KeyValue) error {
 		}
 	}
 
-	return batch.Commit(pebble.NoSync)
+	return batch.Commit(opts)
 }
 
 // Iterate calls fn for each key-value pair in the database.

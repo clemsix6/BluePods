@@ -343,3 +343,24 @@ func BenchmarkBurstWrite(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSetBatchSync measures what a durable write costs its caller: the pair
+// a producer persists before broadcasting, waiting for the disk each time.
+func BenchmarkSetBatchSync(b *testing.B) {
+	s, cleanup := benchStorage(b)
+	defer cleanup()
+
+	vertex := makeValue(4096)
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		pairs := []KeyValue{
+			{Key: makeKey(i), Value: vertex},
+			{Key: []byte("last"), Value: makeKey(i)},
+		}
+		if err := s.SetBatchSync(pairs); err != nil {
+			b.Fatalf("SetBatchSync failed: %v", err)
+		}
+	}
+}
