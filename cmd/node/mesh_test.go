@@ -48,11 +48,11 @@ func TestValidatorsAreServedFirst(t *testing.T) {
 	key := validator.cfg.PrivateKey.Public().(ed25519.PublicKey)
 
 	node := newFetchTestNode(t)
-	err := node.initConsensusForListener(&snapshotResult{
+	err := node.initSyncedConsensus(&snapshotResult{
 		validators: []*consensus.ValidatorInfo{{Pubkey: consensus.Hash(key), SelfStake: 1}},
 	})
 	if err != nil {
-		t.Fatalf("listener init: %v", err)
+		t.Fatalf("start consensus: %v", err)
 	}
 	t.Cleanup(func() { node.dag.Close() })
 	if err := node.network.Start(); err != nil {

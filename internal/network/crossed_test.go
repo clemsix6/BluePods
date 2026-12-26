@@ -251,7 +251,7 @@ func TestReplacedConnection_EndsBeforeTheNewOneIsRecorded(t *testing.T) {
 	conn := dialUnrecorded(t, a, b, first)
 	time.Sleep(settleTime)
 
-	if _, err := a.setupPeer(conn, b.Addr(), true); err != nil {
+	if _, err := a.admitPeer(conn, b.PublicKey(), b.Addr(), true); err != nil {
 		t.Fatalf("record the second connection: %v", err)
 	}
 	time.Sleep(settleTime)

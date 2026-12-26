@@ -172,15 +172,18 @@ func placeFor(ip string, held []guestPlace, total int) (taken int, err error) {
 // dropPeer closes every connection with a peer and forgets it at once, so that its place is
 // free on return.
 func (n *Node) dropPeer(p *Peer) {
+	keyHex := hex.EncodeToString(p.publicKey)
+
 	n.peersMu.RLock()
-	links := slices.Clone(n.peers[hex.EncodeToString(p.publicKey)])
+	links := slices.Clone(n.peers[keyHex])
 	n.peersMu.RUnlock()
 
 	for _, link := range links {
-		// Forgotten before it is closed: the end of the connection is noticed by the
-		// goroutine that reads it, which would then do it in its own time.
-		link.handleDisconnect()
+		link.closed.Store(true)
 		link.conn.CloseWithError(refusedCode, "place given to another guest")
+
+		// The goroutine that reads the connection would forget it too, in its own time.
+		n.forgetLink(keyHex, link)
 	}
 }
 

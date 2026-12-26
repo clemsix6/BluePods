@@ -449,10 +449,14 @@ func (n *Node) setupPeer(conn *quic.Conn, pubKey ed25519.PublicKey, addr string,
 func (n *Node) handlePeerDisconnect(p *Peer) {
 	keyHex := hex.EncodeToString(p.publicKey)
 
-	if n.removeReplacedLink(keyHex, p) {
-		return
+	if !n.removeReplacedLink(keyHex, p) {
+		n.forgetLink(keyHex, p)
 	}
+}
 
+// forgetLink removes a connection from those with its peer. When it was the last one, the
+// peer is gone: this is told, and the peer looked for if it has to be.
+func (n *Node) forgetLink(keyHex string, p *Peer) {
 	gone, peerCount := n.removeLink(keyHex, p)
 	if !gone {
 		return

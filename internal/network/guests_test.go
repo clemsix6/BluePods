@@ -243,7 +243,8 @@ func heldBytes(n *Node) int {
 }
 
 // sendUnfinished sends the start of a message larger than what follows. A write the other
-// side gave up reading fails, which is one of the outcomes under test.
+// side gave up reading fails, and a guest is disconnected when it leaves gossip unfinished:
+// both are among the outcomes under test.
 func sendUnfinished(t *testing.T, peer *Peer, kind string, size int) {
 	t.Helper()
 
@@ -253,6 +254,9 @@ func sendUnfinished(t *testing.T, peer *Peer, kind string, size int) {
 	start := announce(maxMessageSize, make([]byte, size))
 	if kind == "gossip" {
 		stream, err := peer.conn.OpenUniStreamSync(ctx)
+		if peer.conn.Context().Err() != nil {
+			return
+		}
 		if err != nil {
 			t.Fatalf("open stream: %v", err)
 		}
