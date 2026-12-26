@@ -1,0 +1,152 @@
+/* What every page shares. A component carries the rest of its style itself. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: var(--text-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd {
+  margin: 0;
+  font: inherit;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+svg {
+  display: block;
+  flex: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue-text);
+  outline-offset: 2px;
+}
+
+/* Text styles */
+
+.title {
+  font: var(--text-title);
+  letter-spacing: var(--tight);
+  overflow-wrap: anywhere;
+}
+
+.lead {
+  margin-top: 6px;
+  color: var(--soft);
+  font: var(--text-lead);
+}
+
+.soft {
+  color: var(--soft);
+}
+
+/* Digits of equal width, so that a figure that changes does not push its neighbours. */
+.digits {
+  font-variant-numeric: tabular-nums;
+}
+
+.link {
+  color: var(--blue-text);
+  font-weight: 500;
+}
+
+.link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 22px;
+  border-radius: var(--radius-pill);
+  background: var(--blue);
+  color: var(--on-blue);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Heard by a screen reader, never seen. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The page. Widths are those of the frame, not of the window, so that a page fits wherever it is mounted. */
+
+.app {
+  container: app / inline-size;
+}
+
+.page {
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 0 var(--page-side) 56px;
+}
+
+.page-head {
+  padding: 24px 0 32px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap);
+}
+
+@container app (max-width: 900px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container app (max-width: 720px) {
+  .page {
+    padding-right: var(--page-side-phone);
+    padding-left: var(--page-side-phone);
+  }
+
+  .title {
+    font: var(--text-title-phone);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
