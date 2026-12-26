@@ -1,8 +1,6 @@
 package consensus
 
 import (
-	"bytes"
-	"encoding/binary"
 	"reflect"
 	"testing"
 
@@ -204,9 +202,4 @@ func (r *commitRig) commitCreation(t *testing.T, spec rigTx) Hash {
 	}
 
 	return created
-}
-
-// createArgs encodes the system pod's create_object arguments.
-func createArgs(owner Hash, replication uint16, content string) []byte {
-	return append(binary.LittleEndian.AppendUint16(bytes.Clone(owner[:]), replication), borshBytes(content)...)
 }
