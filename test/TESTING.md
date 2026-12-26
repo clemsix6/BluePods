@@ -237,7 +237,8 @@ can silence it, and the ones after it would then come from a validator nobody he
 Ask the node with `Holds` rather than reading its events: a vertex set aside on
 arrival is not announced when it is stored or refused later.
 
-`Cluster.AddMutePeers` connects strangers that take every request and never answer.
+`Cluster.AddMutePeers` connects to one node strangers that take every request and never
+answer. It counts what they were asked, since a node may never turn to them.
 
 ### Invariants
 
@@ -272,7 +273,7 @@ what to do when the checker is right to fail.
 | `(*Liar) Skip(rounds)` / `SkipAfterEach(rounds)` | Stay silent for the next rounds, once or after each vertex, and never sign them |
 | `(*Liar) Round() uint64` / `Heard(round) []Link` | What the honest nodes are building |
 | `(*Liar) Holds(i, hash) bool` | Ask node `i` whether it stored a vertex |
-| `(*Cluster) AddMutePeers(count)` | Connect strangers that never answer a request |
+| `(*Cluster) AddMutePeers(i, count) (asked func() int64)` | Connect to node `i` strangers that never answer, and count what they were asked |
 | `(*Cluster) WaitAll(ctx, name, preds...) error` | Wait for an event on every alive node |
 | `(*Cluster) CheckInvariants(t)` | The teardown invariant pass (usually automatic) |
 | `(*Cluster) Dump(t)` | Print per-node diagnostics (last events, live status, log paths) |

@@ -53,10 +53,22 @@ func TestScenarioLaggingNode(t *testing.T) {
 		}
 	})
 
-	// A third of the peers it can ask take its requests and never answer.
+	// A third of the peers it can ask take its requests and never answer. Whom it asks is
+	// up to chance, so it lags again until it has asked one of them.
 	lie(t, c, liar, "a_third_of_its_peers_never_answer", func(t *testing.T) {
-		c.AddMutePeers((lyingScenarioSize - 1) / 2)
-		requireCatchUp(t, c, liar, func() {})
+		const attempts = 8
+
+		asked := c.AddMutePeers(laggingIndex, (lyingScenarioSize-1)/2)
+
+		for range attempts {
+			requireCatchUp(t, c, liar, func() {})
+			if asked() > 0 {
+				t.Logf("%d requests were left unanswered", asked())
+				return
+			}
+		}
+
+		t.Fatalf("the lagging node asked no mute peer in %d attempts", attempts)
 	})
 
 	requireZeroRollback(t, c)
