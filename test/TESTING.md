@@ -15,7 +15,7 @@ mechanisms; this document covers the scenario corpus only.
 
 ## Prerequisites
 
-- Go 1.26 or newer.
+- Go 1.27 or newer.
 - The system pod built once: `cd pods/pod-system && make release && cd ../..`.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
@@ -71,6 +71,7 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioCLI` | 5 |
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
+| functional | `TestScenarioRewards` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
 | functional | `TestScenarioListener` | 5+1 |
 | functional | `TestScenarioJoinerStake` | 2+2 |
@@ -320,6 +321,7 @@ must be called out in the commit that does it.
 | `consensus.vertex.received` | vertex, producer, round |
 | `consensus.vertex.rejected` | vertex, reason |
 | `consensus.vertex.quarantined` | vertex, producer, round, frontier |
+| `consensus.vertex.committed` | vertex, producer, round |
 | `consensus.round.advanced` | round, designated |
 | `consensus.anchor.committed` | round, anchor, producer, vertices |
 | `consensus.round.skipped` | round |
@@ -358,17 +360,36 @@ must be called out in the commit that does it.
 | `net.partition.applied` | blocked |
 | `net.partition.cleared` | (none) |
 
+`epoch.transitioned`'s `removed` attribute names the validators that lose their
+holder seat at that boundary, not the ones that leave the validator set: a
+departure takes two boundaries, and `stake.released` marks its end, once the
+leaver's last epoch is paid. `epoch.rewards.distributed` names the epoch it
+pays, which closed one boundary earlier, and counts the validators that held a
+seat in it.
+
 `tx.committed`'s `reason` attribute is always present: an empty string on
 success, and one of a fixed set when `success` is false: `version_conflict`,
 `fee_rejected`, `ownership`, `proof_failed`, `authenticity_failed`,
-`duplicate`, `expired_sponsorship`, `execution_error`, `declared_ops`,
+`duplicate`, `expired`, `valid_until_too_far`, `execution_error`, `declared_ops`,
 `delete_has_children`, `delete_not_global`, `malformed_shape`, `malformed_args`,
-`bls_pop_invalid`, `stake_rejected`.
+`bls_pop_invalid`, `validator_leaving`, `stake_rejected`.
 
 `stake_rejected` is the verdict on a `bond`, `unbond`, `delegate` or
-`undelegate` the protocol refused, for want of funds or of a known validator for
-instance. Moving stake is all such a transaction does, so it fails whole: no
-stake event is emitted, no object version advances, and only the fee is taken.
+`undelegate` the protocol refused: not enough funds, a validator that is unknown
+or, for a delegation, one that is leaving. Moving stake is all such a transaction
+does, so it fails whole: no stake event is emitted, no object version advances, and
+only the fee is taken.
+
+`expired` and `valid_until_too_far` are the verdicts on the transaction's last
+epoch, checked against the epoch of the committing round: already over, or further
+ahead than the network allows. Nothing is charged and the hash is not remembered.
+Past a transaction's last epoch the nodes forget it, so a replay reads `duplicate`
+before that boundary and `expired` after it. `expired` is final. A transaction
+refused as `valid_until_too_far` can still commit, once its last epoch is near
+enough, so the two carry distinct failure reasons in a status query as well.
+
+`version_conflict` is charged like any other failure, storage deposit included. It
+stays the verdict when the coin cannot cover the fee.
 
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
@@ -382,6 +403,11 @@ unproven, null or absent. It is failed whole, before any state is touched and
 without joining the validator set: an unproven key admitted into the attestation
 aggregate is forgeable by whoever chose it, and a validator without a key would be
 elected to hold objects it can never attest.
+
+`validator_leaving` is the verdict on a `register_validator` transaction whose
+sender asked to leave and is not forgotten yet. It is failed whole: the departure
+goes on, and the validator can register again once `stake.released` ended it, with a
+transaction signed anew, since the refused one is recorded like any other.
 
 `proof_failed` is the verdict on a wrapper: a quorum proof that does not verify,
 more copies or proofs than the transaction has references, or attached objects that
@@ -443,6 +469,17 @@ foreign. It is emitted just before `node.ready`, and never together with
 `fee_summary`, or `unknown` (a defensive fallback for a validation failure
 path that does not map to any of the above; should not occur in practice).
 A rejected vertex is dropped: not stored, not served, not relayed.
+
+`consensus.vertex.committed` marks a vertex entering committed history, just
+before its transactions are applied: the `fees.deducted` and
+`fees.deposit.locked` events up to the next one belong to it. It is what lets
+a journal alone tell who produced in which round, so
+`TestScenarioRewards` recomputes every reward from events
+(`test/scenarios/reward_ledger_test.go`) and compares with the balances the
+node holds. The computation follows the whitepaper and shares no code with
+the node: a change to the reward rules changes both, separately. The validator it
+delegates to and the one it has leave are chosen among those whose vertices the
+chain still commits, and the scenario fails when fewer than two are left.
 
 `consensus.vertex.quarantined` is the verdict for a vertex whose anchored
 index root the receiving node disproved against its own committed history at

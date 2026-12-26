@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,20 @@ func TestSyncedConsensus_WiresTheSharedStateSeams(t *testing.T) {
 				t.Errorf("dag.TotalSupply() = %d, want 4242: no coin store wired, so this node debits no fee and stamps zero-fee deposits", got)
 			}
 		})
+	}
+}
+
+// TestJoin_StopsOnAnUnreadableCommittee checks a node handed a snapshot whose epoch state
+// is cut short does not join on it.
+func TestJoin_StopsOnAnUnreadableCommittee(t *testing.T) {
+	result := syncSnapshotFromLiveNode(t).result
+	result.regimeState = result.regimeState[:len(result.regimeState)/8]
+
+	n := syncedJoiner(t, result)
+	err := n.initSyncedConsensus(result)
+	defer n.dag.Close()
+
+	if err == nil || !strings.Contains(err.Error(), "frozen committee is truncated") {
+		t.Fatalf("joined on an epoch state cut short: error %v", err)
 	}
 }

@@ -5,7 +5,7 @@ import "log/slog"
 // TxCommitted marks a transaction decided at commit, success or typed failure.
 // reason is empty on success and one of the fixed set otherwise: version_conflict,
 // fee_rejected, ownership, proof_failed, authenticity_failed, duplicate,
-// expired_sponsorship, execution_error.
+// expired, valid_until_too_far, execution_error.
 func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason string) {
 	emit(EvTxCommitted,
 		hexAttr("tx", tx),

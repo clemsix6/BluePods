@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"math/rand/v2"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"BluePods/internal/genesis"
 	"BluePods/internal/network"
 	"BluePods/pkg/client"
 	"BluePods/test/harness"
@@ -21,6 +23,13 @@ import (
 // carry no attribute distinguishing one occurrence from the next). It is a
 // bounded poll, not a sleep: every caller wraps it in a context deadline.
 const eventPollInterval = 20 * time.Millisecond
+
+// farTerms returns the terms hand-built transactions are signed under. Their last
+// epoch is the furthest a network accepts from its first epoch on, so no step races a
+// boundary.
+func farTerms() genesis.Terms {
+	return genesis.Terms{ValidUntil: genesis.MaxTxLifetime, Nonce: rand.Uint64()}
+}
 
 // requireNoErr fails the test immediately if err is non-nil.
 func requireNoErr(t *testing.T, err error) {

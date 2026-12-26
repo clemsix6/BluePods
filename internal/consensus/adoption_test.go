@@ -17,7 +17,7 @@ func TestAdoptedMarkMeansACompleteState(t *testing.T) {
 	src := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil, WithEpochLength(epochLen), WithDeferredStart())
 	t.Cleanup(func() { src.Close() })
 	src.setCurrentEpoch(joinedAt / epochLen)
-	src.epochHolders = snapshotOf(src.validators)
+	src.epochHolders = src.freezeHolders(src.validators.All())
 	src.committedMembers = memberSetOf(vals)
 	_, given := src.ExportRegimeState()
 

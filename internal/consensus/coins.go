@@ -3,8 +3,8 @@ package consensus
 import (
 	"fmt"
 
-	"BluePods/internal/state"
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // CoinStore provides protocol-level access to coin objects and the supply counter.
@@ -40,15 +40,14 @@ type CoinStore interface {
 	SubCoins(amount uint64)
 }
 
-// DelegationEnumerator returns the delegation positions targeting a validator.
-// It is a narrow read-only contract so consensus never needs general object
-// iteration on CoinStore; *state.State implements it (the consensus test stub
-// implements it too, so unit tests inject a mock rather than a *state.State).
-// The entry type lives in state, the package that owns object storage, so
-// consensus can name the result without state importing consensus (a cycle).
+// DelegationEnumerator lists the delegation positions. It is a narrow read-only
+// contract so consensus never needs general object iteration on CoinStore;
+// *state.State implements it (the consensus test stub implements it too, so unit
+// tests inject a mock rather than a *state.State).
 type DelegationEnumerator interface {
-	// DelegationsFor returns every delegation position targeting validator.
-	DelegationsFor(validator [32]byte) []state.DelegationEntry
+	// Delegations returns every delegation position, grouped by the validator it
+	// targets. A group is in the same order on every node.
+	Delegations() map[Hash][]validators.Delegation
 }
 
 // readCoinBalance reads the balance of a serialized coin. It is what every debit,

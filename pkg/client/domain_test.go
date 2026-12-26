@@ -23,7 +23,7 @@ func TestDomainRegisterOpTxCarriesNameObjectAndTerm(t *testing.T) {
 	gasCoin[0] = 0x22
 
 	op := genesis.DeclaredOp{Kind: domainRegisterOpKind, Name: "alpha", ObjectID: objectID[:], TermEpochs: 10}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -55,7 +55,7 @@ func TestDomainRenewOpTxCarriesNameAndTerm(t *testing.T) {
 	gasCoin[0] = 0x33
 
 	op := genesis.DeclaredOp{Kind: domainRenewOpKind, Name: "alpha", TermEpochs: 5}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -85,7 +85,7 @@ func TestDomainTransferOpTxCarriesNameAndNewOwner(t *testing.T) {
 	gasCoin[0] = 0x55
 
 	op := genesis.DeclaredOp{Kind: domainTransferOpKind, Name: "alpha", Target: newOwner[:]}
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -120,7 +120,7 @@ func TestDomainUpdateOpTxCarriesNameAndObject(t *testing.T) {
 	gasCoin[0] = 0x34
 
 	op := domainUpdateOpFor("alpha", objectID)
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -152,7 +152,7 @@ func TestDomainDeleteOpTxCarriesName(t *testing.T) {
 	gasCoin[0] = 0x56
 
 	op := domainDeleteOpFor("alpha")
-	txBytes, _ := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, _ := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	assertPureOpsTx(t, txBytes)
 	assertGasCoinTx(t, txBytes, gasCoin)
@@ -181,7 +181,7 @@ func TestDomainRegisterOpTxRoundTripsAuthenticity(t *testing.T) {
 	gasCoin[0] = 0x77
 
 	op := genesis.DeclaredOp{Kind: domainRegisterOpKind, Name: "beta", ObjectID: objectID[:], TermEpochs: 20}
-	txBytes, txHash := w.buildOpsTx(nil, gasCoin, op)
+	txBytes, txHash := w.buildOpsTx(testTerms, nil, gasCoin, op)
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 	if !bytes.Equal(tx.HashBytes(), txHash[:]) {

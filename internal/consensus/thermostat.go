@@ -68,24 +68,6 @@ func (d *DAG) runThermostat(distributable bool) uint64 {
 	return issuance
 }
 
-// totalRewardWeight sums effective_stake × liveness over the active set, where
-// liveness is each validator's rounds produced in the settled epoch (read from that
-// epoch's produced bucket). It is the EXACT denominator reward distribution uses, so
-// minting only when it is positive guarantees the pool is fully distributable (it
-// covers the edge where producers have zero stake while stakers produced zero rounds).
-// A nil bucket (an epoch with no committed production) reads as zero for every
-// validator, so the total is zero.
-func (d *DAG) totalRewardWeight(produced map[Hash]uint64) uint64 {
-	var total uint64
-
-	for _, v := range d.validators.All() {
-		rounds := produced[v.Pubkey]
-		total = safeAdd(total, safeMul(EffectiveStake(v), rounds))
-	}
-
-	return total
-}
-
 // stakingRatioMille returns the staking ratio bonded/supply in per-mille
 // (bonded*1000/supply). It is read on PRE-mint supply so issuance cannot lower its
 // own denominator. A zero supply yields 0 (no division by zero). Uses safeMul.
