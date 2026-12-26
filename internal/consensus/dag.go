@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"crypto/ed25519"
+	"encoding/binary"
 	"encoding/hex"
 	"sort"
 	"sync"
@@ -775,6 +776,37 @@ func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees 
 	if d.indexer != nil {
 		d.indexer.ApplyEdge(h, parentKind, p)
 	}
+}
+
+// TrackedObject returns the version and the replication every node keeps for an object, held
+// here or not. tracked is false for an object this node knows nothing of. It only sees
+// complete rounds: inside an open one, the version moves before the holder's copy does.
+func (d *DAG) TrackedObject(id [32]byte) (version uint64, replication uint16, tracked bool) {
+	value, _ := d.store.db.Get(d.tracker.makeKey(id))
+	if len(value) < 10 {
+		return 0, 0, false
+	}
+
+	return binary.LittleEndian.Uint64(value[:8]), binary.LittleEndian.Uint16(value[8:10]), true
+}
+
+// IfObjectAt runs fn if the object is still at the given committed version, and reports
+// whether it was. No round commits while fn runs, so what fn writes for the object can
+// neither replace a newer version nor outlive its deletion.
+//
+// It takes the lock every commit holds: neither it nor fn may be called from a commit
+// callback, and fn may call nothing that takes that lock again.
+func (d *DAG) IfObjectAt(id [32]byte, version uint64, fn func()) bool {
+	d.commitMu.Lock()
+	defer d.commitMu.Unlock()
+
+	if current, _, tracked := d.TrackedObject(id); !tracked || current != version {
+		return false
+	}
+
+	fn()
+
+	return true
 }
 
 // ControlsParent reports whether sender is authorized to attach a newly created

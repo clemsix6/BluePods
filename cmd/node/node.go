@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
@@ -54,10 +55,10 @@ type Node struct {
 	attHandler *aggregation.Handler                             // attHandler responds to attestation requests
 	isHolder   func(objectID [32]byte, replication uint16) bool // isHolder reports whether this node currently holds a replicated object
 
-	// scans tracks the scan each epoch change starts and the fetches that follow it.
-	// They outlive the commit that starts them and use the state, so Close waits for
-	// them before closing storage.
-	scans gosync.WaitGroup
+	// Search for the objects an epoch hands to this node. It outlives the commit that
+	// starts it and uses the state, so Close waits for it before closing storage.
+	scans   gosync.WaitGroup   // scans tracks the searches still running
+	endScan context.CancelFunc // endScan ends the last one started, nil before the first
 
 	// Faucet serialization. Every faucet split mutates the single genesis reserve
 	// coin, so concurrent requests would all read the same version and lose the
@@ -274,11 +275,14 @@ func (n *Node) Close() error {
 		n.dag.Close()
 	}
 
+	// The DAG starts no search once closed.
+	n.stopObjectScan()
+
 	if n.network != nil {
 		n.network.Close()
 	}
 
-	// The DAG starts no scan once closed, and a closed network ends their fetches.
+	// A closed network ends the requests of the search that was told to end.
 	n.scans.Wait()
 
 	if n.podPool != nil {

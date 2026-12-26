@@ -28,8 +28,7 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 				"holders", n.dag.EpochHoldersCount(),
 			)
 
-			// Background scan for object redistribution
-			n.scans.Go(n.scanObjectsForEpoch)
+			n.startObjectScan()
 		})
 	}
 
@@ -113,6 +112,12 @@ func (n *Node) initAggregation(validators *consensus.ValidatorSet) {
 	// Set up fee system
 	n.initFeeSystem(validators)
 
+	// A node that starts inside an epoch may lack objects it holds in it: it stopped
+	// before it had them all, or took its state from a node that does not hold them.
+	if n.dag.Epoch() > 0 {
+		n.startObjectScan()
+	}
+
 	logger.Info("aggregation initialized")
 }
 
@@ -170,32 +175,4 @@ func (n *Node) buildIsHolder(myPubkey consensus.Hash) func(objectID [32]byte, re
 
 		return false
 	}
-}
-
-// scanObjectsForEpoch performs a background scan after epoch transitions.
-// Identifies objects that need to be fetched or can be dropped.
-func (n *Node) scanObjectsForEpoch() {
-	myPubkey := n.myPubkey()
-	isHolder := n.buildIsHolder(myPubkey)
-
-	hasLocal := func(id [32]byte) bool {
-		return n.state.GetObject(id) != nil
-	}
-
-	result := n.dag.ScanObjects(isHolder, hasLocal)
-
-	// Fetch objects we should hold but don't have, over the QUIC mesh.
-	for _, id := range result.NeedFetch {
-		n.scans.Go(func() {
-			data := n.fetchObjectFromHolder(id)
-			if data == nil {
-				logger.Debug("epoch scan: fetch failed", "id_prefix", id[:4])
-				return
-			}
-
-			n.state.SetObject(data)
-		})
-	}
-
-	// Objects to drop are handled lazily (not deleted immediately)
 }

@@ -362,7 +362,11 @@ The output is also checked against what the transaction declared, on every node 
 
 Object versions in MutableRefs are incremented, whether the pod succeeded or failed. Created objects receive deterministic IDs computed as `BLAKE3(tx_hash || index_u32_LE)` and are stored by their respective holders (computed via Rendezvous Hashing). This eliminates the need for a separate object creation transaction, so finality is achieved in 2 rounds instead of 4. A deletion, declared or from the pod-output carve-out, settles the same way: the storage deposit is released, 95% refunded to the gas coin of the deleting transaction and 5% burned, and the object leaves the tracker and both hierarchy trees.
 
-When a validator becomes a new holder of an existing object (due to an epoch change or another validator departing), it recovers the object from the remaining holders via the routing mechanism. The DAG contains the trace of the transaction that created the object, allowing verification of authenticity.
+When a validator becomes a holder of an existing object, because an epoch began or another validator left, it asks for the object the validators that held it the epoch before, then those that hold it now. It does the same for an object it held long ago and kept an old copy of, and when it restarts before it has them all. Several objects are searched for at once, within a fixed limit; a node that does not answer is left aside until the next pass, and the passes grow further apart until every object is there.
+
+A copy is good only if it is at the committed version, which every node tracks for every object. It is written while no round can commit, so it never replaces a newer version nor brings a deleted object back. The same rule holds for reads: a node gives its copy of a replicated object only at the committed version or above, whether or not it still holds the object, and otherwise asks the holders, then those of the epoch before. An object thus stays readable while its holders change. The version says nothing of the content: a single node can still answer with invented content at the right version, so an object read from one node is only as good as that node, and what a transaction executes on is proven by a quorum of holders instead (Section 6).
+
+A transaction may reach a new holder before the object does. The copy attached to the transaction, proven by its quorum, then stands in for the missing one: a holder leaves the execution with the object at its next version even when the pod fails.
 
 ---
 

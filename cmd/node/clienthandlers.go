@@ -290,10 +290,9 @@ func copyHash(hash []byte) []byte {
 	return out
 }
 
-// handleGetObject answers an object read. A local-only probe replies strictly
-// from local state. A routed read trusts the local copy only when this node
-// currently holds the object; otherwise it probes the holders, which carry the
-// object's current version, and never serves a possibly-stale local copy.
+// handleGetObject answers an object read, from this node's own copy when it has a good
+// one. Otherwise a local-only probe gets a definitive not-found, and a routed read asks
+// the nodes that may have the object.
 func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 	req, err := network.DecodeGetObject(data)
 	if err != nil {
@@ -301,55 +300,29 @@ func (n *Node) handleGetObject(data []byte) ([]byte, error) {
 	}
 
 	local := n.localObject(req.ObjectID)
-
-	// A local-only probe answers strictly from local state: a holder returns its
-	// stored copy, a miss is a definitive not-found, and it never re-routes.
-	if req.LocalOnly {
+	if local != nil || req.LocalOnly {
 		return encodeObjectResp(local), nil
 	}
 
-	// A routed read trusts the local copy only when this node currently holds the
-	// object (or the object is a singleton every validator holds). A node that has
-	// lost holdership keeps its copy lazily past epoch transitions, so that copy
-	// can lag the holders after an ownership change. In that case the holders carry
-	// the truth and are probed for the current version.
-	if local != nil && n.holdsObjectLocally(req.ObjectID, local) {
-		return encodeObjectResp(local), nil
-	}
-
-	if fetched := n.fetchObjectFromHolder(req.ObjectID); fetched != nil {
-		return encodeObjectResp(fetched), nil
-	}
-
-	return encodeObjectResp(nil), nil
+	return encodeObjectResp(n.fetchObjectFromHolder(req.ObjectID)), nil
 }
 
-// localObject returns this node's locally stored copy of an object, or nil when
-// state is unavailable or the object is not stored locally.
+// localObject returns the copy of an object this node can give, or nil. Singletons
+// (replication 0) are kept up to date by every validator. A replicated object is only
+// given if its copy is current, whether or not this node still holds it: one that holds
+// it no more keeps a copy that falls behind, and one that holds it again may start from
+// such a copy.
 func (n *Node) localObject(id [32]byte) []byte {
 	if n.state == nil {
 		return nil
 	}
 
-	return n.state.GetObject(id)
-}
-
-// holdsObjectLocally reports whether this node is a current holder of the object
-// and can treat its local copy as authoritative. Singletons (replication 0) are
-// held by every validator. A replicated object is held only when this node is in
-// the current rendezvous holder set; a node that merely retained a copy from a
-// past epoch is not a current holder and must defer to the holders.
-func (n *Node) holdsObjectLocally(id [32]byte, data []byte) bool {
-	replication := types.GetRootAsObject(data, 0).Replication()
-	if replication == 0 {
-		return true
+	data := n.state.GetObject(id)
+	if data == nil || types.GetRootAsObject(data, 0).Replication() == 0 {
+		return data
 	}
 
-	if n.isHolder == nil {
-		return false
-	}
-
-	return n.isHolder(id, replication)
+	return n.currentCopy(id)
 }
 
 // encodeObjectResp encodes a GetObject response: found with the data when the
@@ -365,22 +338,24 @@ func encodeObjectResp(data []byte) []byte {
 // fetchObjectFromHolder fetches an object from one of its computed holders over
 // the persistent QUIC mesh. It asks each holder for the object locally (the
 // remote handler returns not-found rather than re-routing), preventing cascades.
+// The holders of the epoch before come last: they have the object when those that
+// replaced them are still waiting for it.
+//
+// A copy older than what this node tracks is refused. An object it does not track yet
+// may still be one that others have: this node can be behind them.
 func (n *Node) fetchObjectFromHolder(id [32]byte) []byte {
 	if n.dag == nil {
 		return nil
 	}
 
-	own := n.myPubkey()
 	req := buildHolderObjectRequest(id)
 	reqBytes := network.EncodeGetObject(&req)
+	version, replication, tracked := n.dag.TrackedObject(id)
 
-	for _, holder := range n.holdersOf(id, objectFetchProbeHolders) {
-		if holder == own {
-			continue
-		}
-
-		if obj := n.requestObjectFrom(holder, reqBytes); obj != nil {
-			return obj
+	for _, holder := range n.othersAmong(n.holdersOf(id, objectFetchProbeHolders), n.formerHolders(id, objectFetchProbeHolders)) {
+		data := n.requestObjectFrom(context.Background(), holder, reqBytes)
+		if isCurrentCopy(data, id, version, replication) || (!tracked && isObject(data, id)) {
+			return data
 		}
 	}
 
@@ -402,27 +377,38 @@ func buildHolderObjectRequest(id [32]byte) network.GetObjectRequest {
 // requestObjectFrom sends a LocalOnly GetObject request to one holder over the
 // mesh. It returns the object bytes, or nil if the holder is unreachable or
 // its local state lacks the object.
-func (n *Node) requestObjectFrom(holder consensus.Hash, reqBytes []byte) []byte {
-	peer := n.network.GetPeer(holder[:])
-	if peer == nil {
-		return nil
-	}
+func (n *Node) requestObjectFrom(ctx context.Context, holder consensus.Hash, reqBytes []byte) []byte {
+	return objectIn(n.requestHolder(ctx, holder, reqBytes))
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), interNodeFetchTimeout)
-	defer cancel()
-
-	respBytes, err := peer.Request(ctx, reqBytes)
-	if err != nil {
-		logger.Debug("inter-node object fetch failed", "id_prefix", reqBytes[1:5], "error", err)
-		return nil
-	}
-
-	resp, err := network.DecodeGetObjectResp(respBytes)
+// objectIn returns the object bytes a GetObject answer carries, or nil if it has none.
+func objectIn(answer []byte) []byte {
+	resp, err := network.DecodeGetObjectResp(answer)
 	if err != nil || !resp.Found {
 		return nil
 	}
 
 	return resp.Data
+}
+
+// requestHolder sends one request to a holder over the mesh and returns its answer,
+// or nil if the holder is unreachable or does not answer in time.
+func (n *Node) requestHolder(ctx context.Context, holder consensus.Hash, reqBytes []byte) []byte {
+	peer := n.network.GetPeer(holder[:])
+	if peer == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, interNodeFetchTimeout)
+	defer cancel()
+
+	answer, err := peer.Request(ctx, reqBytes)
+	if err != nil {
+		logger.Debug("inter-node object fetch failed", "id_prefix", reqBytes[1:5], "error", err)
+		return nil
+	}
+
+	return answer
 }
 
 // handleGetValidators returns the epoch-frozen holder snapshot plus the current

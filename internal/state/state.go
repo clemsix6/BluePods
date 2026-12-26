@@ -225,6 +225,8 @@ func (s *State) Execute(atxData []byte) error {
 		return fmt.Errorf("no transaction in attested transaction")
 	}
 
+	s.storeAttached(atx)
+
 	err := s.runPod(atx, tx)
 	s.ensureMutableVersions(tx)
 
@@ -255,6 +257,30 @@ func (s *State) runPod(atx *types.AttestedTransaction, tx *types.Transaction) er
 	}
 
 	return nil
+}
+
+// storeAttached stores the attached copy of each object this node holds and has no current
+// copy of. A node that has just become a holder may have none yet, or an old one it kept
+// from an epoch when it held the object.
+//
+// It runs before the pod, so that this node ends the execution like any other holder. If
+// the pod fails, the object moves to its next version all the same, and only the nodes
+// that execute can follow it there: without this copy, none might have it any more. The
+// commit path has checked that a quorum of holders proved each attached copy, and that it
+// is at the committed version.
+func (s *State) storeAttached(atx *types.AttestedTransaction) {
+	for _, obj := range s.extractObjects(atx) {
+		if obj == nil || (s.isHolder != nil && !s.isHolder(objectIDOf(obj), obj.Replication())) {
+			continue
+		}
+
+		id := objectIDOf(obj)
+		if data := s.objects.get(id); data != nil && types.GetRootAsObject(data, 0).Version() >= obj.Version() {
+			continue
+		}
+
+		s.objects.set(id, obj.UnPack().Encode())
+	}
 }
 
 // extractTxHash extracts the 32-byte hash from a Transaction.
