@@ -1,6 +1,8 @@
 package index
 
 import (
+	"sync/atomic"
+
 	"github.com/zeebo/blake3"
 )
 
@@ -108,20 +110,20 @@ func (t *SMT) Root() [32]byte {
 // hashCount counts leaf and internal node hashes since the last resetHashCount.
 // It is an unexported test hook: the benchmark resets it, performs one update,
 // and reads it back to assert a single mutation rehashes only O(log n) nodes
-// rather than the whole tree. The single non-atomic increment per node hash is
-// negligible and the SMT is never used concurrently.
-var hashCount uint64
+// rather than the whole tree. It is shared by every tree of the process, and two of
+// them may hash at once although one tree never does, hence the atomic.
+var hashCount atomic.Uint64
 
 // resetHashCount zeroes the node-hash counter; tests call it before a measured
 // operation.
-func resetHashCount() { hashCount = 0 }
+func resetHashCount() { hashCount.Store(0) }
 
 // readHashCount returns the number of node hashes since the last reset.
-func readHashCount() uint64 { return hashCount }
+func readHashCount() uint64 { return hashCount.Load() }
 
 // leafHash computes blake3(0x00 || keyHash || valueHash), the compressed leaf hash.
 func leafHash(keyHash, valueHash [32]byte) [32]byte {
-	hashCount++
+	hashCount.Add(1)
 	var buf [1 + 32 + 32]byte
 	buf[0] = leafPrefix
 	copy(buf[1:33], keyHash[:])
@@ -131,7 +133,7 @@ func leafHash(keyHash, valueHash [32]byte) [32]byte {
 
 // internalHash computes blake3(0x01 || left || right), the hash of an internal node.
 func internalHash(left, right [32]byte) [32]byte {
-	hashCount++
+	hashCount.Add(1)
 	var buf [1 + 32 + 32]byte
 	buf[0] = internalPrefix
 	copy(buf[1:33], left[:])

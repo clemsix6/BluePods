@@ -105,6 +105,7 @@ func (n *Node) initConsensus() error {
 	n.setupValidatorCallback()
 	n.initAggregation(validators)
 	n.seedGenesisState()
+	n.dag.Start()
 
 	return nil
 }

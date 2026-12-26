@@ -276,7 +276,7 @@ func routedGetObject(t *testing.T, n *Node, id [32]byte) *network.GetObjectRespo
 // hold must not be answered from the node's own retained copy. A node that loses
 // holdership keeps its copy lazily past the epoch boundary, so that copy can name
 // a stale owner once a transfer applies on the real holders. The routed read must
-// defer to the holders; here none are reachable (rendezvous unset), so the answer
+// defer to the holders; here none are reachable, so the answer
 // is a definitive not-found rather than the stale local copy.
 func TestHandleGetObject_NonHolderDoesNotServeStaleCopy(t *testing.T) {
 	n := submitTestNode(t)

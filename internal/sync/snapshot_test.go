@@ -100,11 +100,11 @@ func TestCreateSnapshot_WithObjects(t *testing.T) {
 	obj1 := buildTestObject(id1, 1, []byte("content1"))
 	obj2 := buildTestObject(id2, 2, []byte("content2"))
 
-	// Store objects (using 32-byte keys)
-	if err := db.Set(id1[:], obj1); err != nil {
+	// Store objects
+	if err := db.Set(state.ObjectKey(id1), obj1); err != nil {
 		t.Fatalf("store obj1: %v", err)
 	}
-	if err := db.Set(id2[:], obj2); err != nil {
+	if err := db.Set(state.ObjectKey(id2), obj2); err != nil {
 		t.Fatalf("store obj2: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestCreateSnapshot_IgnoresConsensusData(t *testing.T) {
 	// Store an object
 	id := [32]byte{1}
 	obj := buildTestObject(id, 1, []byte("content"))
-	if err := db.Set(id[:], obj); err != nil {
+	if err := db.Set(state.ObjectKey(id), obj); err != nil {
 		t.Fatalf("store obj: %v", err)
 	}
 
@@ -225,10 +225,10 @@ func TestApplySnapshot_WithObjects(t *testing.T) {
 	obj1 := buildTestObject(id1, 1, []byte("content1"))
 	obj2 := buildTestObject(id2, 2, []byte("content2"))
 
-	if err := db.Set(id1[:], obj1); err != nil {
+	if err := db.Set(state.ObjectKey(id1), obj1); err != nil {
 		t.Fatalf("store obj1: %v", err)
 	}
-	if err := db.Set(id2[:], obj2); err != nil {
+	if err := db.Set(state.ObjectKey(id2), obj2); err != nil {
 		t.Fatalf("store obj2: %v", err)
 	}
 
@@ -252,7 +252,7 @@ func TestApplySnapshot_WithObjects(t *testing.T) {
 	}
 
 	// Verify objects were written to storage
-	retrieved1, err := db2.Get(id1[:])
+	retrieved1, err := db2.Get(state.ObjectKey(id1))
 	if err != nil {
 		t.Fatalf("get obj1: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestApplySnapshot_WithObjects(t *testing.T) {
 		t.Errorf("obj1 mismatch")
 	}
 
-	retrieved2, err := db2.Get(id2[:])
+	retrieved2, err := db2.Get(state.ObjectKey(id2))
 	if err != nil {
 		t.Fatalf("get obj2: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestChecksumVerification_Valid(t *testing.T) {
 
 	id := [32]byte{42}
 	obj := buildTestObject(id, 1, []byte("test content"))
-	if err := db.Set(id[:], obj); err != nil {
+	if err := db.Set(state.ObjectKey(id), obj); err != nil {
 		t.Fatalf("store obj: %v", err)
 	}
 
@@ -589,7 +589,7 @@ func TestChecksumVerification_Corrupted(t *testing.T) {
 
 	id := [32]byte{42}
 	obj := buildTestObject(id, 1, []byte("test content"))
-	if err := db.Set(id[:], obj); err != nil {
+	if err := db.Set(state.ObjectKey(id), obj); err != nil {
 		t.Fatalf("store obj: %v", err)
 	}
 
@@ -622,7 +622,7 @@ func TestFullRoundtrip_CreateCompressDecompressApply(t *testing.T) {
 		id := [32]byte{byte(i)}
 		content := bytes.Repeat([]byte{byte(i)}, 100)
 		obj := buildTestObject(id, uint64(i), content)
-		if err := db.Set(id[:], obj); err != nil {
+		if err := db.Set(state.ObjectKey(id), obj); err != nil {
 			t.Fatalf("store obj %d: %v", i, err)
 		}
 	}
@@ -665,7 +665,7 @@ func TestFullRoundtrip_CreateCompressDecompressApply(t *testing.T) {
 	// Verify all objects
 	for i := 0; i < 10; i++ {
 		id := [32]byte{byte(i)}
-		retrieved, err := db2.Get(id[:])
+		retrieved, err := db2.Get(state.ObjectKey(id))
 		if err != nil {
 			t.Fatalf("get obj %d: %v", i, err)
 		}
@@ -779,7 +779,7 @@ func TestSnapshotReplicationPreserved(t *testing.T) {
 
 	id := [32]byte{1}
 	obj := buildTestObjectWithReplication(id, 1, []byte("content"), 5)
-	if err := db.Set(id[:], obj); err != nil {
+	if err := db.Set(state.ObjectKey(id), obj); err != nil {
 		t.Fatalf("store obj: %v", err)
 	}
 
@@ -1044,7 +1044,7 @@ func TestSnapshot_DomainKeysExcludedFromObjects(t *testing.T) {
 	// Store a real object
 	id := [32]byte{42}
 	obj := buildTestObject(id, 1, []byte("content"))
-	if err := db.Set(id[:], obj); err != nil {
+	if err := db.Set(state.ObjectKey(id), obj); err != nil {
 		t.Fatalf("store obj: %v", err)
 	}
 
@@ -1087,35 +1087,47 @@ func TestSnapshot_ValidatorsAffectChecksum(t *testing.T) {
 	}
 }
 
-// TestApplySnapshot_RefusesForeignKeys pins the write surface a snapshot is
-// allowed to reach. CreateSnapshot only ever collects keys that are exactly 32
-// bytes and carry no consensus prefix (collectObjects), so an entry outside
-// that shape is either corruption or a source aiming a write at a key it was
-// never allowed to touch: the commit cursor, an epoch holder snapshot, the
-// live validator set, or the marker that tells a restart its state is its own.
-// Applying it is refused outright, and nothing lands.
-func TestApplySnapshot_RefusesForeignKeys(t *testing.T) {
-	hostile := [][]byte{
+// TestApplySnapshot_RefusesMalformedIDs pins that an entry whose ID is not one
+// refuses the whole snapshot, so nothing of a corrupt or hostile snapshot lands,
+// and that the key it names is out of reach either way.
+func TestApplySnapshot_RefusesMalformedIDs(t *testing.T) {
+	malformed := [][]byte{
 		[]byte("m:stateAdopted"),
 		[]byte("m:commitCursor"),
-		append([]byte("v:"), bytes.Repeat([]byte{0xAA}, 30)...),
 		bytes.Repeat([]byte{0x01}, 31),
+		bytes.Repeat([]byte{0x01}, 33),
 		nil,
 	}
 
-	for _, key := range hostile {
+	for _, id := range malformed {
 		db, cleanup := createTestStorage(t)
 
-		data := buildSnapshot(9, []objectEntry{{id: key, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
+		valid := objectEntry{id: bytes.Repeat([]byte{0x02}, 32), data: []byte{0x01}}
+		data := buildSnapshot(9, []objectEntry{valid, {id: id, data: []byte{0x01}}}, nil, nil, nil, nil, nil, 0, 0, 0, nil)
 
 		if _, err := ApplySnapshot(db, data); err == nil {
-			t.Errorf("ApplySnapshot accepted an object keyed %q: a snapshot can write outside the object namespace", key)
+			t.Errorf("ApplySnapshot accepted an object with ID %q", id)
 		}
-
-		if got, err := db.Get(key); err == nil && len(got) > 0 {
-			t.Errorf("key %q was written despite the refusal", key)
+		if keys := storedKeys(t, db); len(keys) != 0 {
+			t.Errorf("a refused snapshot wrote %q", keys)
 		}
 
 		cleanup()
 	}
+}
+
+// storedKeys lists every key in db.
+func storedKeys(t *testing.T, db *storage.Storage) []string {
+	t.Helper()
+
+	var keys []string
+	err := db.IteratePrefix(nil, func(key, _ []byte) error {
+		keys = append(keys, string(key))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("list keys: %v", err)
+	}
+
+	return keys
 }

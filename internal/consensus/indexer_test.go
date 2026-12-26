@@ -23,7 +23,8 @@ func TestGenesisValidatorTreeRestartInvariant_Critical(t *testing.T) {
 	founder := newTestValidator()
 	second := newTestValidator()
 
-	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, founder.privKey, nil)
+	live := index.NewManager()
+	dag := New(newTestStorage(t), NewValidatorSet(nil), nil, testSystemPod, 0, founder.privKey, nil, WithIndexer(live))
 	t.Cleanup(func() { dag.Close() })
 
 	// Genesis: the founder registers and bonds, exactly as SeedGenesisValidator
@@ -35,11 +36,9 @@ func TestGenesisValidatorTreeRestartInvariant_Critical(t *testing.T) {
 
 	// The construction-time build: a validator-tree snapshot taken once at boot
 	// from the frozen genesis holders -- what backfillIndex does for a DAG
-	// built with WithIndexer, driven here through the test seam so this test
-	// keeps control of the DAG it already built.
-	live := index.NewManager()
+	// built with WithIndexer, driven here by hand since this DAG had no holders
+	// to snapshot when it was constructed.
 	live.BuildFromState(nil, nil, dag.ValidatorLeaves(dag.epochHolders.All()))
-	dag.SetIndexer(live)
 
 	// A second validator registers mid-genesis (epoch 0), AFTER the initial
 	// index build -- exactly the case the existing restart tests never
