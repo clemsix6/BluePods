@@ -28,12 +28,15 @@ func (l *Liar) ForgeHeavy(round uint64, size int, parents ...Link) Forged {
 }
 
 // Skip makes the Liar sign nothing for its next rounds, then take part again without ever
-// going back to them.
-func (l *Liar) Skip(rounds uint64) {
+// going back to them. It returns the first and the last of these rounds.
+func (l *Liar) Skip(rounds uint64) (first, last uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	first = l.spoken + 1
 	l.spoken += rounds
+
+	return first, l.spoken
 }
 
 // SkipAfterEach makes the Liar sign nothing for that many rounds after each vertex every
