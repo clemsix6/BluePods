@@ -4,13 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"testing"
 	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-
-	"github.com/quic-go/quic-go"
 
 	"BluePods/internal/attest"
 	"BluePods/internal/network"
@@ -119,12 +116,7 @@ func newDaemonWithHolders(holders []*mockHolder) *Daemon {
 	}
 
 	return &Daemon{
-		nodeAddrs: addrs,
-		tlsConfig: &tls.Config{
-			InsecureSkipVerify: true,
-			NextProtos:         []string{alpnProtocol},
-		},
-		quicConfig:   &quic.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second},
+		nodeAddrs:    addrs,
 		validatorSet: vs,
 		epoch:        0,
 	}
@@ -148,7 +140,7 @@ func TestCollectAttestationsSuccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	results, err := d.CollectAttestations(ctx, []objectRef{{ID: objID, Version: 1}})
+	results, err := d.CollectAttestations(ctx, []ObjectRef{{ID: objID, Version: 1}})
 	if err != nil {
 		t.Fatalf("collect failed: %v", err)
 	}
@@ -186,7 +178,7 @@ func TestCollectAttestationsQuorumImpossible(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := d.CollectAttestations(ctx, []objectRef{{ID: objID, Version: 1}})
+	_, err := d.CollectAttestations(ctx, []ObjectRef{{ID: objID, Version: 1}})
 	if err == nil {
 		t.Fatal("expected quorum-impossible error, got nil")
 	}

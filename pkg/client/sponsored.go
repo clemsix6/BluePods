@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 
 	flatbuffers "github.com/google/flatbuffers/go"
-	"github.com/zeebo/blake3"
 
 	"BluePods/internal/genesis"
 )
@@ -40,11 +39,15 @@ type SignedSponsoredOp struct {
 // SignSponsoredOp builds the canonical sponsored body for op (bound to the
 // sponsor's GasCoin and ValidUntil) and signs it with the sender's key. The
 // sponsor's pubkey must be supplied so the fee_payer it binds matches the body
-// the sender signs. The result is handed to the sponsor for co-signing.
-func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin [32]byte, validUntil uint64) SignedSponsoredOp {
+// the sender signs. The result is handed to the sponsor for co-signing. It fails
+// when the wallet's signer refuses.
+func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin [32]byte, validUntil uint64) (SignedSponsoredOp, error) {
 	terms := genesis.Terms{FeePayer: sponsorPubkey[:], ValidUntil: validUntil, Nonce: rand.Uint64()}
-	body := sponsoredBody(w.pubKey, op, gasCoin, terms)
-	hash := blake3.Sum256(body)
+
+	_, sig, err := signTx(w.signer, w.pubKey, sponsoredBody(w.pubKey, op, gasCoin, terms))
+	if err != nil {
+		return SignedSponsoredOp{}, fmt.Errorf("sign sponsored op:\n%w", err)
+	}
 
 	return SignedSponsoredOp{
 		Op:         op,
@@ -52,8 +55,8 @@ func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin
 		GasCoin:    gasCoin,
 		ValidUntil: validUntil,
 		Nonce:      terms.Nonce,
-		SenderSig:  ed25519.Sign(w.privKey, hash[:]),
-	}
+		SenderSig:  sig,
+	}, nil
 }
 
 // SubmitSponsored co-signs a sender-authorized operation as the sponsor (fee_payer)
@@ -65,9 +68,11 @@ func (w *Wallet) SignSponsoredOp(op SponsoredOp, sponsorPubkey [32]byte, gasCoin
 func (w *Wallet) SubmitSponsored(c *Client, signed SignedSponsoredOp) ([32]byte, error) {
 	terms := genesis.Terms{FeePayer: w.pubKey, ValidUntil: signed.ValidUntil, Nonce: signed.Nonce}
 	body := sponsoredBody(signed.Sender, signed.Op, signed.GasCoin, terms)
-	hash := blake3.Sum256(body)
 
-	sponsorSig := ed25519.Sign(w.privKey, hash[:])
+	hash, sponsorSig, err := signTx(w.signer, w.pubKey, body)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("sign sponsored tx:\n%w", err)
+	}
 
 	builder := flatbuffers.NewBuilder(1024)
 	txOff := genesis.BuildTxTableSponsored(

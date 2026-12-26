@@ -1,0 +1,76 @@
+name: Browsers
+
+# Only for what the web page is made of: the runners are shared with every other check.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/events/**"
+      - "internal/genesis/**"
+      - "internal/index/**"
+      - "internal/logger/**"
+      - "internal/network/**"
+      - "internal/types/**"
+      - "internal/validators/**"
+      - "internal/web/**"
+      - "pkg/client/**"
+      - "pkg/daemon/**"
+      - "web/**"
+      - "cmd/web/**"
+      - "test/browser/**"
+      - "Justfile"
+      - "go.mod"
+      - ".github/workflows/browsers.yml"
+
+concurrency:
+  group: browsers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The packages of the client, compiled for a browser and run by Node.js.
+  wasm-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tests as WebAssembly
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: go test ./internal/index ./internal/genesis ./pkg/client -count=1 -timeout 5m -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+
+  # The library in the browsers of the runner image, one after the other.
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install just
+        run: sudo apt-get update && sudo apt-get install -y just
+
+      - name: Browser versions
+        run: |
+          google-chrome --version
+          firefox --version
+
+      - name: Tests in Chrome and Firefox
+        run: just browsers

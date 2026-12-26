@@ -1,3 +1,5 @@
+//go:build !js
+
 package client
 
 import (
@@ -160,7 +162,11 @@ func TestSubmitSponsored_KeepsWhatTheSenderSigned(t *testing.T) {
 	op := SponsoredOp{Pod: testPod(), FuncName: "create_object", CreatedReps: []uint16{1}}
 
 	for i := range 2 {
-		signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), [32]byte{0xAB}, 7)
+		signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), [32]byte{0xAB}, 7)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+
 		hash, err := sponsor.SubmitSponsored(cli, signed)
 		if err != nil {
 			t.Fatalf("submit: %v", err)

@@ -3,6 +3,7 @@ package index
 import (
 	"math/rand"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -95,6 +96,10 @@ func TestManager_QueriesTakeNoLockOfTheCommit(t *testing.T) {
 // taken while readers list a large parent without a pause. It counts them rather than
 // timing them, so a loaded machine changes nothing to the result.
 func TestManager_CommitNeverWaitsForReaders(t *testing.T) {
+	if runtime.GOARCH == "wasm" {
+		t.Skip("readers and a writer at the same time need several threads, and a page has one")
+	}
+
 	const children, readers, writes = 20000, 8, 2000
 	m := NewManager()
 	owner := testID("owner", 0)

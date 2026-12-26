@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sample</title>
+<script type="module">
+// Signatures of the browser checked by the program for more than a second, while the page stays alive.
+import { call } from "/bluepods/call.js";
+import { assert, check, done } from "./report.js";
+import { sample } from "./sample.js";
+
+const LEAST = 1000; // milliseconds of checking the gap is measured over
+const GAP = 100; // milliseconds the page may stay silent
+
+const genuine = await sample(67);
+
+// The same, where one signature is that of another signer.
+const replaced = structuredClone(genuine);
+replaced.signers.at(-1).signature = genuine.signers[0].signature;
+
+// Runs a timer while body does its work, and returns the longest time it did not fire.
+async function longestGap(body) {
+  let last = performance.now();
+  let longest = 0;
+  const tick = () => {
+    const now = performance.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+  };
+
+  const timer = setInterval(tick, 10);
+  try {
+    await body();
+  } finally {
+    clearInterval(timer);
+    tick();
+  }
+
+  return longest;
+}
+
+async function elapsed(body) {
+  const start = performance.now();
+  await body();
+  return performance.now() - start;
+}
+
+await check("accepts what the browser signed", async () => {
+  assert(await call("verifySample", { sample: genuine, times: 1 }), "refused");
+});
+
+await check("refuses a replaced signature", async () => {
+  assert(!(await call("verifySample", { sample: replaced, times: 1 })), "accepted");
+});
+
+await check("the page stays responsive", async () => {
+  // Enough checks in one call for it to last, whatever the machine.
+  const trial = 10;
+  const each = (await elapsed(() => call("verifySample", { sample: genuine, times: trial }))) / trial;
+  let times = Math.ceil((1.5 * LEAST) / each);
+  let took, gap;
+
+  do {
+    took = await elapsed(async () => {
+      gap = await longestGap(async () => {
+        assert(await call("verifySample", { sample: genuine, times }), "refused");
+      });
+    });
+    times *= 2;
+  } while (took < LEAST);
+
+  const note = `${Math.round(took)} ms of checks, about ${each.toFixed(1)} ms each, longest gap ${Math.round(gap)} ms`;
+  assert(gap <= GAP, note);
+  return note;
+});
+
+await done();
+</script>

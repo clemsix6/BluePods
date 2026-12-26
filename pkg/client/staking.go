@@ -14,7 +14,7 @@ import (
 // both the credited coin (first mutable_ref) and the gas coin. Returns the tx
 // hash.
 func (w *Wallet) Unbond(c *Client, coinID [32]byte, coinVersion uint64, amount uint64) ([32]byte, error) {
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildCoinTx(terms, c.systemPod, "unbond", encodeStakeArgs(amount), nil, coinID, coinVersion)
 	})
 	if err != nil {
@@ -30,7 +30,7 @@ func (w *Wallet) Unbond(c *Client, coinID [32]byte, coinVersion uint64, amount u
 // deterministic ID this returns alongside the tx hash.
 func (w *Wallet) Delegate(c *Client, coinID [32]byte, coinVersion uint64, validator [32]byte, amount uint64) ([32]byte, [32]byte, error) {
 	args := encodeDelegateArgs(validator, amount)
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildCoinTx(terms, c.systemPod, "delegate", args, nil, coinID, coinVersion)
 	})
 	if err != nil {
@@ -45,7 +45,7 @@ func (w *Wallet) Delegate(c *Client, coinID [32]byte, coinVersion uint64, valida
 // credited coin (first mutable_ref) and the gas coin. Returns the tx hash.
 func (w *Wallet) Undelegate(c *Client, coinID [32]byte, coinVersion uint64, validator [32]byte) ([32]byte, error) {
 	args := encodeUndelegateArgs(validator)
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildCoinTx(terms, c.systemPod, "undelegate", args, nil, coinID, coinVersion)
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func (w *Wallet) Merge(c *Client, destCoinID [32]byte, destCoinVersion uint64, s
 		sourceRefs(sources)...,
 	)
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildObjectTx(terms, c.systemPod, "merge", nil, nil, mutableRefs, destCoinID)
 	})
 	if err != nil {

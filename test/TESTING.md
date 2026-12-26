@@ -10,7 +10,8 @@ every scenario ends with an automatic check of the cardinal invariants
 cluster tears down.
 
 Unit tests are unaffected by any of this and remain the tool for isolated
-mechanisms; this document covers the scenario corpus only.
+mechanisms; this document covers the scenario corpus, and the tests of the web
+library in browsers.
 
 ## Prerequisites
 
@@ -86,6 +87,24 @@ runs the corpus. The current corpus:
 | adversarial | `TestScenarioEpochCrash` | 10 |
 | adversarial | `TestScenarioColdRestart` | 5 |
 | adversarial | `TestScenarioColdRestartEpochs` | 5 |
+
+## The web library in browsers
+
+`test/browser/` runs the library of `web/` in real browsers, without a window and
+each with a new profile. A test serves a page of `test/browser/pages/`, the page
+reports each of its checks back, and the test fails on an error, a missing check
+or a page that does not finish. Pages that need Go's verdict on a signature ask
+the same server. The program they load is built with the `browsertest` tag, which
+adds what a test needs to reach inside it.
+
+```bash
+just browsers                  # build, then test Chrome and Firefox
+BROWSERS=firefox just browsers # one of them
+```
+
+The browsers are those installed on the machine, found in `/Applications` on macOS
+or on the `PATH`. One that is missing fails the test, which never skips. The CI
+job runs them when a change touches what the page is made of.
 
 ## Writing a scenario
 

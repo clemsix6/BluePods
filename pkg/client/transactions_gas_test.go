@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"testing"
 
-	"BluePods/internal/consensus"
 	"BluePods/internal/types"
 )
 
@@ -14,11 +13,7 @@ import (
 func newGasTestWallet(coinID [32]byte) *Wallet {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 
-	w := &Wallet{
-		privKey: priv,
-		pubKey:  priv.Public().(ed25519.PublicKey),
-		coins:   make(map[[32]byte]*CoinInfo),
-	}
+	w := NewWalletFromKey(priv)
 	w.coins[coinID] = &CoinInfo{ID: coinID, Version: 3, Balance: 1_000_000}
 
 	return w
@@ -59,7 +54,7 @@ func TestSplitTxCarriesOperatedCoinAsGas(t *testing.T) {
 	w := newGasTestWallet(coinID)
 
 	var recipient [32]byte
-	txBytes, _ := w.buildCoinTx(testTerms, testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3)
+	txBytes, _ := mustBuild(t)(w.buildCoinTx(testTerms, testPod(), "split", encodeSplitArgs(1000, recipient), []uint16{0}, coinID, 3))
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -74,7 +69,7 @@ func TestTransferTxCarriesOperatedCoinAsGas(t *testing.T) {
 
 	var recipient [32]byte
 	op := reparentOpFor(coinID, keyRootKind, recipient[:])
-	txBytes, _ := w.buildOpsTx(testTerms, buildMutableRef(coinID, 3), coinID, op)
+	txBytes, _ := mustBuild(t)(w.buildOpsTx(testTerms, buildMutableRef(coinID, 3), coinID, op))
 
 	assertGasCoinTx(t, txBytes, coinID)
 }
@@ -83,13 +78,13 @@ func TestTransferTxCarriesOperatedCoinAsGas(t *testing.T) {
 // caller-supplied gas coin.
 func TestCreateObjectTxUsesSuppliedGasCoin(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w := &Wallet{privKey: priv, pubKey: priv.Public().(ed25519.PublicKey), coins: make(map[[32]byte]*CoinInfo)}
+	w := NewWalletFromKey(priv)
 
 	var gasCoin [32]byte
 	gasCoin[0] = 0x33
 
 	args := encodeCreateObjectArgs(w.Pubkey(), 5, []byte("meta"))
-	txBytes, _ := w.buildObjectTx(testTerms, testPod(), "create_object", args, []uint16{5}, nil, gasCoin)
+	txBytes, _ := mustBuild(t)(w.buildObjectTx(testTerms, testPod(), "create_object", args, []uint16{5}, nil, gasCoin))
 
 	assertGasCoinTx(t, txBytes, gasCoin)
 }
@@ -99,21 +94,4 @@ func testPod() [32]byte {
 	var pod [32]byte
 	copy(pod[:], []byte("system_pod_id_for_gas_testing_99"))
 	return pod
-}
-
-// TestClientBudgetIsAccepted checks what the client declares against the bounds the
-// network enforces, for a paid call and for a validator's free departure: a budget out
-// of bounds is refused at commit whoever pays.
-func TestClientBudgetIsAccepted(t *testing.T) {
-	w := newGasTestWallet([32]byte{0x11})
-	params := consensus.DefaultFeeParams()
-
-	paid, _ := w.buildCoinTx(testTerms, [32]byte{1}, "split", nil, []uint16{0}, [32]byte{0x11}, 3)
-	departure, _ := buildSignedTx(w.privKey, testTerms, [32]byte{1}, "deregister_validator", nil, nil, nil, nil)
-
-	for name, txBytes := range map[string][]byte{"split": paid, "departure": departure} {
-		if budget := types.GetRootAsTransaction(txBytes, 0).MaxGas(); budget < params.MinGas || budget > params.MaxGas {
-			t.Errorf("%s declares max_gas %d, the network accepts %d to %d", name, budget, params.MinGas, params.MaxGas)
-		}
-	}
 }

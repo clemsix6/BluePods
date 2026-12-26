@@ -48,7 +48,7 @@ func (w *Wallet) DomainRegister(c *Client, name string, objectID [32]byte, termE
 		TermEpochs: termEpochs,
 	}
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildOpsTx(terms, nil, gasCoinID, op)
 	})
 	if err != nil {
@@ -71,7 +71,7 @@ func (w *Wallet) DomainRenew(c *Client, name string, termEpochs uint32, gasCoinI
 		TermEpochs: termEpochs,
 	}
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildOpsTx(terms, nil, gasCoinID, op)
 	})
 	if err != nil {
@@ -93,7 +93,7 @@ func (w *Wallet) DomainTransfer(c *Client, name string, newOwner [32]byte, gasCo
 		Target: newOwner[:],
 	}
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildOpsTx(terms, nil, gasCoinID, op)
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func (w *Wallet) DomainTransfer(c *Client, name string, newOwner [32]byte, gasCo
 func (w *Wallet) DomainUpdate(c *Client, name string, objectID [32]byte, gasCoinID [32]byte) ([32]byte, error) {
 	op := domainUpdateOpFor(name, objectID)
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildOpsTx(terms, nil, gasCoinID, op)
 	})
 	if err != nil {
@@ -131,7 +131,7 @@ func (w *Wallet) DomainUpdate(c *Client, name string, objectID [32]byte, gasCoin
 func (w *Wallet) DomainDelete(c *Client, name string, gasCoinID [32]byte) ([32]byte, error) {
 	op := domainDeleteOpFor(name)
 
-	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte) {
+	txHash, err := c.submitSigned(func(terms genesis.Terms) ([]byte, [32]byte, error) {
 		return w.buildOpsTx(terms, nil, gasCoinID, op)
 	})
 	if err != nil {

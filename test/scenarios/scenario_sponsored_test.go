@@ -85,7 +85,8 @@ func testSponsoredSuccess(t *testing.T, c *harness.Cluster, cli *client.Client, 
 		MutableRefs: []genesis.ObjectRefData{{ID: coinID, Version: sender.GetCoin(coinID).Version}},
 	}
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, genesis.MaxTxLifetime)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, genesis.MaxTxLifetime)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)
@@ -202,7 +203,8 @@ func testOutsideLifetimeRefused(t *testing.T, c *harness.Cluster, cli *client.Cl
 		MutableRefs: []genesis.ObjectRefData{{ID: coinID, Version: sender.GetCoin(coinID).Version}},
 	}
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, validUntil)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), gasCoin, validUntil)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)

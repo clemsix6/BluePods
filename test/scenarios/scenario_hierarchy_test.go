@@ -333,7 +333,8 @@ func testSponsoredHierarchyTransfer(t *testing.T, c *harness.Cluster, node0 *har
 		MutableRefs: []genesis.ObjectRefData{{ID: objID, Version: obj.Version}},
 	}
 
-	signed := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, genesis.MaxTxLifetime)
+	signed, err := sender.SignSponsoredOp(op, sponsor.Pubkey(), sponsorGas, genesis.MaxTxLifetime)
+	requireNoErr(t, err)
 
 	hash, err := sponsor.SubmitSponsored(cli, signed)
 	requireNoErr(t, err)
