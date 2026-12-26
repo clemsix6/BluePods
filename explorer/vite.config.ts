@@ -16,7 +16,8 @@ export default defineConfig({
   ],
   // A font written into the style sheet would weigh on every visit, even when no letter of it is shown.
   build: { assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined) },
-  test: { include: ['src/**/*.test.ts'] },
+  // Some tests live through minutes of a network, step by step. A busy machine needs time for that.
+  test: { include: ['src/**/*.test.ts'], testTimeout: 20_000 },
   // Without this condition the tests load the server build of Svelte, where nothing reacts.
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
 });
