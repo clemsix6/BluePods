@@ -161,7 +161,7 @@ func TestBuildSignedTx_Valid(t *testing.T) {
 	var pod [32]byte
 	copy(pod[:], []byte("system_pod_id_for_testing_1234567"))
 
-	txBytes, txHash := buildSignedTx(priv, testTerms, pod, "noop", []byte("args"), nil, nil, nil)
+	txBytes, txHash := mustBuild(t)(buildSignedTx(keySigner{priv}, testTerms, pod, "noop", []byte("args"), nil, nil, nil, nil, nil))
 
 	// Parse the FlatBuffer
 	tx := types.GetRootAsTransaction(txBytes, 0)
@@ -202,7 +202,7 @@ func TestBuildSignedTx_WithMutableRefs(t *testing.T) {
 
 	mutRef := buildMutableRef([32]byte{0xAA}, 5)
 
-	txBytes, _ := buildSignedTx(priv, testTerms, pod, "test", nil, nil, mutRef, nil)
+	txBytes, _ := mustBuild(t)(buildSignedTx(keySigner{priv}, testTerms, pod, "test", nil, nil, mutRef, nil, nil, nil))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 
@@ -230,7 +230,7 @@ func TestBuildSignedTx_WithCreatedObjects(t *testing.T) {
 
 	createdReps := []uint16{0, 10, 50}
 
-	txBytes, _ := buildSignedTx(priv, testTerms, pod, "create", nil, createdReps, nil, nil)
+	txBytes, _ := mustBuild(t)(buildSignedTx(keySigner{priv}, testTerms, pod, "create", nil, createdReps, nil, nil, nil, nil))
 
 	tx := types.GetRootAsTransaction(txBytes, 0)
 

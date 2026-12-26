@@ -67,9 +67,14 @@ func (w *Wallet) ObjectIDs() [][32]byte {
 }
 
 // Save writes the wallet (key, known coin IDs, and trust checkpoint when set)
-// to path.
+// to path. A wallet whose signer keeps its secret cannot be saved.
 func (w *Wallet) Save(path string) error {
-	wf := walletFile{Key: hex.EncodeToString(w.privKey)}
+	secret, err := w.secret()
+	if err != nil {
+		return fmt.Errorf("save wallet:\n%w", err)
+	}
+
+	wf := walletFile{Key: hex.EncodeToString(secret)}
 	for id := range w.coins {
 		wf.Coins = append(wf.Coins, hex.EncodeToString(id[:]))
 	}

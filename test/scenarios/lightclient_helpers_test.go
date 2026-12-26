@@ -29,7 +29,7 @@ const networkPollInterval = 100 * time.Millisecond
 // Mechanically it uses the public primitives (GetIndexAnchor, then
 // GetValidatorTree for the epoch the bundle names) and rebuilds the
 // validator-set hash from the served leaves with index.ValidatorRootOf.
-func mintCheckpoint(t *testing.T, transport *client.QUICTransport) client.Checkpoint {
+func mintCheckpoint(t *testing.T, transport *client.Transport) client.Checkpoint {
 	t.Helper()
 
 	bundle, vt := committeeOfTheBundle(stepCtx(t), t, transport)
@@ -54,7 +54,7 @@ func mintCheckpoint(t *testing.T, transport *client.QUICTransport) client.Checkp
 // bundle's own epoch. A node serves only the tree of the epoch it is in, and right after a
 // boundary its last quorate bundle still belongs to the epoch before: a checkpoint made of
 // both would cover no header of that bundle. It asks again until the two agree.
-func committeeOfTheBundle(ctx context.Context, t *testing.T, transport *client.QUICTransport) (*network.GetIndexAnchorResponse, *network.GetValidatorTreeResponse) {
+func committeeOfTheBundle(ctx context.Context, t *testing.T, transport *client.Transport) (*network.GetIndexAnchorResponse, *network.GetValidatorTreeResponse) {
 	t.Helper()
 
 	ticker := time.NewTicker(networkPollInterval)

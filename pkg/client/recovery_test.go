@@ -10,7 +10,6 @@ import (
 // anything) and a nil-safe coins/objects map.
 func walletOverKey(pk [32]byte, tracked ...[32]byte) *Wallet {
 	w := &Wallet{
-		privKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize),
 		pubKey:  ed25519.PublicKey(append([]byte{}, pk[:]...)),
 		coins:   make(map[[32]byte]*CoinInfo),
 		objects: make(map[[32]byte]bool),
