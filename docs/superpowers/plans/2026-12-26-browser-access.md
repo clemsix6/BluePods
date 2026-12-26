@@ -271,7 +271,7 @@ func (r Record) Expires() time.Time
 
 **The program** registers one function, `bluepods(method, args)`, which returns a promise. **The worker** loads it and passes calls: `{id, method, args}` in, `{id, value}` or `{id, error: {code, message, detail}}` out. **`call.js`** starts the worker once, matches answers to calls, and turns an error into a `BluePodsError` with `code`, `message` and `detail`. **The module** is what a site imports, and goes through it. A test page imports `call.js` directly.
 
-The tagged build adds two methods, so that the chain from the page to the pairing is exercised before there is a node to talk to: `verifySample`, which checks the 67 signatures of `vectors.json` as many times as asked, whole or with one changed, and `crash`, which panics.
+The tagged build adds two methods, so that the chain from the page to the pairing is exercised before there is a node to talk to: `verifySample`, which takes one entry of `vectors.json` and a number of times, checks the aggregate that many times and gives the verdict, and `crash`, which panics. The file stays where it is, in `internal/attest/testdata`: `Serve` gives it to the page, which picks the entries "67 signers" and "67 signers, one replaced".
 
 - [ ] **Check:** with a program that ends or panics, every pending call and every later one is rejected with code `internal`, and none waits for ever. Tested in task 2.4, page `crash`.
 - [ ] **Check:** `just web` twice in a row gives the same `bluepods.wasm`, compared by hash.
@@ -347,7 +347,7 @@ type Report struct {
 - Each page reports each check, then `done`. A test fails on a reported error, on a missing check, and after 60 seconds.
 - **The job:** Chrome and Firefox only, one after the other, `timeout-minutes: 10`, on the paths of task 1.4. It prints both versions first. The browsers are those of the runner image, not downloaded.
 
-- [ ] **Test** `TestLibrary_Sample`: 67 signatures verified over and over for at least one second, one changed refused, while a timer of the page keeps firing at least every 100 ms. The report gives the longest gap. Run on the page's own thread, the same test must fail: do it once and quote it.
+- [ ] **Test** `TestLibrary_Sample`: the aggregate of 67 signers verified over and over for at least one second, the one with a signer replaced refused, while a timer of the page keeps firing at least every 100 ms. The report gives the longest gap. Run on the page's own thread, the same test must fail: do it once and quote it.
 - [ ] **Test** `TestLibrary_Keys`: every check of task 2.3.
 - [ ] **Test** `TestLibrary_Crash`: the check of task 2.2.
 - [ ] **Check:** break one assertion on purpose, see the test fail in both browsers, restore it. Quote the failure.
