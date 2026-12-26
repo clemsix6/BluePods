@@ -1,0 +1,180 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/zeebo/blake3"
+
+	"BluePods/internal/genesis"
+)
+
+// defaultEpochLength is the epoch length written into a network file when the
+// command line names none. The file itself always states it.
+const defaultEpochLength = 1000
+
+// cmdNetwork dispatches the network subcommands. None of them talks to a node.
+func cmdNetwork(e *env, args []string) error {
+	if len(args) == 0 {
+		return errors.New("network requires a subcommand: founder, new")
+	}
+
+	switch args[0] {
+	case "founder":
+		return cmdNetworkFounder(e, args[1:], os.Stdout)
+	case "new":
+		return cmdNetworkNew(args[1:], os.Stdout, os.Stderr)
+	default:
+		return fmt.Errorf("unknown network subcommand: %s", args[0])
+	}
+}
+
+// cmdNetworkFounder prints the founder entry of a node key.
+func cmdNetworkFounder(e *env, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("network founder", flag.ContinueOnError)
+	keyPath := fs.String("key", e.keyPath, "node key file (generated if missing)")
+	address := fs.String("quic", "", "host:port the other nodes dial")
+	stake := fs.Uint64("stake", 0, "bonded stake")
+
+	if err := parseAll(fs, args); err != nil {
+		return err
+	}
+
+	// An ephemeral key would found a network no node can join.
+	if *keyPath == "" {
+		return errors.New("--key is required")
+	}
+
+	key, err := loadOrGenerateKey(*keyPath)
+	if err != nil {
+		return err
+	}
+
+	founder, err := genesis.NewFounder(key, *address, *stake)
+	if err != nil {
+		return fmt.Errorf("build founder entry:\n%w", err)
+	}
+
+	if err := json.NewEncoder(out).Encode(founder); err != nil {
+		return fmt.Errorf("write founder entry:\n%w", err)
+	}
+
+	return nil
+}
+
+// cmdNetworkNew writes a checked network file to out and its fingerprint to info.
+func cmdNetworkNew(args []string, out, info io.Writer) error {
+	network, err := parseNetworkFlags(args)
+	if err != nil {
+		return err
+	}
+
+	data, err := json.MarshalIndent(network, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode network file:\n%w", err)
+	}
+	data = append(data, '\n')
+
+	checked, err := genesis.ParseNetwork(data)
+	if err != nil {
+		return err
+	}
+
+	if _, err := out.Write(data); err != nil {
+		return fmt.Errorf("write network file:\n%w", err)
+	}
+
+	fmt.Fprintf(info, "fingerprint: %x\n", checked.ID())
+
+	return nil
+}
+
+// parseNetworkFlags assembles the network described on the command line.
+func parseNetworkFlags(args []string) (*genesis.Network, error) {
+	network := &genesis.Network{Founders: []genesis.Founder{}, Coins: []genesis.Coin{}}
+
+	fs := flag.NewFlagSet("network new", flag.ContinueOnError)
+	fs.StringVar(&network.Name, "name", "", "network name")
+	podPath := fs.String("system-pod", "", "system pod WASM file")
+	fs.Uint64Var(&network.EpochLength, "epoch-length", defaultEpochLength, "rounds per epoch")
+	fs.IntVar(&network.MaxChurn, "max-churn", 0, "validator changes per epoch (0 = unlimited)")
+	fs.Func("founder", "founder entry file (repeatable)", func(path string) error {
+		return addFounder(network, path)
+	})
+	fs.Func("coin", "starting coin as <pubkey-hex>=<amount> (repeatable)", func(value string) error {
+		return addCoin(network, value)
+	})
+
+	if err := parseAll(fs, args); err != nil {
+		return nil, err
+	}
+
+	wasm, err := os.ReadFile(*podPath)
+	if err != nil {
+		return nil, fmt.Errorf("read --system-pod:\n%w", err)
+	}
+	network.SystemPod = blake3.Sum256(wasm)
+
+	return network, nil
+}
+
+// parseAll parses args and refuses any that no flag takes: parsing stops at the
+// first one, so the flags after it would be ignored.
+func parseAll(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	return nil
+}
+
+// addFounder appends the founder entry stored at path.
+func addFounder(network *genesis.Network, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read founder entry:\n%w", err)
+	}
+
+	founder, err := genesis.ParseFounder(data)
+	if err != nil {
+		return err
+	}
+
+	network.Founders = append(network.Founders, founder)
+
+	return nil
+}
+
+// addCoin appends the starting coin written as <pubkey-hex>=<amount>.
+func addCoin(network *genesis.Network, value string) error {
+	owner, amount, found := strings.Cut(value, "=")
+	if !found {
+		return errors.New("want <pubkey-hex>=<amount>")
+	}
+
+	var coin genesis.Coin
+
+	if err := coin.Owner.UnmarshalText([]byte(owner)); err != nil {
+		return fmt.Errorf("coin owner:\n%w", err)
+	}
+
+	parsed, err := strconv.ParseUint(amount, 10, 64)
+	if err != nil {
+		return fmt.Errorf("coin amount:\n%w", err)
+	}
+	coin.Amount = parsed
+
+	network.Coins = append(network.Coins, coin)
+
+	return nil
+}

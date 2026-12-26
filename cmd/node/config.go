@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+
+	"BluePods/internal/genesis"
 )
 
 // Config holds the node configuration.
@@ -37,6 +39,9 @@ type Config struct {
 
 	// InitialMint is the amount of tokens to mint at genesis.
 	InitialMint uint64
+
+	// Network is the network file the node was given; nil without one.
+	Network *genesis.Network
 
 	// SystemPodPath is the path to the system pod WASM file.
 	SystemPodPath string
@@ -103,6 +108,7 @@ func parseFlags() (*Config, error) {
 	flag.StringVar(&cfg.DataPath, "data", "./data", "Data directory path")
 	flag.StringVar(&cfg.QUICAddress, "quic", ":9000", "QUIC P2P address")
 	flag.StringVar(&cfg.KeyPath, "key", "", "Ed25519 private key path (generates new if missing)")
+	networkPath := flag.String("network", "", "Network file naming the founders, starting coins and shared settings")
 	flag.BoolVar(&cfg.Bootstrap, "bootstrap", false, "Bootstrap mode (genesis validator)")
 	flag.BoolVar(&cfg.Listener, "listener", false, "Listener mode (observe only, no consensus)")
 	flag.StringVar(&cfg.BootstrapAddr, "bootstrap-addr", "", "Bootstrap node address to connect to (for sync)")
@@ -123,6 +129,10 @@ func parseFlags() (*Config, error) {
 	flag.BoolVar(&cfg.InsecureBootstrap, "insecure-bootstrap", false, "Join without a trusted checkpoint, trusting the bootstrap for both the state and its judge")
 	flag.Parse()
 
+	if err := cfg.loadNetwork(*networkPath); err != nil {
+		return nil, err
+	}
+
 	if err := cfg.validateLogFormat(); err != nil {
 		return nil, err
 	}
@@ -132,6 +142,22 @@ func parseFlags() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// loadNetwork reads the network file at path into the config, when one is named.
+func (c *Config) loadNetwork(path string) error {
+	if path == "" {
+		return nil
+	}
+
+	network, err := genesis.LoadNetwork(path)
+	if err != nil {
+		return fmt.Errorf("--network %s:\n%w", path, err)
+	}
+
+	c.Network = network
+
+	return nil
 }
 
 // validateTrustAnchor requires every syncing node to pin a trust anchor before

@@ -39,6 +39,12 @@ Global flags:
                       proofs against.
 
 Commands:
+  network founder --key <file> --quic <addr> --stake <n>
+                                         Print this node's founder entry
+  network new --name <s> --system-pod <wasm> [--epoch-length <n>]
+              [--max-churn <n>] --founder <entry.json>... --coin <pubkey-hex>=<amount>...
+                                         Write a network file (stdout) and
+                                         print its fingerprint (stderr)
   status                                 Show round, epoch, validator count, last commit
   validators                             List validators (pubkey hex, QUIC addr)
   coin faucet <pubkey-hex> <amount>      Mint a coin to a public key
@@ -196,6 +202,8 @@ type env struct {
 // dispatch routes a subcommand name to its handler.
 func dispatch(e *env, cmd string, args []string) error {
 	switch cmd {
+	case "network":
+		return cmdNetwork(e, args)
 	case "status":
 		return cmdStatus(e)
 	case "validators":
