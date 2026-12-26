@@ -887,8 +887,14 @@ func poolUnlockedStorage(split FeeSplit, storage uint64) FeeSplit {
 
 // unusedStorage returns the part of a withheld storage deposit that no object
 // locked: a transaction pays for every object it declares, and its pod may create
-// fewer. The tracker holds each created object's deposit, on every node.
+// fewer. The tracker holds each created object's deposit, on every node. A free
+// transaction withholds nothing, so its declared creations, whose number only the size
+// of the transaction bounds, are not looked up.
 func (d *DAG) unusedStorage(tx *types.Transaction, txHash Hash, withheld uint64) uint64 {
+	if withheld == 0 {
+		return 0
+	}
+
 	var locked uint64
 	for i := 0; i < tx.CreatedObjectsReplicationLength(); i++ {
 		locked = safeAdd(locked, d.tracker.getFees(types.CreatedObjectID(txHash, uint32(i))))

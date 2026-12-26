@@ -203,3 +203,24 @@ func (r *commitRig) commitCreation(t *testing.T, spec rigTx) Hash {
 
 	return created
 }
+
+// TestUnusedDeposit_NothingWithheldCostsNothing declares many creations on a transaction
+// that paid no deposit, such as a free registration. With nothing to give back there is
+// nothing to look up: one lookup per declared creation would let anyone slow every node
+// down for free.
+func TestUnusedDeposit_NothingWithheldCostsNothing(t *testing.T) {
+	rig := newCommitRig(t, true)
+	key, _ := newAccount(t)
+
+	atx := types.GetRootAsAttestedTransaction(rig.sign(rigTx{key: key, fn: "register_validator", reps: make([]uint16, 1000)}), 0)
+	tx := atx.Transaction(nil)
+
+	allocs := testing.AllocsPerRun(10, func() {
+		if unused := rig.dag.unusedStorage(tx, Hash{0x01}, 0); unused != 0 {
+			t.Errorf("%d given back out of a deposit of 0", unused)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("%v allocations to give back nothing: the declared creations are looked up", allocs)
+	}
+}

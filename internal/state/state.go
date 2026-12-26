@@ -654,17 +654,23 @@ func writeObjectOwner(data []byte, newOwner [32]byte, newParentKind byte, newVer
 // reads the same network-uniform declared set the accounting uses, not the pod
 // output, so on every holder the two agree.
 func (s *State) applyDeletedObjects(tx *types.Transaction) {
-	data := tx.DeletedObjectsBytes()
-	const idSize = 32
-
 	sender := extractSender(tx)
 
-	for i := 0; i+idSize <= len(data); i += idSize {
-		var id Hash
-		copy(id[:], data[i:i+idSize])
-
+	for _, id := range declaredDeletions(tx) {
 		s.deleteHeldContent(id, sender)
 	}
+}
+
+// declaredDeletions lists the objects a transaction declares deleted.
+func declaredDeletions(tx *types.Transaction) []Hash {
+	data := tx.DeletedObjectsBytes()
+	ids := make([]Hash, 0, len(data)/len(Hash{}))
+
+	for ; len(data) >= len(Hash{}); data = data[len(Hash{}):] {
+		ids = append(ids, Hash(data[:len(Hash{})]))
+	}
+
+	return ids
 }
 
 // deleteHeldContent removes a deleted object's stored content, but only for a
