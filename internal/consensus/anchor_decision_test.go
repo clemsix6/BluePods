@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -277,213 +278,137 @@ func TestAnchorStatusSubQuorumBlameUndecided(t *testing.T) {
 	}
 }
 
-// buildSplitRound sets up an undecided round N whose designated producer has a
-// single vertex V that two of four round-N+1 producers cite and two ignore, then
-// designates the round-N+1 anchor. anchorCites controls whether that anchor cites
-// V (so V enters its causal history) or nothing. It returns V and the anchor hash.
-func buildSplitRound(t *testing.T, dag *DAG, vals []testValidator, round uint64, anchorCites bool) (v, anchor Hash) {
+// layAbove adds a round of vertices citing the ones below. The designated member, if it is
+// one of them, comes first, the last absent members sign nothing, and the last omitting ones of those that do
+// leave the target out. It returns the round.
+func layAbove(t *testing.T, dag *DAG, vals []testValidator, round uint64, below []Hash, target Hash, omitting, absent int) []Hash {
 	t.Helper()
 
-	producer := designatedProducer(t, dag, vals, round)
-	v = addDagVertex(t, dag, producer, round, nil)
-
-	anchorer := designatedProducer(t, dag, vals, round+1)
-	rest := others(vals, anchorer) // three non-anchor validators
-
-	// The anchor supports V (cites it) or blames (cites nothing). Either way the
-	// round is a two/two split — undecided, never a direct verdict — so the outcome
-	// is forced through the indirect rule. The rest fill in to keep supporters and
-	// blamers at two each.
-	anchorParents := []Hash(nil)
-	restSupporters := 2 // anchor blames → need two rest supporters
-	if anchorCites {
-		anchorParents = []Hash{v}
-		restSupporters = 1 // anchor supports → need one rest supporter
+	designated, _ := dag.anchorProducerFor(round)
+	members := slices.Clone(vals)
+	if i := slices.IndexFunc(members, func(v testValidator) bool { return v.pubKey == designated }); i > 0 {
+		members[0], members[i] = members[i], members[0]
 	}
-	anchor = addDagVertex(t, dag, anchorer, round+1, anchorParents)
+	members = members[:len(members)-absent]
 
-	for i, c := range rest {
-		if i < restSupporters {
-			addDagVertex(t, dag, c, round+1, []Hash{v})
-		} else {
-			addDagVertex(t, dag, c, round+1, nil)
+	var layer []Hash
+	for i, v := range members {
+		parents := below
+		if i >= len(members)-omitting {
+			parents = withoutHash(below, target)
 		}
+		layer = append(layer, addDagVertex(t, dag, v, round, parents))
 	}
 
-	return v, anchor
+	return layer
 }
 
-// certifyAnchor makes the round-N+1 designated anchor certified by having three of
-// four round-N+2 producers cite it.
-func certifyAnchor(t *testing.T, dag *DAG, vals []testValidator, round uint64, anchor Hash) {
+// buildSplitRound lays full rounds up to round N, then the votes of round N+1 on its
+// designated vertex V: the last absent members do not vote, and omitting of the others
+// leave V out. It returns V and the votes.
+func buildSplitRound(t *testing.T, dag *DAG, vals []testValidator, round uint64, omitting, absent int) (v Hash, votes []Hash) {
 	t.Helper()
 
-	anchorer := designatedProducer(t, dag, vals, round+1)
-	for _, c := range others(vals, anchorer)[:3] {
-		addDagVertex(t, dag, c, round+2, []Hash{anchor})
+	layFilledRounds(t, dag, vals, round)
+	v = designatedVertex(t, dag, round)
+
+	return v, layAbove(t, dag, vals, round+1, dag.store.getByRound(round), v, omitting, absent)
+}
+
+// designatedVertex returns the vertex of a round's designated member.
+func designatedVertex(t *testing.T, dag *DAG, round uint64) Hash {
+	t.Helper()
+
+	producer, _ := dag.anchorProducerFor(round)
+	hashes, ok := dag.store.getByRoundProducer(round, producer)
+	if !ok {
+		t.Fatalf("round %d: no designated vertex", round)
+	}
+
+	return hashes[0]
+}
+
+// layFilled adds a full round citing everything below, and returns it.
+func layFilled(t *testing.T, dag *DAG, vals []testValidator, round uint64, below []Hash) []Hash {
+	t.Helper()
+
+	return layAbove(t, dag, vals, round, below, Hash{}, 0, 0)
+}
+
+// requireDecision fails the test unless the round has the given decision.
+func requireDecision(t *testing.T, dag *DAG, round uint64, want anchorDecision) {
+	t.Helper()
+
+	if got := dag.anchorStatus(round); got != want {
+		t.Fatalf("round %d decided %+v, want %+v", round, got, want)
 	}
 }
 
 // TestAnchorStatusIndirectCommit verifies the indirect rule: an undecided round is
-// committed when its designated producer's vertex sits in the causal history of
-// the first later certified anchor.
+// committed when the votes behind the first certified anchor two rounds up leave a quorum
+// possible for its designated vertex. The anchor of the next round, certified as well,
+// settles nothing.
 func TestAnchorStatusIndirectCommit(t *testing.T) {
 	vals, dag := newDecisionDAG(t)
 
 	const round = 3
-	v, anchor := buildSplitRound(t, dag, vals, round, true) // anchor cites V
-	certifyAnchor(t, dag, vals, round, anchor)
+	v, votes := buildSplitRound(t, dag, vals, round, 1, 1)
+	requireDecision(t, dag, round, anchorDecision{kind: anchorWait})
 
-	dec := dag.anchorStatus(round)
-	if dec.kind != anchorCommit || dec.anchor != v {
-		t.Fatalf("expected indirect commit(%x), got kind=%d anchor=%x", v[:4], dec.kind, dec.anchor[:4])
-	}
+	above := layFilled(t, dag, vals, round+2, votes)
+	requireDecision(t, dag, round, anchorDecision{kind: anchorWait})
+
+	layFilled(t, dag, vals, round+3, above)
+	requireDecision(t, dag, round, anchorDecision{kind: anchorCommit, anchor: v})
 }
 
-// TestAnchorStatusIndirectSkip verifies the indirect rule's other branch: an
-// undecided round is skipped when no vertex of its designated producer sits in the
-// first later certified anchor's causal history.
+// TestAnchorStatusIndirectSkip verifies the indirect rule's other branch: an undecided
+// round is skipped when the votes behind that anchor leave no quorum possible, although
+// some of them cite the designated vertex.
 func TestAnchorStatusIndirectSkip(t *testing.T) {
 	vals, dag := newDecisionDAG(t)
 
 	const round = 3
-	_, anchor := buildSplitRound(t, dag, vals, round, false) // anchor cites nothing
-	certifyAnchor(t, dag, vals, round, anchor)
+	_, votes := buildSplitRound(t, dag, vals, round, 2, 0)
+	layFilled(t, dag, vals, round+3, layFilled(t, dag, vals, round+2, votes))
 
-	if dec := dag.anchorStatus(round); dec.kind != anchorSkip {
-		t.Fatalf("expected indirect skip, got kind=%d", dec.kind)
-	}
+	requireDecision(t, dag, round, anchorDecision{kind: anchorSkip})
 }
 
-// TestAnchorStatusWaitsUntilLaterAnchorDecided verifies that an undecided round
-// returns WAIT while no later anchor has a direct verdict, and flips to a decision
-// once a later anchor is certified.
-func TestAnchorStatusWaitsUntilLaterAnchorDecided(t *testing.T) {
-	vals, dag := newDecisionDAG(t)
-
-	const round = 3
-	v, anchor := buildSplitRound(t, dag, vals, round, true)
-
-	if dec := dag.anchorStatus(round); dec.kind != anchorWait {
-		t.Fatalf("expected wait before any later anchor is decided, got kind=%d", dec.kind)
+// TestAnchorStatusPastALaterOpenRound has round N wait for an anchor while round N+2 is not
+// certified, though the anchor of round N+3 is. A round N+2 that can never be certified, on
+// any node, cannot be the resolving anchor: the scan passes it, or the cursor would stop
+// for good. One that may still be certified could decide round N otherwise once the
+// missing vote arrives, so the scan waits for it.
+func TestAnchorStatusPastALaterOpenRound(t *testing.T) {
+	tests := []struct {
+		name     string // name describes the votes on round N+2
+		omitting int    // omitting is how many votes leave its designated vertex out
+		absent   int    // absent is how many members did not vote
+		waits    bool   // waits is set when round N must wait
+	}{
+		{name: "split in two, every vote in", omitting: 2},
+		{name: "split, a member dead", omitting: 2, absent: 1},
+		{name: "blamed by a quorum", omitting: 3},
+		{name: "one vote against, one missing", omitting: 1, absent: 1, waits: true},
 	}
 
-	certifyAnchor(t, dag, vals, round, anchor)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vals, dag := newDecisionDAG(t)
 
-	dec := dag.anchorStatus(round)
-	if dec.kind != anchorCommit || dec.anchor != v {
-		t.Fatalf("expected commit(%x) once the later anchor is certified, got kind=%d", v[:4], dec.kind)
-	}
-}
+			const round = 3
+			v, votes := buildSplitRound(t, dag, vals, round, 1, 1)
+			below := layFilled(t, dag, vals, round+2, votes)
+			later := layAbove(t, dag, vals, round+3, below, designatedVertex(t, dag, round+2), tt.omitting, tt.absent)
+			layFilled(t, dag, vals, round+4, later)
 
-// TestAnchorStatusResolvesPastCertImpossibleLaterRound is the liveness half of the
-// former "waits past later undecided" case: an undecided round scans PAST a later
-// undecided round whose designated anchor is CERTIFICATION-IMPOSSIBLE — a complete
-// round-N+2 frontier split two/two, capping achievable support at 1/2 below the 2/3
-// quorum — to reach a further certified anchor, and resolves by causal membership.
-// A cert-impossible round can never certify on any node, so it can never be the
-// resolving anchor; passing it is safe and unwedges the cursor. Before the fix this
-// WAITed forever (the permanent commit wedge).
-func TestAnchorStatusResolvesPastCertImpossibleLaterRound(t *testing.T) {
-	vals, dag := newDecisionDAG(t)
-
-	const round = 3
-	v, a1 := buildSplitRound(t, dag, vals, round, true) // round N undecided; anchor a1 cites V
-
-	// Round N+1 is itself undecided with a COMPLETE round-N+2 frontier split two/two:
-	// two producers cite a1, two cite nothing of it. Neither quorum forms, and the two
-	// blamers cap achievable support below the 2/3 quorum — so round N+1 is
-	// certification-impossible and can never be the resolver.
-	anchorer2 := designatedProducer(t, dag, vals, round+2)
-	rest2 := others(vals, anchorer2)
-	a2 := addDagVertex(t, dag, anchorer2, round+2, []Hash{a1}) // supports N+1 (and carries a1→V)
-	addDagVertex(t, dag, rest2[0], round+2, []Hash{a1})        // supports N+1
-	addDagVertex(t, dag, rest2[1], round+2, nil)               // blames N+1
-	addDagVertex(t, dag, rest2[2], round+2, nil)               // blames N+1
-
-	// A certified anchor two rounds ahead. Because round N+1 is cert-impossible, the
-	// scan passes it and this anchor resolves round N: V sits in a2's causal history
-	// via a1, so round N commits V.
-	for _, c := range others(vals, anchorer2)[:3] {
-		addDagVertex(t, dag, c, round+3, []Hash{a2})
-	}
-
-	dec := dag.anchorStatus(round)
-	if dec.kind != anchorCommit || dec.anchor != v {
-		t.Fatalf("must resolve past a cert-impossible later round and commit(%x), got kind=%d anchor=%x", v[:4], dec.kind, dec.anchor[:4])
-	}
-}
-
-// TestAnchorStatusWaitsPastIncompleteLaterRound is the anti-fork safety half: an
-// undecided round must NOT be resolved by skipping past a later undecided round
-// whose stored round-N+2 blame is still THIN. Here one holder is absent and only
-// one stored vertex blames the later anchor (1/4 < 1/3): the absent holder counts
-// as a potential supporter, so achievable support (3/4) still reaches the quorum —
-// the withheld vertex could yet cite the later anchor and lift it to certification,
-// making it the true resolving anchor. A node with fuller evidence could then
-// decide differently, so the rule must WAIT and self-heal when the missing vertex
-// arrives, even though a certified anchor exists two rounds ahead. This is the
-// delayed-not-lost (load) form of the frontier.
-func TestAnchorStatusWaitsPastIncompleteLaterRound(t *testing.T) {
-	vals, dag := newDecisionDAG(t)
-
-	const round = 3
-	_, a1 := buildSplitRound(t, dag, vals, round, true)
-
-	// Round N+1 is undecided with an INCOMPLETE round-N+2 frontier and thin stored
-	// blame: two supporters, one blamer, one holder absent. Achievable support is
-	// 3/4 ≥ 2/3, so certification is not ruled out.
-	anchorer2 := designatedProducer(t, dag, vals, round+2)
-	rest2 := others(vals, anchorer2)
-	a2 := addDagVertex(t, dag, anchorer2, round+2, []Hash{a1}) // supports N+1
-	addDagVertex(t, dag, rest2[0], round+2, []Hash{a1})        // supports N+1
-	addDagVertex(t, dag, rest2[1], round+2, nil)               // blames N+1
-	// rest2[2] withheld → a potential supporter, keeping certification possible.
-
-	// A certified anchor two rounds ahead IS present, so only the still-possible
-	// certification keeps the cursor waiting — not an absent resolver.
-	for _, c := range others(vals, anchorer2)[:3] {
-		addDagVertex(t, dag, c, round+3, []Hash{a2})
-	}
-
-	if dec := dag.anchorStatus(round); dec.kind != anchorWait {
-		t.Fatalf("must wait on a later undecided round that could still certify, got kind=%d", dec.kind)
-	}
-}
-
-// TestAnchorStatusResolvesPastDeadProducerLaterRound is the dead-producer form: a
-// later undecided round whose round-N+2 frontier is INCOMPLETE — one holder never
-// produced (crashed) — still resolves when the STORED blame already rules
-// certification out. Two of four stored vertices blame the later anchor (1/2 ≥
-// 1/3), so even counting the absent holder as a potential supporter the achievable
-// support (1/2) is below the 2/3 quorum: no future vertex can certify the round,
-// dead or alive. The scan must pass it and let the certified anchor beyond resolve
-// the wedged round. Requiring a complete frontier here would let a dead producer
-// block the predicate forever, reintroducing the permanent wedge.
-func TestAnchorStatusResolvesPastDeadProducerLaterRound(t *testing.T) {
-	vals, dag := newDecisionDAG(t)
-
-	const round = 3
-	v, a1 := buildSplitRound(t, dag, vals, round, true) // round N undecided; a1 cites V
-
-	// Round N+1 undecided, frontier incomplete: one supporter, two stored blamers,
-	// one holder dead (no vertex, ever). Achievable support 1/2 < 2/3 → impossible.
-	anchorer2 := designatedProducer(t, dag, vals, round+2)
-	rest2 := others(vals, anchorer2)
-	a2 := addDagVertex(t, dag, anchorer2, round+2, []Hash{a1}) // supports N+1 (and carries a1→V)
-	addDagVertex(t, dag, rest2[0], round+2, nil)               // blames N+1
-	addDagVertex(t, dag, rest2[1], round+2, nil)               // blames N+1
-	// rest2[2] dead → absent, counted as a potential supporter — still not enough.
-
-	// The certified anchor two rounds ahead: the scan passes the cert-impossible
-	// round N+1 and resolves round N by causal membership (a2→a1→V), committing V.
-	for _, c := range others(vals, anchorer2)[:3] {
-		addDagVertex(t, dag, c, round+3, []Hash{a2})
-	}
-
-	dec := dag.anchorStatus(round)
-	if dec.kind != anchorCommit || dec.anchor != v {
-		t.Fatalf("must resolve past a dead-producer cert-impossible round and commit(%x), got kind=%d anchor=%x", v[:4], dec.kind, dec.anchor[:4])
+			want := anchorDecision{kind: anchorCommit, anchor: v}
+			if tt.waits {
+				want = anchorDecision{kind: anchorWait}
+			}
+			requireDecision(t, dag, round, want)
+		})
 	}
 }
 
@@ -526,35 +451,6 @@ func TestAnchorCertImpossibleEquivocatorCountsAsSupporter(t *testing.T) {
 	}
 }
 
-// TestAnchorStatusSkipsPastLaterBlame verifies the complementary liveness case: an
-// undecided round scans PAST a later directly-blamed (decided-skip) round to reach
-// the first later certified anchor, and commits when its producer sits in that
-// anchor's causal history.
-func TestAnchorStatusSkipsPastLaterBlame(t *testing.T) {
-	vals, dag := newDecisionDAG(t)
-
-	const round = 3
-	v, _ := buildSplitRound(t, dag, vals, round, true) // round N undecided
-
-	// Round N+1 is directly blamed: a round-N+2 quorum cites no vertex of its anchor.
-	// The round-N+2 anchor cites V, so V enters its causal history, and by citing a
-	// round-N vertex rather than the round-N+1 anchor it is itself a blamer of N+1.
-	anchorer2 := designatedProducer(t, dag, vals, round+2)
-	rest2 := others(vals, anchorer2)
-	a2 := addDagVertex(t, dag, anchorer2, round+2, []Hash{v}) // cites V, blames N+1
-	addDagVertex(t, dag, rest2[0], round+2, nil)              // blames N+1
-	addDagVertex(t, dag, rest2[1], round+2, nil)              // blames N+1
-
-	for _, c := range others(vals, anchorer2)[:3] {
-		addDagVertex(t, dag, c, round+3, []Hash{a2}) // certify the round-N+2 anchor
-	}
-
-	dec := dag.anchorStatus(round)
-	if dec.kind != anchorCommit || dec.anchor != v {
-		t.Fatalf("must scan past a later blamed round to a certified anchor and commit(%x), got kind=%d anchor=%x", v[:4], dec.kind, dec.anchor[:4])
-	}
-}
-
 // TestAnchorStatusEpochTailResolves verifies I2: a split at the last round of an
 // epoch resolves via a next-epoch anchor. The forward scan crosses the boundary
 // only because the one-epoch-ahead holder snapshot is frozen; without it the tail
@@ -572,9 +468,9 @@ func TestAnchorStatusEpochTailResolves(t *testing.T) {
 	dag.nextEpochHolders = snapshotOf(dag.validators)
 	dag.publishEpochMirror() // HoldersForEpoch resolves through the mirror, not these fields directly
 
-	const round = 8 // last round of epoch 1 (2*epochLength); round+1 = 9 is epoch 2
-	v, anchor := buildSplitRound(t, dag, vals, round, true)
-	certifyAnchor(t, dag, vals, round, anchor)
+	const round = 8 // last round of epoch 1 (2*epochLength); the rounds above are in epoch 2
+	v, votes := buildSplitRound(t, dag, vals, round, 1, 1)
+	layFilled(t, dag, vals, round+3, layFilled(t, dag, vals, round+2, votes))
 
 	// Without the frozen next-epoch snapshot the round-9 stake set does not resolve,
 	// so the tail can only WAIT.
