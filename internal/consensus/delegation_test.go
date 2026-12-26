@@ -7,6 +7,7 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"BluePods/internal/types"
+	"BluePods/internal/validators"
 )
 
 // TestDelegationID checks the position ID is deterministic and distinct per pair.
@@ -249,9 +250,9 @@ func TestHandleUndelegate_RemovesPositionAndLowersTotal(t *testing.T) {
 	}
 }
 
-// TestDelegationsFor_EnumeratesPositions checks the enumerator returns every
+// TestDelegations_EnumeratesPositions checks the enumerator returns every
 // delegation position targeting a validator after multiple delegate txs.
-func TestDelegationsFor_EnumeratesPositions(t *testing.T) {
+func TestDelegations_EnumeratesPositions(t *testing.T) {
 	dag, store, validator, vCoin := bondTestDAG(t, 1000)
 	defer dag.Close()
 
@@ -272,9 +273,9 @@ func TestDelegationsFor_EnumeratesPositions(t *testing.T) {
 		t.Fatal("SetFeeSystem must store the DelegationEnumerator")
 	}
 
-	entries := dag.delegations.DelegationsFor(validator)
+	entries := dag.delegations.Delegations()[validator]
 	if len(entries) != 2 {
-		t.Fatalf("DelegationsFor returned %d entries, want 2", len(entries))
+		t.Fatalf("the enumerator returned %d entries, want 2", len(entries))
 	}
 
 	byOwner := map[[32]byte]uint64{}
@@ -293,7 +294,7 @@ func TestSplitValidatorReward(t *testing.T) {
 	d1 := [32]byte{0xD1}
 	d2 := [32]byte{0xD2}
 
-	validatorAmt, dels := splitValidatorReward(1000, 600, 1000, []delegatorShare{
+	validatorAmt, dels := splitValidatorReward(1000, 600, 1000, []validators.Delegation{
 		{Delegator: d1, Amount: 100},
 		{Delegator: d2, Amount: 300},
 	})
@@ -324,7 +325,7 @@ func TestSplitValidatorReward_RemainderToValidator(t *testing.T) {
 
 	// reward 100, no self-stake, no commission, three equal delegators: 100/3
 	// each truncates to 33, leaving a remainder of 1 for the validator.
-	validatorAmt, dels := splitValidatorReward(100, 0, 0, []delegatorShare{
+	validatorAmt, dels := splitValidatorReward(100, 0, 0, []validators.Delegation{
 		{Delegator: d1, Amount: 1},
 		{Delegator: d2, Amount: 1},
 		{Delegator: d3, Amount: 1},
@@ -359,14 +360,14 @@ func TestSplitValidatorReward_NoDelegators(t *testing.T) {
 // delegation share, on distinct capital, with no double-credit and exact
 // conservation.
 func TestSplitValidatorReward_SelfDelegation(t *testing.T) {
-	self := [32]byte{0x5E, 0x1F}
-	other := [32]byte{0x07}
+	self := Hash{0x5E, 0x1F}
+	other := Hash{0x07}
 
 	// selfStake 600; the validator also self-delegated 200; another delegator 200.
 	// Total stake 1000, reward 1000, commission 10%.
 	// self-stake share = 600; delegated portion = 400; commission = 40 → validator
 	// keeps 640. Remaining 360 split pro-rata of {200, 200}: 180 each.
-	validatorAmt, dels := splitValidatorReward(1000, 600, 1000, []delegatorShare{
+	validatorAmt, dels := splitValidatorReward(1000, 600, 1000, []validators.Delegation{
 		{Delegator: self, Amount: 200},
 		{Delegator: other, Amount: 200},
 	})

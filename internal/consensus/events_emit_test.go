@@ -738,6 +738,29 @@ func TestCommitAnchorBatch_EmitsAnchorCommitted(t *testing.T) {
 	}
 }
 
+// TestApplyBatch_EmitsVertexCommitted checks every vertex of a batch is announced with
+// its producer and its own round, whatever round decided the batch.
+func TestApplyBatch_EmitsVertexCommitted(t *testing.T) {
+	vals, vs := newTestValidatorSet(2)
+	dag := New(newTestStorage(t), vs, nil, testSystemPod, 0, vals[0].privKey, nil)
+	defer dag.Close()
+
+	batch := []Hash{addDagVertex(t, dag, vals[0], 3, nil), addDagVertex(t, dag, vals[1], 4, nil)}
+	buf := captureEvents(t)
+	dag.applyBatch(5, batch)
+
+	recs := eventsNamed(t, buf, events.EvVertexCommitted)
+	if len(recs) != len(batch) {
+		t.Fatalf("want %d %s events, got %d: %v", len(batch), events.EvVertexCommitted, len(recs), recs)
+	}
+	for i, rec := range recs {
+		vertex, producer := hex.EncodeToString(batch[i][:]), hex.EncodeToString(vals[i].pubKey[:])
+		if rec["vertex"] != vertex || rec["producer"] != producer || rec["round"] != float64(3+i) {
+			t.Errorf("event %d = %v, want vertex %s of %s at round %d", i, rec, vertex, producer, 3+i)
+		}
+	}
+}
+
 // TestCommitNextRound_EmitsRoundSkipped checks a blamed (skipped) round emits
 // consensus.round.skipped. Setup mirrors TestAnchorStatusDirectBlame: a
 // round-N+1 stake quorum citing nothing of the designated producer.
@@ -800,7 +823,7 @@ func TestDistributeEpochRewards_EmitsRewardsDistributed(t *testing.T) {
 	dag.epochFees[0] = 1000
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	recs := eventsNamed(t, buf, events.EvRewardsDistributed)
 	if len(recs) != 1 {
@@ -829,7 +852,7 @@ func TestDistributeEpochRewards_NoFeeSystem_NoRewardsEvent(t *testing.T) {
 	// No SetFeeSystem call: feeParams and coinStore stay nil.
 
 	buf := captureEvents(t)
-	dag.distributeEpochRewards(0, 0)
+	dag.distributeEpochRewards(0, dag.freezeHolders(dag.validators.All()), 0)
 
 	if recs := eventsNamed(t, buf, events.EvRewardsDistributed); len(recs) != 0 {
 		t.Fatalf("no fee system wired: want 0 %s events, got %d", events.EvRewardsDistributed, len(recs))

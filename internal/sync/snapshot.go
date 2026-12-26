@@ -20,7 +20,7 @@ const (
 	// snapshotVersion is the snapshot format version. It changes with every change of
 	// the fields a snapshot carries, so one in another format is rejected outright
 	// rather than decoded against this one.
-	snapshotVersion = 19
+	snapshotVersion = 20
 
 	// objectIDSize is the size of an object ID in bytes.
 	objectIDSize = 32
