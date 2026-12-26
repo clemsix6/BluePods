@@ -239,7 +239,7 @@ A node that reaches the next copy looks at the last one:
 
 **ML-DSA falls.** People and nodes lose it together, since 44 and 65 are one construction. Whoever breaks it signs in the name of validators, so consensus can no longer be trusted to change its own rules, not even in an emergency.
 
-**So nodes prepare that day in advance, with the sealed copies below.** The day it happens:
+The sealed copies prepare that day. When it comes:
 
 1. **The network stops.** An operator gives the order, and the node signs it with its emergency key. Once more than a third of the stake has done so, every node stops. A third that keeps silent can already stop the network, so this gives nobody a new power.
 2. **The nodes agree on where they are.** They exchange the vertices they have, decide what they can, then sign the list of their rounds since the last sealed copy, with the root of each. The network starts again from the last round where two thirds signed the same root.
