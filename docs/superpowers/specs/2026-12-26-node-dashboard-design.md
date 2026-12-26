@@ -68,7 +68,7 @@ Each start writes a small file beside the key of the node, readable by the same 
 
 **The page lives under that name:** `http://<name>.localhost:9100/`. A browser sends every name that ends in `.localhost` to the machine it runs on.
 
-1. **`bpctl dashboard --key <path>` prints a link:** that address, then `#<code>`. The code lasts five minutes and works once. The part after `#` is never sent to a server, and the page erases it from the address bar.
+1. **`bpctl --key <path> dashboard` prints a link:** that address, then `#<code>`. The code lasts five minutes and works once. The part after `#` is never sent to a server, and the page erases it from the address bar.
 2. **The page makes a key pair of its own,** in a form it cannot read back itself, and sends the public half with the code.
 3. **The node answers with a pass:** that public key and an end date thirty days away, authenticated with the secret. A page that is used gets a new one.
 4. **Every request is signed by the page's key,** over what it asks, the name, the time, and a number that works once. It is refused after thirty seconds.
@@ -283,9 +283,9 @@ The terminal view stays, for a machine without a browser.
 | Rewards settled on frozen stake (#54) | What the node earned, and the delegations of an epoch |
 | Staked entry and clean exit | The two keys, and leaving |
 | Forgetting history | The setting, and the size of history |
-| Browser access | The library, for the explorer and the last rounds |
+| Browser access | The library, for the explorer and the last rounds, and before it the tests in real browsers, which attack the door |
 
-The door, the measures, the journal and the machine only wait for the first, the restart for the first two.
+The door waits for those tests. The measures of the machine, their file and the journal wait for nothing. The rounds wait for the first line, the restart for the second.
 
 ## 10. What stays open
 
