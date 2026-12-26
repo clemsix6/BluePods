@@ -15,7 +15,7 @@
 | Needed before | What must be in `main` |
 |---|---|
 | Batch 1 | nothing |
-| Batch 2 | #23, #32, #48, #17, #19, #31, #40 |
+| Batch 2 | #23, #32, #48, #17, #19, #28, #31, #40, and the design of how the holders of an object are chosen, which adds a field to the leaf of an object |
 | Batch 3 | #33, the three-round commit and common depth of #16, and the end of a node's early registration of itself |
 | Batch 4 | #27 with its fuzz targets, #55 |
 | Batch 6 | #35 |
@@ -23,12 +23,12 @@
 
 - Batch 3 is written against `a756d4d` of `fix/consensus-three-round-commit`. That commit gives a vertex a single accepted form (`internal/consensus/vertex_form.go`, `sealVertex`): the new header field enters it, and nothing else may write a vertex.
 - The names `causalFloor`, `storageFloor` and `CheckSnapshotWindow` come from the common depth plan. If the merged code differs, follow the code and report it.
-- The entry and exit of validators adds waiting lines to the epoch state. If it lands before batch 2, Task 4 lists them. If it lands later, its own change does: a name the record does not know stops the round.
+- The entry and exit of validators adds waiting lines to the epoch state. If it lands before batch 2, Task 5 lists them. If it lands later, its own change does: a name the record does not know stops the round.
 - **Imports.** `internal/index` holds the pure types and hash rules, so that `internal/network` and `pkg/client` never pull storage in. `internal/provable` imports `index`, `storage`, `attest` and `types` only: tests inside `internal/consensus` use it, so it can import neither `consensus` nor `state`, and reads the stored form of `t:` and `d:` itself.
 
 ## Global constraints
 
-- Cut interval: 500 rounds, `cut_interval` in the network file, accepted from 1 to 500. A node keeps the last 10 cuts.
+- Cut interval: 500 rounds, `cut_interval` in the network file, accepted from 1 to 500. A node keeps the last 10 cuts in memory, and 1 in 10 on disk.
 - Answer limit: 1 MiB before compression. A request names 256 prefixes at most, sorted, none inside another. A judge has 1,000 members at most, keys strictly increasing.
 - Groups of at most 16 leaves below the levels kept in memory.
 - Rounds set aside: room for 2,000 rounds, shared equally between producers.
@@ -43,11 +43,11 @@
 
 What the spec implies without a test, most likely first. Each line has its test in the task named.
 
-- The disk fills up during a join: the node stops with the storage error, and resumes the download at its next start (Task 20).
-- Every source is honest but slow, and cuts expire one after the other: each pass keeps what the previous one proved, and the log says how much is left (Task 20).
-- A source that does not know the new requests, or refuses because of its rate limit: the first is dropped, the second is waited for, and neither is reported as a liar (Task 17).
-- A node joins a network that has just started: the first decided round is a cut, so it does not wait for 500 rounds (Task 12).
-- A node is killed between a cut and the next round: it still names that cut, with the same root as the others (Task 12).
+- The disk fills up during a join: the node stops with the storage error, and resumes the download at its next start (Task 22).
+- Every source is honest but slow, and cuts expire one after the other: each pass keeps what the previous one proved, and the log says how much is left (Task 22).
+- A source that does not know the new requests, or refuses because of its rate limit: the first is dropped, the second is waited for, and neither is reported as a liar (Task 19).
+- A node joins a network that has just started: the first decided round is a cut, so it does not wait for 500 rounds (Task 13).
+- A node is killed between a cut and the next round: it still names that cut, with the same root as the others (Task 13).
 
 ---
 
@@ -125,7 +125,30 @@ func TxCommitted(tx, vertex [32]byte, round uint64, success bool, reason, status
 - [ ] **Run** `go test ./internal/consensus ./internal/sync ./internal/events -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every remembered transaction has a status`
 
-### Task 3: What is shared, what is derived, what is local
+### Task 3: What a replicated object held when it was created
+
+**Files:** Modify `internal/attest/hash.go`, `internal/state/state.go` (`applyCreatedObjects`), `internal/consensus/tracker.go`, `dag.go` (`TrackObject`), `commit.go`, `ops.go`, `cmd/node/aggregation.go`, `types/snapshot.fbs` and its generated files, `internal/validation/shapes.go`, `internal/sync/snapshot.go`, and their tests.
+
+**Interfaces produced:**
+
+```go
+func ContentHash(kind types.ObjectKind, content []byte) [32]byte // package attest: blake3(kind (1) || content)
+func (ot *objectTracker) contentHash(objectID Hash) Hash         // zeros for a singleton, or when it is not known any more
+func (ot *objectTracker) advanceVersions(tx *types.Transaction, contentKept bool)
+func (d *DAG) TrackObject(id [32]byte, version uint64, replication uint16, fees uint64, parentKind byte, parent, contentHash [32]byte)
+```
+
+- The hash takes 32 bytes at the end of the tracking entry, there only when it is known. `applyCreatedObjects` computes it before it asks whether this node holds the object, and gives zeros for a singleton.
+- A declared operation keeps it, as does a new or lost child. A transaction that calls a pod drops it for every object it references mutably, whatever the pod answered and on every node: a node that did not run it cannot tell a failure from a change.
+- The snapshot carries it until Task 23 removes the snapshot.
+
+- [ ] **Test** `TestContentHashOutlivesATransfer`: a holder and a node that holds nothing write the same entry at the creation, then after a transfer, a reparent, a child gained and lost, a refused transaction and a refused list of operations: the hash stays, and it is the one of the kind and content the holder stores.
+- [ ] **Test** `TestContentHashGoneAfterAPod`: a pod that succeeds, one that fails, one that every node runs because a singleton is modified too: no hash left, on either node. A singleton never has one.
+- [ ] **Test:** a joiner has the tracking entries of its source, byte for byte.
+- [ ] **Run** `go test ./internal/attest ./internal/state ./internal/consensus ./internal/sync ./internal/validation ./cmd/node -race -timeout 15m`, FAIL, implement, PASS.
+- [ ] **Commit:** `Every node knows what a replicated object held at its creation`
+
+### Task 4: What is shared, what is derived, what is local
 
 **Files:** Create `internal/index/state_root.go`, `internal/provable/families.go`, `internal/provable/leaves.go`, their tests. Modify `internal/storage/ledger.go`, `internal/storage/ledger_test.go`.
 
@@ -150,13 +173,13 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 | `o:` `t:` | Proven, objects |
 | `d:` | Proven, domains |
 | `c:` | Proven, transactions |
-| `m:` followed by a name of the record, listed in Task 4 and written here | Proven, record |
+| `m:` followed by a name of the record, listed in Task 5 and written here | Proven, record |
 | `l:` the stored leaves, and `l:ready` once they are complete | Derived |
 | `vc/`, `m:commitCursor`, `m:latestRound` | Derived |
 | `v:` `r:` `vq/` `fault/` `objsig:` `signed/` (the last round signed, #16), `m:commitFloor` while it exists, `m:stateAdopted`, `m:syncing`, `aside/` | Local |
 | Anything else, an unlisted `m:` name included | Unknown |
 
-- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), integers big-endian. The first six come from `t:`. The content hash is `attest.ComputeObjectHash` when the replication is zero, zeros otherwise.
+- Leaf of an object, hashed as one string: version (8 bytes), replication (2), deposit (8), parent kind (1), parent (32), child count (4), content hash (32), integers big-endian. The first six come from `t:`. The content hash is `attest.ComputeObjectHash` when the replication is zero, and otherwise the one of the tracking entry, zeros when it has none.
 - A stored body without a `t:` entry has a leaf only when the body itself has a replication of zero: that is a delegation position, and its tracking fields are zeros. A replicated body without an entry is a leftover: former holders keep their copies, and a node that did not execute a deletion keeps the body. It has no leaf.
 - Leaf of a domain: `index` domain leaf bytes, under `blake3(name)`. Leaf of a transaction: its status byte, read from `c:` itself. A joiner refuses a leaf whose byte is not a status.
 - The `LeafSource` over `l:` and the one over `c:` compute the bounds of a prefix to the bit, not to the byte.
@@ -164,13 +187,13 @@ func RebuildLeaves(db *storage.Storage) error                // drops the leaf f
 
 - [ ] **Test** `TestEveryKeyIsClassified`: runs the history of `round_crash_fixture_test.go`, inside `internal/consensus` where that fixture lives, scans the whole storage, and fails on any key `Classify` does not know. The table above is checked entry by entry.
 - [ ] **Test** `TestLeafCoversEveryField`: one object, one domain, one delegation position; changing any single field listed above changes the leaf. Tracking entries and domains are written by their own packages, so a change of their stored form fails here. The test enumerates the fields of `types.Object` by reflection over its accessors, so a field added later fails it until it is covered.
-- [ ] **Test** `TestReplicatedLeafIgnoresBody`: a holder, a node without the body, and a node with an old version of it compute the same leaf. Once the object is deleted, the one that still has the body has no leaf either.
+- [ ] **Test** `TestReplicatedLeafIgnoresBody`: a holder, a node without the body, and a node with an old version of it compute the same leaf, with a content hash and without. Once the object is deleted, the one that still has the body has no leaf either.
 - [ ] **Test** `TestLeafSourceBounds`: for every depth from 0 to 256, the source returns exactly the leaves whose key starts with the prefix, the last key of a range and keys full of ones included.
 - [ ] **Test** `TestLedgerChanges`: a set, a deletion, a range deletion with both bounds, in order; nothing outside a round.
 - [ ] **Run** `go test ./internal/provable ./internal/storage -race -timeout 5m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Every key is declared shared, derived or local`
 
-### Task 4: The record, one encoding for everyone
+### Task 5: The record, one encoding for everyone
 
 **Files:** Create `internal/provable/record.go`, its test. Modify `internal/index/state_root.go`, `internal/consensus/epoch_persist.go`, `internal/consensus/epoch_accumulators.go`, and their tests.
 
@@ -186,7 +209,7 @@ func RecordEntries(src Reader) ([]index.RecordEntry, error)  // sorted by name
 func SplitEntry(name string, value []byte) []Piece           // Piece{Name string; Data []byte}
 ```
 
-- Entries are the values stored under these `m:` names, byte for byte: `supply`, `coins_total`, `issuanceRate`, `currentEpoch`, `epochHolders`, `prevEpochHolders`, `nextEpochHolders`, `producedMembers`, `eligibleHolders`, `prevEligibleHolders`, `nextEligibleHolders`, `liveValidators`, `epochFees`, `epochRoundsProduced`, `epochAdditions`, `pendingRemovals`, and `committedMembers` and `strictStartRound` while they exist. Task 7 adds `applied/`, Task 12 adds `lastCut`.
+- Entries are the values stored under these `m:` names, byte for byte: `supply`, `coins_total`, `issuanceRate`, `currentEpoch`, `epochHolders`, `prevEpochHolders`, `nextEpochHolders`, `producedMembers`, `eligibleHolders`, `prevEligibleHolders`, `nextEligibleHolders`, `liveValidators`, `epochFees`, `epochRoundsProduced`, `epochAdditions`, `pendingRemovals`, and `committedMembers` and `strictStartRound` while they exist. Task 8 adds `applied/`, Task 13 adds `lastCut`.
 - `RecordRoot` is `blake3("bluepods/state/record/v1" || count (4) || for each: name length (2), name, hash)`. A value above 1 MiB becomes pieces named `name#0`, `name#1` and so on. A name is printable ASCII, and `#` appears in no other one: a round inside a name is written as 16 hexadecimal digits, never as raw bytes, which could contain a `#` and keep the same order.
 - Every encoder of a set sorts by key. Lists whose order decides something keep it: say which in the encoder's comment.
 
@@ -196,7 +219,7 @@ func SplitEntry(name string, value []byte) []Piece           // Piece{Name strin
 - [ ] **Run** `go test ./internal/provable ./internal/consensus -race -timeout 9m`, FAIL, implement, PASS.
 - [ ] **Commit:** `Shared epoch state has one encoding`
 
-### Task 5: One root per decided round
+### Task 6: One root per decided round
 
 **Files:** Create `internal/provable/keeper.go`, `internal/provable/roots.go`, their tests, `internal/consensus/state_root.go`, `internal/consensus/state_root_test.go`. Modify `internal/index/state_root.go`, `internal/consensus/commit.go` (`commitNextRound`), `internal/consensus/dag.go`, `internal/consensus/round_crash_test.go`.
 
@@ -234,12 +257,12 @@ func (d *DAG) SetStateKeeper(k StateKeeper)                  // before Start
 - [ ] **Run** the unit suite with `-race`. Then compare the time per round with and without the keeper on the crash test history, and write both numbers in the PR.
 - [ ] **Commit:** `Every decided round has one root for the whole state`
 
-### Task 6: Integration, the same root on every kind of start
+### Task 7: Integration, the same root on every kind of start
 
 **Files:** Modify `cmd/node/init.go`, `cmd/node/sync.go` (`initSyncedConsensus`), `cmd/node/resume.go`, `types/snapshot.fbs` and its generated files, `internal/sync/snapshot.go`, `internal/consensus/regime_sync.go`. Create `cmd/node/state_root_test.go`.
 
 - The three ways to start call `OpenKeeper` and `SetStateKeeper` right before `Start`.
-- Until batch 5, nodes keep joining from the snapshot, which carries only part of the record. It gains the whole record, as (name, value) pairs read in the same consistent cut, written as they are in the same `Storage.Replace`. They replace the fields that carried the same values. Task 21 removes it with the rest.
+- Until batch 5, nodes keep joining from the snapshot, which carries only part of the record. It gains the whole record, as (name, value) pairs read in the same consistent cut, written as they are in the same `Storage.Replace`. They replace the fields that carried the same values. Task 23 removes it with the rest.
 - These pairs come from a source nobody has checked yet, so a snapshot that names anything `Classify` does not put in the record, or the same name twice, is refused whole. Otherwise a source could write the adoption mark itself, and a refused join would resume at the next start as if it had been accepted.
 - The commit cursor of the snapshot is written in that same `Storage.Replace`: `OpenKeeper` reads there which round the state is at. Without the adoption mark, it makes nothing resume.
 
@@ -255,7 +278,7 @@ func (d *DAG) SetStateKeeper(k StateKeeper)                  // before Start
 
 Marked `review` because it changes the bytes every validator signs.
 
-### Task 7: The vertices already applied
+### Task 8: The vertices already applied
 
 **Files:** Create `internal/consensus/applied.go`, its test. Modify `internal/consensus/commit.go`, `internal/provable/record.go`.
 
@@ -272,7 +295,7 @@ func (d *DAG) markApplied(decided uint64, vertices []appliedVertex) // writes th
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `The state names the vertices already applied`
 
-### Task 8: A state root in the vertex header
+### Task 9: A state root in the vertex header
 
 **Files:** Modify `types/vertex.fbs` and the generated files (`types/generate.sh`), `internal/consensus/header.go`, `internal/consensus/vertex_form.go`, `internal/consensus/build.go` where the anchored pair is read for production, `internal/network` (`IndexAnchorHeaderSize`), `pkg/client/anchorheader.go`, and their tests.
 
@@ -285,7 +308,7 @@ func (d *DAG) markApplied(decided uint64, vertices []appliedVertex) // writes th
 - [ ] **Run** `go test ./internal/consensus ./internal/network ./pkg/... ./cmd/... -race -timeout 9m`, FAIL, implement, PASS. `cargo check` on `pods/` if its generated types changed.
 - [ ] **Commit:** `Producers sign the root of the whole state`. Body calls out the breaking header.
 
-### Task 9: A false state root is treated like a false index root
+### Task 10: A false state root is treated like a false index root
 
 **Files:** Modify `internal/consensus/rootcheck.go`, `anchorbundle.go`, `anchorquorum.go`, `fault.go`, and their tests.
 
@@ -298,7 +321,7 @@ func (d *DAG) markApplied(decided uint64, vertices []appliedVertex) // writes th
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A vertex that signs a false state is set aside`
 
-### Task 10: A node that a quorum contradicts stops
+### Task 11: A node that a quorum contradicts stops
 
 **Files:** Create `internal/consensus/divergence.go`, its test. Modify `internal/events/catalog.go`, `internal/events/consensus.go`, `cmd/node/init.go`, `cmd/node/node.go`.
 
@@ -310,13 +333,13 @@ func StateDiverged(round uint64, own, attested [32]byte)                 // even
 ```
 
 - After each decided round, for the frontiers of the anchor window: if distinct producers holding a stake quorum of the committee of that round sign the same pair and it is not this node's own, the node diverged.
-- `m:syncing` starts with one byte, joining or diverged, then a round and a state root. The node writes it as diverged with `SetBatchSync`, emits `node.stopping` with reason `state_diverged`, and exits with an error. Until Task 24, a start that finds it diverged refuses to run and says that the directory must be recreated.
+- `m:syncing` starts with one byte, joining or diverged, then a round and a state root. The node writes it as diverged with `SetBatchSync`, emits `node.stopping` with reason `state_diverged`, and exits with an error. Until Task 26, a start that finds it diverged refuses to run and says that the directory must be recreated.
 
 - [ ] **Test:** a balance altered in storage behind a node's back, then spent: the node stops at the round after the quorum signs. A third of the stake or less signing another root changes nothing. Producers of a future frontier count for nothing.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node contradicted by a quorum stops`
 
-### Task 11: Integration, a network that agrees on its state
+### Task 12: Integration, a network that agrees on its state
 
 **Files:** Create `internal/consensus/state_root_network_test.go`. Modify `test/harness/invariants.go`, `test/TESTING.md`.
 
@@ -329,7 +352,7 @@ func StateDiverged(round uint64, own, attested [32]byte)                 // even
 
 ## Batch 4: serving cuts (complex: `model: opus`)
 
-### Task 12: Cuts
+### Task 13: Cuts
 
 **Files:** Create `internal/provable/cuts.go`, its test. Modify `internal/provable/keeper.go`, its callers in `cmd/node`, `internal/genesis/network.go`, `internal/events/sync.go`, `internal/events/catalog.go`, `internal/consensus/commit.go`.
 
@@ -353,7 +376,7 @@ func (c *Cut) Acquire() (release func())                     // an answer in pro
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `Nodes keep common cuts of the state`
 
-### Task 13: The two requests
+### Task 14: The two requests
 
 **Files:** Create `internal/network/cutmessages.go`, its test. Modify `internal/network/messages.go` (next free tags), the fuzz targets of outside bytes.
 
@@ -388,7 +411,7 @@ type GetStateResponse struct { Found bool; Answers []StateAnswer } // may stop b
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `Requests for a proven cut and for its chunks`
 
-### Task 14: Answering them
+### Task 15: Answering them
 
 **Files:** Create `internal/sync/cutserver.go`, its test, `internal/consensus/anchor_records.go`, its test. Modify `internal/network/clientconn.go`, `internal/network/guests.go`.
 
@@ -406,13 +429,42 @@ func (c *Caller) ChargeRead(read int) error                  // refuses once the
 - `HandleGetCut` tries the frontiers of the anchor window from the highest and stops at the first where the judge's members present hold two thirds of its weight.
 - `HandleGetState` takes sizes from the tree and never opens a body it will not send. So it calls `charge` before it reads any, with the size of the answer before compression plus 4 KiB per prefix.
 - `ChargeRead` takes one request per 64 KiB, rounded up, from the allowance guests share behind one address: 256 requests per second allow about 16 MiB per second. Known validators have no allowance for their requests today. For this one they are charged like anyone else, on the same counter. A client without a certificate is charged on the allowance clients share behind its address. The network layer gives it no `Peer` and drops its address today, so the request handler receives a `Caller`, made for both kinds of connection.
-- A node that has restarted no longer holds the cut its record names. `HandleGetCut` then answers that it has no cut yet, until its next one.
+- Until Task 16, a node that has restarted no longer holds the cut its record names. `HandleGetCut` then answers that it has no cut yet, until its next one.
 
 - [ ] **Test:** a judge that is a minority of the committee gets a lower round that satisfies it, or the refusal that names the judge. A hundred different judges cause one gathering. The bodies read are counted through a wrapper around the snapshot: zero for an answer made of hashes. An answer never exceeds 1 MiB before compression, with coins, with objects of 4 KB and with 256 prefixes. A cut no longer kept gives `Found` false. A caller that repeats an expensive request is refused after its allowance, a known validator and a client without a certificate included, and served again a second later. A node that has just restarted answers that it has no cut yet, and `Found` false to the other request.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node serves its cuts chunk by chunk`
 
-### Task 15: Integration, a cut that can be fetched over the network
+### Task 16: One cut outlives a restart
+
+**Files:** Create `internal/storage/copy.go`, `internal/provable/saved_cut.go`, their tests. Modify `internal/provable/keeper.go`, `internal/provable/cuts.go`, `internal/sync/cutserver.go`, `cmd/node/init.go`, `cmd/node/sync.go`.
+
+**Interfaces produced:**
+
+```go
+// package storage
+func (s *Storage) CopyTo(dir string, prefixes ...string) error // these families as they are now, by hard links, on disk when it returns
+func OpenCopy(dir string) (*Copy, error)                       // read only, with the reads of a storage snapshot
+
+// package provable
+func (k *Keeper) SaveCuts(dir string, node [32]byte)           // before Start
+func (k *Keeper) CutProven(cut uint64, proof []byte)           // writes the proof beside its copy, then drops the previous copy
+func (k *Keeper) SavedCut() (cut *Cut, proof []byte, ok bool)
+```
+
+- `CopyTo` is Pebble's `Checkpoint` with a flushed journal, restricted to the families the state root covers and the leaves. It must run while nothing commits: Pebble copies the journal after it has released its locks, so a later round would enter the copy. `RoundCommitted` calls it inside the commit loop.
+- A node copies the cut of round C when `C / interval` and the first eight bytes of its public key are equal modulo 10. Copies live in `cuts/<round>` of the data directory, beside the storage.
+- The proof is an encoded `GetCutResponse` for the first later round that a quorum of the committee of that round signed, with every signature the node holds for it. It is written to a second name, then renamed: a copy without a proof is not a saved cut.
+- At start, the node opens the newest copy that has a proof, builds its trees from its leaves in the background, and drops the others. `HandleGetCut` tries the live cuts, then the saved one, whose judge is weighed again from the signatures in the proof. `HandleGetState` answers for it like for any other cut.
+- A node that adopts a state drops its copies in the same step as the rest: it no longer holds the rounds that follow them.
+
+- [ ] **Test** `TestCopyHoldsOneRound`: rounds are written without a pause by another goroutine that waits for the commit lock: the copy has the state root of its cut, computed again from its own keys. No vertex can be read from it.
+- [ ] **Test** `TestSavedCutOutlivesARestart`: a node stopped at each step (copy started, copy done, proof written, previous copy dropped) serves a proven cut at its next start, once a first one was proven. The proof satisfies the committee that signed, and a judge it does not satisfy gets a refusal.
+- [ ] **Test:** over 100 cuts, ten nodes with random keys never keep more than two copies, and no copy that can be served is older than eleven intervals. A copy that fails because the disk is full stops the node like any failed write.
+- [ ] **Run**, FAIL, implement, PASS. Measure the time a copy holds the commits, with real flushes, on the final code, and write it in the PR.
+- [ ] **Commit:** `A node that restarts still serves a proven cut`
+
+### Task 17: Integration, a cut that can be fetched over the network
 
 **Files:** Modify `cmd/node/handlers.go`, `cmd/node/init.go`. Create `cmd/node/cutserve_test.go`. Modify `test/TESTING.md`.
 
@@ -424,7 +476,7 @@ func (c *Caller) ChargeRead(read int) error                  // refuses once the
 
 ## Batch 5: joining (complex: `model: opus`)
 
-### Task 16: From a judge to a proven cut
+### Task 18: From a judge to a proven cut
 
 **Files:** Create `internal/sync/cutproof.go`, its test, `cmd/node/judge.go`, its test.
 
@@ -454,7 +506,7 @@ func CommitteeLeaves(set *ValidatorSet) []index.ValidatorLeaf // package consens
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A joining node proves a cut before it writes anything`
 
-### Task 17: Downloading only what differs
+### Task 19: Downloading only what differs
 
 **Files:** Create `internal/sync/descent.go`, `internal/sync/descent_apply.go`, their tests.
 
@@ -473,14 +525,14 @@ type SourcePool struct { ... }                               // one source at a 
 - Everything under a prefix changes in one write: what the answer does not contain is deleted.
 - A wrong answer drops the source with the event `sync.source.refused` (`source`, `reason`). An unknown request or a closed connection drops it without that event. A refusal for its rate is waited for, with growing pauses.
 
-- [ ] **Test** `TestDescentOneLiePerField`: every field of every kind of leaf, every entry of the record, a hidden leaf, an added one, a swapped body, a false child hash, an answer to another prefix. Each time the source is dropped, nothing false is stored, and the next source finishes. The fields come from the enumeration of Task 3.
+- [ ] **Test** `TestDescentOneLiePerField`: every field of every kind of leaf, every entry of the record, a hidden leaf, an added one, a swapped body, a false child hash, an answer to another prefix. Each time the source is dropped, nothing false is stored, and the next source finishes. The fields come from the enumeration of Task 4.
 - [ ] **Test** `TestDescentResumes`: killed after each write, over 5,000 objects; it ends on the right root and never asks twice for a finished prefix.
 - [ ] **Test** `TestDescentFetchesOnlyDifferences`: 100,000 objects of which 100 changed; less than 1 MB travels.
 - [ ] **Test:** an old server, a rate refusal, a source that stops halfway, a source that answers hashes forever below a branch: a prefix never goes deeper than its key, and the source is dropped there.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `The state is downloaded in chunks checked on arrival`
 
-### Task 18: The rounds that follow the cut
+### Task 20: The rounds that follow the cut
 
 **Files:** Create `internal/sync/aside.go`, its test, `internal/consensus/vertex_alone.go`, its test.
 
@@ -503,7 +555,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A joining node keeps the rounds that follow its cut`
 
-### Task 19: An applied vertex is a parent without a body
+### Task 21: An applied vertex is a parent without a body
 
 **Files:** Modify `internal/consensus/applied.go`, `validate.go` (`validateParentLink`), `admissible.go` (`parentProducers`), `anchor.go` (the walks), `internal/consensus/store.go`. Create `internal/consensus/applied_parent_test.go`.
 
@@ -516,7 +568,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A vertex applied before the cut counts as a known parent`
 
-### Task 20: Integration, the new way to join
+### Task 22: Integration, the new way to join
 
 **Files:** Create `cmd/node/join.go`, `cmd/node/join_test.go`. Modify `cmd/node/sync.go` (`runJoin`, `performSync` and what they call go away), `cmd/node/checkpoint.go`, `cmd/node/resume.go`, `internal/provable/keeper.go`, `internal/events/sync.go`.
 
@@ -524,13 +576,13 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 - The sequence is the one of the spec, section 6. `adopt` rebuilds the leaves from the stored data and compares the state root, the record read from `aside/record/`. Then one durable write puts the record under `m:`, deletes there every name of the record that the cut does not list, writes the commit cursor, the applied flags and the adoption mark, and deletes `m:syncing` and `aside/record/`.
 - The node goes live when a quorum of the committee of a later round, taken from the adopted state, signs its own two roots.
-- A start that finds `m:syncing` as joining resumes the join whatever the flags say, and refuses to do anything else. As diverged, it still refuses to run (Task 24).
+- A start that finds `m:syncing` as joining resumes the join whatever the flags say, and refuses to do anything else. As diverged, it still refuses to run (Task 26).
 - The node changes cut for the three reasons of the spec. Each pass logs what is left to fetch.
 - `runJoin` is a loop. If a round turns out to be lost while the node catches up, it closes the DAG, writes `m:syncing` again and takes the next turn from the choice of the cut.
   - The next turn only accepts a cut above the commit cursor, and waits for one, asking again at growing intervals. It never goes back to an older state, nor adopts the same one twice.
   - Vertices received while no DAG runs go to `Aside`. The rounds set aside above the floor of the new cut are kept, the others dropped.
   - Once a state is adopted, a node killed while it catches up starts again through `runResume`, which drains `Aside` and enters the same loop.
-- The founders always give a judge, so nobody joins without one: the harness stops using `--insecure-bootstrap`.
+- The founders are the judge of a newcomer, so nobody joins without one: the harness stops using `--insecure-bootstrap`. The seven days after which they no longer suffice come with the trust file, in the design of the erasing of rounds.
 - Event `sync.cut.adopted` with `round` and `state_root`.
 
 - [ ] **Test** `TestJoinerRefusesFalseBalance`: the reported attack, one coin changed by a relay under a genuine trust checkpoint. With that relay alone the join fails and nothing is adopted; with an honest source beside it, it succeeds with the genuine balance.
@@ -542,7 +594,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 ## Batch 6: what the old path leaves, and replicated objects (complex: `model: opus`)
 
-### Task 21: The old snapshot goes away
+### Task 23: The old snapshot goes away
 
 **Files:** Delete `internal/sync/snapshot.go`, `internal/sync/manager.go`, `internal/sync/buffer.go`, `internal/sync/protocol.go`, `types/snapshot.fbs` and its generated files, with their tests. Modify `cmd/node/handlers.go`, `internal/network/messages.go`, `internal/consensus/regime_sync.go`, `internal/consensus/store.go`, `internal/events/catalog.go`, `internal/storage/storage.go`.
 
@@ -553,7 +605,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 - [ ] **Run** `go vet ./...`, the unit suite, and a search for the removed names in the code, the harness and the documents. Expect no hit outside the specs and plans.
 - [ ] **Commit:** `The single-message snapshot is gone`
 
-### Task 22: Objects held by a quorum only
+### Task 24: Objects held by a quorum only
 
 **Files:** Create `cmd/node/missing_objects.go`, its test. Modify `cmd/node/epochobjects.go`, `cmd/node/clienthandlers.go`, `internal/aggregation/handler.go`.
 
@@ -562,14 +614,15 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 **Interfaces produced:** `func (n *Node) fetchMissingObjects(ctx context.Context)`, started when the node goes live.
 
 - Reads the leaves with a replication above zero, the epoch and the frozen holder sets from the adopted state, and lists the objects this node must hold and does not hold at the version of the leaf.
-- A body is stored when a quorum of holders attests its hash at that version. Otherwise the object stays listed, is asked for again with growing pauses, and its new version replaces it in the list when it changes.
+- When the leaf has a content hash, a single copy whose kind and content match it is enough: the body is encoded from them and from the fields of the leaf, never from the other fields of the copy. The new holders of an epoch change use the same rule.
+- Otherwise a body is stored when a quorum of holders attests its hash at that version. Without either, the object stays listed, is asked for again with growing pauses, and its new version replaces it in the list when it changes.
 - For a listed object, the node answers that it does not have it, and never signs an attestation.
 
-- [ ] **Test:** a fresh node owes nothing before the boundary that seats it. One lying holder does not get its copy accepted. An object without a quorum lets the join finish, is never attested, and is fetched once the holders are back.
+- [ ] **Test:** a fresh node owes nothing before the boundary that seats it. One lying holder does not get its copy accepted, with a content hash or without. Ten holders, four of them away at the creation: the four take the object from one peer, sign attestations the others accept, and a transaction can use the object again. An object without a quorum lets the join finish, is never attested, and is fetched once the holders are back.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node says which objects it lacks, and keeps asking`
 
-### Task 23: Integration, hostile sources on a cluster
+### Task 25: Integration, hostile sources on a cluster
 
 **Files:** Create `test/scenarios/scenario_provable_join_test.go`. Modify `cmd/node/testhooks.go`, `test/harness/node.go`, `test/harness/options.go`, `test/TESTING.md`.
 
@@ -583,12 +636,12 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 ## Batch 7: returning over an existing directory (complex: `model: opus`)
 
-### Task 24: What a returning node keeps
+### Task 26: What a returning node keeps
 
 **Files:** Create `internal/sync/readopt.go`, its test. Modify `internal/sync/descent_apply.go`, `cmd/node/join.go`, `internal/consensus` where the last signed round is restored.
 
 - Before the descent, `RebuildLeaves` computes every leaf from the data beside it. That is what lets a directory marked as diverged start again: from here on it takes this path instead of refusing to run.
-- Kept: the record of the last signed round, the evidence of faults, the bodies of replicated objects whose version matches their leaf, the node's own object signatures for those versions. Dropped with the adoption, in the same write: `v:`, `r:`, `vc/`, `vq/` and the round indexes.
+- Kept: the record of the last signed round, the evidence of faults, the bodies of replicated objects whose version matches their leaf, and whose content matches the hash of the leaf when it has one, the node's own object signatures for those versions. Dropped with the adoption, in the same write: `v:`, `r:`, `vc/`, `vq/` and the round indexes.
 - The vertices this node signed above the cut are not dropped: the same write moves them to `aside/round/`, and they come back through the ordinary checks. The node never signs those rounds again, so if the others are waiting for one of them and never received it, nobody else can give it and the network would stay stopped for good.
 - The last signed round is the highest of its own record, its own stored vertices, and its own entries in the applied list.
 
@@ -596,7 +649,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A returning node repairs what differs and keeps what is its own`
 
-### Task 25: Entering that path
+### Task 27: Entering that path
 
 **Files:** Modify `cmd/node/resume.go`, `cmd/node/judge.go`, `cmd/node/join.go`, and their tests.
 
@@ -604,7 +657,7 @@ func (a *Aside) Drain(fn func(data []byte)) error            // by round, then f
 
 ```go
 func (n *Node) returnJudge() (Judge, error)                  // the committee of the last decided round, read from storage before anything is written
-func (n *Node) returnThroughCut() error                      // closes the DAG, writes m:syncing, takes the next turn of the loop of Task 20
+func (n *Node) returnThroughCut() error                      // closes the DAG, writes m:syncing, takes the next turn of the loop of Task 22
 ```
 
 - A start that finds `m:syncing` over an adopted state takes this path, diverged or not. Any other start resumes as today: a whole network that restarts must not wait for a cut.
@@ -612,10 +665,11 @@ func (n *Node) returnThroughCut() error                      // closes the DAG, 
 - When no answer satisfies its judge because more than a third of that stake is gone, a node that must return reports `committee_gone`, says that the operator must give a recent committee, and asks again at growing intervals. It never stops on a refusal, which proves nothing. When every peer that answers has no cut yet, as after a general upgrade, it says that instead.
 
 - [ ] **Test:** each branch above, with the marks and the messages. `returnThroughCut` on a node that decides nothing any more brings it back with the state root of the others, in the same process, and a node killed right after the mark ends the same way. A cluster where every node restarts goes on without any cut.
+- [ ] **Test** `TestStoppedNetworkStartsAgain`: five validators in one process. One is away while the others decide, and they refuse to serve the rounds it lacks, as if erased. Another one stops for good, so nothing is decided any more. The last three restart. The first comes back through the cut one of them kept on disk, goes live on the signatures of rounds it has caught up to, with no new round, and the four decide again with one state root.
 - [ ] **Run**, FAIL, implement, PASS.
 - [ ] **Commit:** `A node can come back through a proven cut`
 
-### Task 26: Integration and documents
+### Task 28: Integration and documents
 
 **Files:** Modify `docs/WHITEPAPER.md` (sections 5, 11, 12, 13), `docs/ROADMAP.md`, `test/TESTING.md`, `site/` where it quotes a changed claim. Create `test/scenarios/scenario_return_test.go`.
 
