@@ -14,7 +14,7 @@ import (
 // injectedFault is one deliberate defect and the scenario it is planted in.
 type injectedFault struct {
 	name     string // name is the fault the node code looks for
-	node     string // node is the index of the node that misbehaves, or "all"
+	node     string // node is the index of the node that misbehaves, "all", or "any" for the first node to reach the fault
 	round    int    // round is the round from which the fault may fire
 	scenario string // scenario is the test run with the fault planted
 }
@@ -68,7 +68,7 @@ func TestScenarioFaultReplicaVersion(t *testing.T) {
 }
 
 func TestScenarioFaultExecLost(t *testing.T) {
-	runFault(t, injectedFault{"exec_lost", "2", 60, "TestScenarioAggregation"})
+	runFault(t, injectedFault{"exec_lost", "any", 60, "TestScenarioAggregation"})
 }
 
 func TestScenarioFaultHoldersOff(t *testing.T) {

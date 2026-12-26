@@ -24,7 +24,7 @@ var (
 func envUint(k string) uint64 { v, _ := strconv.ParseUint(os.Getenv(k), 10, 64); return v }
 
 func isMine() bool {
-	if node == "all" {
+	if node == "all" || node == "any" {
 		return true
 	}
 	return strings.Contains(strings.Join(os.Args, " ")+" ", "/node-"+node+"/")
@@ -45,7 +45,21 @@ func Once(f, detail string) bool {
 	if !On(f) || !fired.CompareAndSwap(0, 1) {
 		return false
 	}
+	if node == "any" && !claim() {
+		return false
+	}
 	Log(f, detail)
+	return true
+}
+
+// claim reports whether this node is the first of the cluster to reach the fault.
+func claim() bool {
+	fh, err := os.OpenFile(logTo+".claimed", os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return false
+	}
+	fh.Close()
+
 	return true
 }
 
