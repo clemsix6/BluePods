@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"os"
+	"reflect"
 	"testing"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -166,7 +167,7 @@ func TestReplay_SameOnANodeBuiltFromASnapshot(t *testing.T) {
 	}
 
 	joined := newReplayNode(t, full.snapshot(t))
-	if got := nodesync.ComputeFingerprint(joined.dag, joined.st); got != before {
+	if got := nodesync.ComputeFingerprint(joined.dag, joined.st); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the snapshot did not carry the whole state:\nsource %+v\njoined %+v", before, got)
 	}
 
@@ -174,10 +175,10 @@ func TestReplay_SameOnANodeBuiltFromASnapshot(t *testing.T) {
 		full.dag.CommitATX(atx)
 		joined.dag.CommitATX(atx)
 
-		if got := nodesync.ComputeFingerprint(full.dag, full.st); got != before {
+		if got := nodesync.ComputeFingerprint(full.dag, full.st); !reflect.DeepEqual(got, before) {
 			t.Fatalf("replay %d changed the node that had committed it:\nbefore %+v\nafter  %+v", i, before, got)
 		}
-		if got := nodesync.ComputeFingerprint(joined.dag, joined.st); got != before {
+		if got := nodesync.ComputeFingerprint(joined.dag, joined.st); !reflect.DeepEqual(got, before) {
 			t.Fatalf("replay %d executed on the joined node alone:\nbefore %+v\nafter  %+v", i, before, got)
 		}
 	}
