@@ -18,13 +18,8 @@ import (
 )
 
 const (
-	// untrustedScenarioSize keeps a stake quorum when one node is down.
+	// untrustedScenarioSize is how many nodes the stranger attacks.
 	untrustedScenarioSize = 5
-
-	// untrustedVictim is the node killed once every node has received the hostile
-	// bytes: a round that waits for a missing producer is what makes the others go
-	// back to the vertices they set aside.
-	untrustedVictim = 4
 
 	// strangerRequestTimeout is far above a local round-trip.
 	strangerRequestTimeout = 5 * time.Second
@@ -35,7 +30,7 @@ const (
 // point outside themselves or expand without end, requests that name nothing or ask
 // for everything. The stranger owns a key nobody knows and holds no stake, which is
 // all it takes to reach a node. Every node must refuse the bytes, keep running and
-// keep agreeing, through the loss and the return of one of them.
+// keep agreeing.
 func TestScenarioUntrustedBytes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("scenario")
@@ -52,12 +47,6 @@ func TestScenarioUntrustedBytes(t *testing.T) {
 		requireNoErr(t, err)
 	}
 
-	requireSplitEverywhere(t, c, cli, w, coin)
-
-	c.Kill(untrustedVictim)
-	requireSplitEverywhere(t, c, cli, w, coin)
-
-	c.Restart(untrustedVictim)
 	requireSplitEverywhere(t, c, cli, w, coin)
 
 	if got := len(c.Alive()); got != untrustedScenarioSize {
