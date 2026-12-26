@@ -34,12 +34,16 @@ func newTxStatusIndex() *txStatusIndex {
 }
 
 // markPending records a freshly ingested transaction as pending, without
-// downgrading a hash that already has a committed outcome.
+// downgrading a hash that already has a committed outcome. A refusal for a last epoch
+// too far ahead is not an outcome: the same bytes sent again later can commit, and a
+// wallet that still read them as refused would sign a second payment.
 func (x *txStatusIndex) markPending(hash [32]byte, round uint64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 
-	if _, ok := x.entries[hash]; ok {
+	existing, ok := x.entries[hash]
+	early := existing.state == network.TxStateFailed && consensus.FailReason(existing.reason) == consensus.FailTooFar
+	if ok && !early {
 		return
 	}
 	x.entries[hash] = txStatusEntry{state: network.TxStatePending, round: round}

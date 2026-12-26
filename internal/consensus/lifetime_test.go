@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"maps"
@@ -191,4 +192,53 @@ func TestCommittedTxRecords_RefusesPartialEntry(t *testing.T) {
 	if _, err := CommittedTxRecords(entry[:len(entry)-1]); err == nil {
 		t.Error("a truncated entry was accepted")
 	}
+}
+
+// TestLifetime_AForgedDateIsAForgery changes the last epoch of a transaction someone
+// signed. Refusing it for its date would report the genuine one, which bears the same
+// hash, as over for good.
+func TestLifetime_AForgedDateIsAForgery(t *testing.T) {
+	const mark = 0xC7C7C7C7C7C7C7C7
+	rig, creation := newLifetimeRig(t)
+
+	signed := creation(genesis.Terms{ValidUntil: mark})
+	date := binary.LittleEndian.AppendUint64(nil, mark)
+	if count := bytes.Count(signed, date); count != 1 {
+		t.Fatalf("the last epoch appears %d times in the transaction, want 1", count)
+	}
+
+	rig.requireNoTrace(t, 25, bytes.Replace(signed, date, make([]byte, len(date)), 1), FailAuth)
+}
+
+// TestRefused_IsNotPlayedAgain sends again a transaction refused for want of funds, then
+// one refused for a version that was not reached yet, once what stopped them is gone. The
+// verdict was given and the fee taken: nobody may cash them a second time.
+func TestRefused_IsNotPlayedAgain(t *testing.T) {
+	key, owner := newAccount(t)
+	gas, purse, coin := Hash{0xF2}, Hash{0xF3}, Hash{0xF4}
+
+	rig := newCommitRig(t, true)
+	rig.fund(gas, owner, 1_000_000)
+	rig.fund(purse, owner, 10)
+	rig.fund(coin, owner, 1_000_000)
+
+	creation := rig.sign(rigTx{key: key, fn: "create_object", args: createArgs(owner, 0, "body"), reps: []uint16{0}, gasCoin: purse[:]})
+	if verdict := rig.commit(t, creation); verdict.Reason != FailFee || rig.balance(purse) != 0 {
+		t.Fatalf("want the purse emptied and the fee refused, got %+v with %d left", verdict, rig.balance(purse))
+	}
+	rig.fund(purse, owner, 1_000_000)
+	rig.requireNoTrace(t, 1, creation, FailNone)
+
+	split := func(version uint64) []byte {
+		return rig.sign(rigTx{key: key, fn: "split", args: splitArgs(1000, owner), reps: []uint16{0}, gasCoin: gas[:], mutable: refAt(coin, version)})
+	}
+	early := split(2)
+	if verdict := rig.commit(t, early); verdict.Reason != FailVersion {
+		t.Fatalf("want a version conflict, got %+v", verdict)
+	}
+	rig.requireCommits(t, 1, split(1))
+	if version := rig.bodyVersion(t, coin); version != 2 {
+		t.Fatalf("the coin is at version %d, want the 2 the refused transaction names", version)
+	}
+	rig.requireNoTrace(t, 1, early, FailNone)
 }
