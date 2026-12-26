@@ -25,7 +25,7 @@ type SnapshotProvider interface {
 	// ExportConsistentCut captures the commit cursor, the opaque regime state, the
 	// committed-flagged vertices of the last historyRounds rounds, the tracker
 	// entries, the validator set, the supply and issuance counters, and a storage
-	// snapshot for object/signature/domain collection — all under ONE commit hold.
+	// snapshot for object and domain collection — all under ONE commit hold.
 	// Pairing every field with the same committed frontier is load-bearing: read
 	// outside the hold, the validator set can miss a registration whose round the
 	// cut's cursor already passed, and a joiner booted from that snapshot forks its
@@ -145,7 +145,7 @@ func (m *SnapshotManager) createSnapshot() {
 
 	// Capture EVERYTHING as ONE consistent cut (I2/I3): cursor, regime state,
 	// committed-flagged vertices, tracker entries, validator set, supply, issuance,
-	// and a storage snapshot for objects/signatures/domains. The commit loop holds
+	// and a storage snapshot for objects and domains. The commit loop holds
 	// the same commitMu while it advances the cursor, marks vertices committed,
 	// grows the validator set, and writes state, so this hold pins them all to one
 	// committed frontier. Nothing exported may be read outside the cut: a validator
@@ -166,7 +166,7 @@ func (m *SnapshotManager) createSnapshot() {
 		domainEntries = m.domains.ExportDomainsFrom(cut.DBSnapshot)
 	}
 
-	// Collect objects/signatures from the cut's storage snapshot, so they pair with
+	// Collect objects from the cut's storage snapshot, so they pair with
 	// the same committed frontier as the cursor and the committed vertex flags.
 	data, err := CreateSnapshot(cut.DBSnapshot, commitRound, cut.Validators, cut.Vertices, cut.TrackerEntries, domainEntries, cut.Supply, cut.CoinsTotal, cut.IssuanceRate, cut.Regime)
 	if err != nil {
