@@ -368,6 +368,9 @@ before that boundary and `expired` after it. `expired` is final. A transaction
 refused as `valid_until_too_far` can still commit, once its last epoch is near
 enough, so the two carry distinct failure reasons in a status query as well.
 
+`version_conflict` is charged like any other failure, storage deposit included. It
+stays the verdict when the coin cannot cover the fee.
+
 `malformed_args` is the verdict on a `register_validator` transaction whose args
 are not a registration's: a length the bytes do not back, a missing field,
 anything after the reward coin, or an address that is empty or longer than an
