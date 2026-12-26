@@ -45,7 +45,7 @@ A vertex below the floor is a wait or a local choice, never a refusal: no `conse
 
 **D is 50 rounds.**
 
-It must be large enough that no ordinary vertex falls below it. An anchor picks up the rounds since the last committed anchor, so D must exceed any run of skipped rounds the network can meet. The longest gap between two committed anchors in the recorded runs is 9 rounds, partitions included. With a third of the designated producers dead, a run of 50 skipped rounds has a chance of about 10^-24. With half of them dead, about 10^-15.
+It must be large enough that no ordinary vertex falls below it. An anchor picks up the rounds since the last committed anchor, so D must exceed any run of skipped rounds the network can meet. The longest gap between two committed anchors in the recorded runs is 9 rounds, partitions included. With a third of the designated producers dead, a run of 50 skipped rounds has a chance of about 10^-24. With half of them dead, about 10^-15. These figures count chances of being designated, which follow stake once the three-round spec's section 4.11 lands, in the batch right after this one; until then many small dead validators can weigh more.
 
 It must be no larger than the shortest epoch. Fees and liveness are credited to the epoch of a vertex's round, and an epoch is settled at the end of the next one, on the ground that none of its vertices can still be applied. With D no larger than an epoch that is true; past it, late fees would land in a settled bucket and never be paid out. The network file refuses an epoch shorter than 50 rounds. The same bound means a batch never spans more than two epochs, and the node keeps the committees of both.
 
@@ -53,7 +53,7 @@ Within these bounds a smaller D costs less: a joiner downloads D decided rounds,
 
 ## 6. What users see
 
-A transaction in a vertex that falls below the floor is not applied through that vertex. It is not lost with it: a node forwards each transaction it receives to the other validators, which include it in their own vertices. Only a transaction submitted to a node cut off from all others has to be submitted again. Its status is what it is today, unknown until a batch applies it.
+A transaction in a vertex that falls below the floor is not applied through that vertex. It is not lost with it: a node forwards each transaction it receives to the other validators, which include it in their own vertices. Only a transaction submitted to a node cut off from all others has to be submitted again. Sending the same bytes again is safe, since a transaction is applied once at most, and the whitepaper says so. Its status is what it is today, unknown until a batch applies it.
 
 ## 7. Changes
 
@@ -86,5 +86,4 @@ A model of rules 1 to 5 with four validators ran 1,060 random schedules and 11,1
 
 - How long history is kept, what is kept apart, and how a node absent for longer comes back. That work must keep at least D rounds below the cursor of the slowest node it means to serve.
 - A round with more vertices than a range response carries. The request has no way to ask for the rest, so rule 5 covers committees that fit one response.
-- Checking the vertices of a snapshot. An import stores them without verifying their signature or their form.
-- Designating anchors by stake. The producer of a round is drawn among the members of the committee with equal chances, so many small validators can lengthen the runs of skipped rounds.
+- Checking the vertices of a snapshot. An import stores them without verifying their signature or their form. It belongs to the work on what a joiner must verify.

@@ -34,7 +34,7 @@
 |---|---|---|---|---|---|
 | 1 | What a node accepts, admissible vertices | 3.1, 3.2, 3.6 | 9 | `review`, complex (opus) | the atomic round write |
 | | A common depth for causal batches | its own spec and plan, `2026-12-26-common-dag-depth.md` | 4 | `review`, complex (opus) | |
-| 2 | Three-round decision rule | 4 | 5 | `review`, complex (opus) | |
+| 2 | Three-round decision rule | 4 | 6 | `review`, complex (opus) | |
 | 3 | Proof by delivery order | 4.7, 8 | 3 | complex (opus) | |
 | 4 | No bootstrap regime, strict production | 3.3-3.5, 3.7, 4.9, 4.10 | 8 | `review`, complex (opus) | the founding committee |
 | 5 | Paced production and vertex size | 5 | 5 | complex (opus) | |
@@ -220,6 +220,15 @@ The shared builder writes an all-zero producer in every parent link. The new rul
 - [ ] The builder resolves each parent's producer from the vertices the test has built, and fails the test on a parent it does not know unless the caller names the producer explicitly (the lying and fabricated links). No production code changes, no assertion changes.
 - [ ] **Run** the full package, green on the current rule.
 - [ ] **Commit:** `Test vertices name the real producers of their parents`.
+
+### Task 2.1b: The designated producer is drawn by stake (§4.11)
+
+**Files:** Modify `internal/consensus/anchor.go` (`anchorProducerFor`), `stake.go` (the per-member capped weights, shared with `cappedStakeOf`), `eligible.go` if the fallback moves (+ tests).
+
+**Produces:** the hash of the round scaled onto the total weight with a full-width multiplication, never a remainder, which would favour the first keys when the total nears the width of the integer. Weights come from the whole frozen committee, then only eligible members take part.
+
+- [ ] **Test:** over many rounds, each member is designated in proportion to its capped stake, a member above the cap no more than the cap allows, and a crowd of tiny members no more than their stake together; a jailed member never; no eligible member with weight, and a committee without stake; the same draw on nodes that built the committee in different orders, after a restart, and on a node that joined from a snapshot; a delegation or a registration committed during the epoch changes nothing before the next freeze.
+- [ ] **Commit:** `The designated producer is drawn by stake`. Body: `[!]` many small validators could be designated for most rounds and have them skipped.
 
 ### Task 2.2: Votes, non-votes and certificates (complex)
 
@@ -500,7 +509,7 @@ The merged change removes `WithMinValidators` and `freezeGenesis`, which the fix
 
 **Files:** Modify `docs/WHITEPAPER.md` (abstract `:5`; section 5 "Rounds and quorum" `:154`, `:158`; "Commit rule and finality" `:164`, `:168`; "Anchoring the index root" `:192`, `:218`; "Bootstrap and convergence" `:229`; section 7 `:285`, `:329`; section 13 `:722`), `README.md:5`.
 
-- [ ] One description of the rule (section 5) that section 7 and the README restate in one sentence each; admissibility stated where the stake quorum is described; production conditions replace the 500 ms timer paragraph; three-round finality everywhere; nothing about relaxed rounds is left.
+- [ ] One description of the rule (section 5) that section 7 and the README restate in one sentence each; admissibility stated where the stake quorum is described; production conditions replace the 500 ms timer paragraph; the designated producer drawn by capped stake, with the reason already given for votes; the common depth below which no vertex is applied, and what a client must know about it: a transaction left in a vertex too old is not applied through it, and sending the same bytes again is safe, since a transaction is applied once at most; three-round finality everywhere; nothing about relaxed rounds is left.
 - [ ] **Commit:** `Documents of record describe the three-round commit and paced production`.
 
 ### Task 8.2: Integration — consistency sweep
