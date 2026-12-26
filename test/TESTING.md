@@ -19,6 +19,9 @@ mechanisms; this document covers the scenario corpus only.
   `test/harness` locates `pods/pod-system/build/pod.wasm` by walking up from
   the working directory to `go.mod`; it fails fast with the build command if
   the artifact is missing.
+  Git does not track that artifact, so it survives a change of branch: rebuild
+  it whenever `pods/` differs between the two, or ordinary transactions revert
+  for no visible reason.
 - The node binary itself needs no manual build: the first `harness.NewCluster`
   call in a test binary compiles `cmd/node` and every later cluster in the
   same run reuses that binary.
@@ -45,6 +48,10 @@ cache, which would otherwise report a stale PASS for a scenario whose
 non-deterministic outcome (see "Bug triage protocol" below) can differ
 between runs.
 
+A cluster's directories, with every node's logs and database, are removed when
+the test ends. Add `-artifacts -outputdir <dir>` to keep them: a disagreement
+between nodes can rarely be explained, or reproduced, without them.
+
 Every scenario checks `testing.Short()` first and skips itself, so
 `go test -short ./...` (the fast path for the rest of the repository) never
 runs the corpus. The current corpus:
@@ -60,9 +67,11 @@ runs the corpus. The current corpus:
 | functional | `TestScenarioSponsored` | 5 |
 | functional | `TestScenarioHierarchy` | 5 |
 | functional | `TestScenarioDomains` | 5 |
+| functional | `TestScenarioCLI` | 5 |
 | functional | `TestScenarioStake` | 5 |
 | functional | `TestScenarioDeregisterWithDelegators` | 5 |
 | functional | `TestScenarioJoining` | 5+ |
+| functional | `TestScenarioJoinerStake` | 2+2 |
 | functional | `TestScenarioStress` | 12 |
 | functional | `TestScenarioChurn` | 2+3 |
 | adversarial | `TestScenarioHostileTransactions` | 5 |
@@ -176,7 +185,7 @@ provisioned out of band. Every join after the cluster is up is verified.
 
 The harness parses every JSON stdout line carrying an `event` key into a
 per-node, thread-safe journal; every raw line also lands in a per-node
-`stdout.log` under the test's temp directory for post-mortem reading. A
+`stdout.log` in the cluster's directory for post-mortem reading. A
 journal spans process runs: each `Restart` opens a new segment.
 
 ```go
@@ -197,6 +206,11 @@ match.
 timeout, so it is bounded, and it returns the instant the matching event
 lands rather than after a fixed guess. A scenario that finds itself reaching
 for a sleep is missing an event to wait on instead.
+
+A wait that has no event to rely on and asks a node instead is paced by
+`networkPollInterval`, never by the period used to re-read a journal: nodes
+hold the harness to the same request limit per IP as any other client, and
+refuse what exceeds it.
 
 ### Partitions
 
@@ -427,6 +441,24 @@ strings from a fixed set per event. Every record also carries `node` (a
 short prefix of the emitting validator's pubkey), stripped into `Event.Node`
 by the journal rather than left in `Event.Attrs`.
 
+## Running the corpus on GitHub
+
+The nightly workflow gives every scenario a machine of its own, and runs on any
+branch on request:
+
+```
+gh workflow run nightly-corpus.yml -f ref=my-branch -f scenarios='^TestScenarioCrash$' -f runs=30
+gh run list --workflow nightly-corpus.yml
+gh run view <run>
+gh run download <run> -n TestScenarioCrash-7
+```
+
+`scenarios` is a `go test` regular expression, the whole corpus by default, and
+`runs` repeats each scenario, to measure how often it fails. The branch must be
+pushed; its commit is settled when the run starts. A red scenario leaves its
+log and its nodes' directories as an artifact, named after the scenario, with
+the number of the repetition when there are several.
+
 ## Maintenance rule
 
 - Every new mutation of persisted state gets a constructor in
@@ -436,6 +468,11 @@ by the journal rather than left in `Event.Attrs`.
   `test/scenarios`. The corpus is the record of what the harness proves
   about the system; a feature with no scenario is unverified by
   construction.
+- A new scenario joins the nightly corpus by existing: the workflow takes its
+  list from the test binary, so every scenario's name starts with
+  `TestScenario`. A red night opens an issue, or comments on the open one.
+- A unit test that skips itself fails CI. If it has a good reason to, it goes on
+  the list in `.github/scripts/unit-tests.sh`, with that reason.
 - Renaming or removing an event name or an existing attribute is a breaking
   change: both the harness and any production log consumer depend on the
   current names. Call it out explicitly in the commit that does it.

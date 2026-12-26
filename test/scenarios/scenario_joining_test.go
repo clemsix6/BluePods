@@ -85,7 +85,7 @@ func requireIndexAnchorMatches(t *testing.T, c *harness.Cluster, founder, joined
 	t.Helper()
 
 	ctx := stepCtx(t)
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -244,7 +244,7 @@ func waitValidatorCount(t *testing.T, cli *client.Client, want int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	ticker := time.NewTicker(eventPollInterval)
+	ticker := time.NewTicker(networkPollInterval)
 	defer ticker.Stop()
 
 	for {
