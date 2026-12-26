@@ -10,3 +10,4 @@ anyhow = "1.0"
 
 [dev-dependencies]
 wat = "1"
+wasmparser = "0.246"
