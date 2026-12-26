@@ -206,6 +206,11 @@ timeout, so it is bounded, and it returns the instant the matching event
 lands rather than after a fixed guess. A scenario that finds itself reaching
 for a sleep is missing an event to wait on instead.
 
+A wait that has no event to rely on and asks a node instead is paced by
+`networkPollInterval`, never by the period used to re-read a journal: nodes
+hold the harness to the same request limit per IP as any other client, and
+refuse what exceeds it.
+
 ### Partitions
 
 `cluster.Partition(groupA, groupB)` installs crossed blocklists so every
